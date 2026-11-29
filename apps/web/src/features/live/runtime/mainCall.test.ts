@@ -44,7 +44,10 @@ let generation: number;
 let policyRevision: number;
 const dispose = vi.fn();
 const startDevices = vi.fn(async () => {});
-function projection(cursor: SessionProjectionCursor): SessionProjection {
+function projection(
+  cursor: SessionProjectionCursor,
+  role: 'HOST' | 'MEMBER' = 'HOST',
+): SessionProjection {
   return {
     sessionId: cursor.sessionId,
     epoch: cursor.epoch,
@@ -53,7 +56,7 @@ function projection(cursor: SessionProjectionCursor): SessionProjection {
     hostParticipantId: cursor.participantId,
     viewer: {
       participantId: cursor.participantId,
-      role: 'HOST',
+      role,
       callGeneration: cursor.callGeneration,
       audienceEpoch: 0,
       scope: { type: 'MAIN' },
@@ -71,6 +74,7 @@ function projection(cursor: SessionProjectionCursor): SessionProjection {
   };
 }
 class TestSocket extends EventEmitter {
+  role: 'HOST' | 'MEMBER' = 'HOST';
   connected = false;
   id = crypto.randomUUID();
   volatile = this;
@@ -149,7 +153,7 @@ class TestSocket extends EventEmitter {
           snapshotId,
           partIndex: 0,
           partCount: 1,
-          fragment: JSON.stringify(projection(cursor)),
+          fragment: JSON.stringify(projection(cursor, this.role)),
         });
       });
       return true;
@@ -236,7 +240,107 @@ it('reconciles a pending join before leaving for another workspace without start
   expect(call.getSnapshot().phase).toBe('idle');
 });
 
+it.each(['navigation', 'leave'] as const)(
+  'requires new consent before a member %s retry can end the session as host',
+  async (origin) => {
+    const socket = new TestSocket();
+    socket.role = 'MEMBER';
+    socket.responder = async (event, input) => {
+      if (event === 'session.leave') {
+        socket.role = 'HOST';
+        policyRevision++;
+        return { requestId: input.requestId, error: { code: 'CONFLICT', message: 'Role changed' } };
+      }
+      return socket.answer(event, input);
+    };
+    vi.mocked(io).mockReturnValueOnce(socket as unknown as Socket);
+    await call.join(preferences);
+    expect(call.getSnapshot().projection?.viewer.role).toBe('MEMBER');
+    if (origin === 'navigation') call.departForNavigation();
+    else void call.leave();
+    await vi.waitFor(() => expect(call.getSnapshot().phase).toBe('error'));
+    await call.retryDeparture();
+    expect(socket.requests.filter((r) => r.event === 'session.end')).toHaveLength(0);
+    expect(call.getSnapshot()).toMatchObject({
+      cleanupPending: true,
+      departureConfirmationRequired: true,
+    });
+    expect(call.getSnapshot().projection?.viewer.role).toBe('HOST');
+    const staleConfirmation = call.getSnapshot().projection!;
+    generation = 2;
+    await call.resume();
+    await call.confirmDeparture(staleConfirmation);
+    expect(
+      [...socket.requests, ...sockets.flatMap((s) => s.requests)].filter(
+        (r) => r.event === 'session.end',
+      ),
+    ).toHaveLength(0);
+    await call.confirmDeparture(call.getSnapshot().projection!);
+    const end = sockets.flatMap((s) => s.requests).filter((r) => r.event === 'session.end');
+    expect(end).toHaveLength(1);
+    expect(end[0]!.input.callGeneration).toBe(2);
+    expect(startDevices).toHaveBeenCalledTimes(1);
+    expect(call.getSnapshot()).toMatchObject({ phase: 'idle', cleanupPending: false });
+  },
+);
+
+function otherTabHints() {
+  call.clear();
+  let receive!: (event: { data: unknown }) => void;
+  vi.stubGlobal('window', {
+    ...window,
+    BroadcastChannel: class {
+      set onmessage(listener: typeof receive) {
+        receive = listener;
+      }
+      postMessage() {}
+      close() {}
+    },
+  });
+  call.setAuth(auth);
+  call.open(target);
+  return () => receive({ data: { type: 'active', id: 'other-tab' } });
+}
+
+it.each(['csrf', 'ticket', 'ticket-error'] as const)(
+  'finishes navigation cancellation after an active-tab hint while %s is pending',
+  async (step) => {
+    const activeTab = otherTabHints();
+    let release!: () => void;
+    let entered = false;
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    if (step === 'csrf')
+      vi.mocked(authApi.csrf).mockImplementationOnce(async () => {
+        entered = true;
+        await wait;
+        return 'csrf';
+      });
+    else
+      vi.mocked(requestMainTicket).mockImplementationOnce(async () => {
+        entered = true;
+        await wait;
+        if (step === 'ticket-error') throw new Error('Ticket request failed before consume');
+        return { ...identity, ticket: 'not-consumed', expiresAt: '2099-01-01T00:00:00.000Z' };
+      });
+    const joining = call.join(preferences);
+    await vi.waitFor(() => expect(entered).toBe(true));
+    call.departForNavigation();
+    activeTab();
+    release();
+    await joining;
+    expect(sockets.flatMap((s) => s.requests)).toEqual([]);
+    expect(startDevices).not.toHaveBeenCalled();
+    expect(call.getSnapshot()).toMatchObject({ phase: 'idle', cleanupPending: false });
+    const next = { ...target, workspaceId: '6'.repeat(24) };
+    call.open(next);
+    expect(call.getSnapshot()).toMatchObject({ phase: 'lobby', target: next });
+  },
+);
+
 it('retains the original join identity when navigation cleanup retries after a lost acknowledgement', async () => {
+  const activeTab = otherTabHints();
   const socket = new TestSocket();
   let release!: () => void;
   const waiting = new Promise<void>((resolve) => {
@@ -259,6 +363,8 @@ it('retains the original join identity when navigation cleanup retries after a l
   release();
   await joining;
   expect(call.getSnapshot()).toMatchObject({ phase: 'error', cleanupPending: true });
+  // A presence hint cannot discard a join that may already be consumed.
+  activeTab();
   await call.retryDeparture();
   await vi.waitFor(() => expect(call.getSnapshot().phase).toBe('idle'));
   const joins = socket.requests.filter((row) => row.event === 'session.join');

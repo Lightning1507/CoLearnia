@@ -63,6 +63,17 @@ it.each(['HOST', 'MEMBER'] as const)(
     document.body.append(container);
     const root = createRoot(container);
     const client = new QueryClient();
+    // Detail queries store workspaceApi.open()'s data directly, without a wrapper.
+    client.setQueryData(['workspaces', 'user', 'open', a], {
+      id: a,
+      name: 'Lớp Giải thuật',
+      role: 'MEMBER',
+    });
+    client.setQueryData(['workspaces', 'user', 'open', b], {
+      id: b,
+      name: 'Nhóm Công nghệ Web',
+      role: 'OWNER',
+    });
     try {
       await act(async () =>
         root.render(
@@ -71,6 +82,10 @@ it.each(['HOST', 'MEMBER'] as const)(
       );
       await act(async () => container.querySelector<HTMLAnchorElement>('a')!.click());
       expect(router.state.location.pathname).toBe('/workspaces/' + a);
+      expect(container.querySelector('dialog')!.textContent).toContain('Lớp Giải thuật');
+      expect(container.querySelector('dialog')!.textContent).toContain('Nhóm Công nghệ Web');
+      expect(container.querySelector('dialog')!.textContent).not.toContain(a);
+      expect(container.querySelector('dialog')!.textContent).not.toContain(b);
       expect(container.textContent).toContain(
         role === 'HOST' ? 'kết thúc phiên cho mọi người' : 'Những người khác tiếp tục học',
       );

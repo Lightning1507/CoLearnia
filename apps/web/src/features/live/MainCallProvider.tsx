@@ -193,25 +193,10 @@ function MainCallHost({
     departure.current?.showModal();
   }
   const renderDock = (content: ReactNode) => (dock ? createPortal(content, dock) : content);
-  if (!state.expanded && state.cleanupPending)
-    return renderDock(
-      <aside
-        className="main-call-strip"
-        data-workspace-theme={theme}
-        aria-label="Trạng thái rời cuộc gọi"
-      >
-        <span role="status">{state.message}</span>
-        {state.phase === 'error' && (
-          <button
-            type="button"
-            className="auth-secondary"
-            onClick={() => void call.retryDeparture()}
-          >
-            Thử xác nhận rời lại
-          </button>
-        )}
-      </aside>,
-    );
+  function retryDeparture() {
+    if (call.getSnapshot().departureConfirmationRequired) requestDeparture();
+    else void call.retryDeparture();
+  }
   const departureDialog = joined && (
     <dialog
       ref={departure}
@@ -235,7 +220,7 @@ function MainCallHost({
           className="auth-secondary"
           onClick={() => departure.current?.close()}
         >
-          Ở lại
+          {state.cleanupPending ? 'Chưa kết thúc' : 'Ở lại'}
         </button>
         <button
           type="button"
@@ -248,7 +233,9 @@ function MainCallHost({
             if (!current || departureRole !== (current.viewer.role === 'HOST' ? 'HOST' : 'MEMBER'))
               return;
             departure.current?.close();
-            void call.leave();
+            if (call.getSnapshot().departureConfirmationRequired)
+              void call.confirmDeparture(current);
+            else void call.leave();
           }}
         >
           {departureRole === 'HOST' ? 'Kết thúc phiên' : 'Rời cuộc họp'}
@@ -256,6 +243,28 @@ function MainCallHost({
       </div>
     </dialog>
   );
+  if (!state.expanded && state.cleanupPending)
+    return (
+      <>
+        {renderDock(
+          <aside
+            className="main-call-strip"
+            data-workspace-theme={theme}
+            aria-label="Trạng thái rời cuộc gọi"
+          >
+            <span role="status">{state.message}</span>
+            {state.phase === 'error' && (
+              <button type="button" className="auth-secondary" onClick={retryDeparture}>
+                {state.departureConfirmationRequired
+                  ? 'Xác nhận kết thúc phiên'
+                  : 'Thử xác nhận rời lại'}
+              </button>
+            )}
+          </aside>,
+        )}
+        {departureDialog}
+      </>
+    );
   if (!state.expanded)
     return (
       <>
@@ -466,12 +475,10 @@ function MainCallHost({
           {state.message && <p role="alert">{state.message}</p>}
           {state.phase === 'error' &&
             (state.cleanupPending ? (
-              <button
-                type="button"
-                className="auth-primary"
-                onClick={() => void call.retryDeparture()}
-              >
-                Thử xác nhận rời lại
+              <button type="button" className="auth-primary" onClick={retryDeparture}>
+                {state.departureConfirmationRequired
+                  ? 'Xác nhận kết thúc phiên'
+                  : 'Thử xác nhận rời lại'}
               </button>
             ) : (
               <button type="button" className="auth-primary" onClick={() => call.retryJoin()}>

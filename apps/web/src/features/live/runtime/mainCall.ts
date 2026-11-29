@@ -36,6 +36,7 @@ export type MainCallState = {
   stream?: MediaStream | undefined;
   shareLabel?: string | undefined;
   cleanupPending?: boolean;
+  departureConfirmationRequired?: boolean;
   otherTabActive?: boolean;
   ownershipConflict?: boolean;
   transferPending?: boolean;
@@ -67,6 +68,10 @@ export class MainCall {
   #attempt: AbortController | undefined;
   #joined: Joined | undefined;
   #navigationDeparture = false;
+  // A retry may reduce the effect (end -> leave), never silently increase it.
+  // Keep this consent across resync/reconnect until this departure is retired.
+  #departureMayEnd: boolean | undefined;
+  #lastKnownRole: 'HOST' | 'MEMBER' | undefined;
   #resumeIntent: { requestId: string; identity: CallIdentity; resumeTicket: string } | undefined;
   #preferences?: LobbyDevicePreferences;
   #ticketIntent:
@@ -109,6 +114,7 @@ export class MainCall {
     };
   };
   #set(value: Partial<MainCallState>) {
+    if (value.projection) this.#lastKnownRole = value.projection.viewer.role;
     this.#state = { ...this.#state, ...value };
     this.#tabs?.setActive(Boolean(this.#joined));
     for (const listener of this.#listeners) listener();
@@ -148,6 +154,8 @@ export class MainCall {
     this.#ticketIntent = undefined;
     this.#joinId = undefined;
     this.#takeover = undefined;
+    this.#departureMayEnd = undefined;
+    this.#lastKnownRole = undefined;
     this.#set({
       phase: 'lobby',
       target,
@@ -185,6 +193,8 @@ export class MainCall {
   }
   clear() {
     this.#navigationDeparture = false;
+    this.#departureMayEnd = undefined;
+    this.#lastKnownRole = undefined;
     this.#ownershipProbe?.abort();
     this.#ownershipProbe = undefined;
     this.#tabs?.dispose();
@@ -216,6 +226,7 @@ export class MainCall {
       stream: undefined,
       shareLabel: undefined,
       cleanupPending: false,
+      departureConfirmationRequired: false,
       message: undefined,
       otherTabActive: false,
       ownershipConflict: false,
@@ -230,7 +241,7 @@ export class MainCall {
       this.#state.phase === 'joining' ||
       (this.#state.cleanupPending && !this.#navigationDeparture) ||
       this.#joined ||
-      (this.#state.otherTabActive && !transfer)
+      (this.#state.otherTabActive && !transfer && !this.#joinId)
     )
       return;
     this.#preferences = preferences;
@@ -252,7 +263,11 @@ export class MainCall {
       const socket = this.#socket?.connected ? this.#socket : await this.#connect(csrf, signal);
       let ownershipWaitDeadline: number | undefined;
       for (let retry = 0; ; retry++) {
-        if (this.#state.otherTabActive && !transfer) {
+        if (this.#state.otherTabActive && !transfer && !this.#joinId) {
+          if (this.#navigationDeparture) {
+            this.clear();
+            return;
+          }
           this.#set({ phase: 'lobby', ownershipConflict: false });
           return;
         }
@@ -265,7 +280,11 @@ export class MainCall {
             signal,
           );
         signal.throwIfAborted();
-        if (this.#state.otherTabActive && !transfer) {
+        if (this.#state.otherTabActive && !transfer && !this.#joinId) {
+          if (this.#navigationDeparture) {
+            this.clear();
+            return;
+          }
           this.#ticketIntent = undefined;
           this.#joinId = undefined;
           this.#set({ phase: 'lobby', ownershipConflict: false });
@@ -328,6 +347,12 @@ export class MainCall {
       }
     } catch (error) {
       if (signal.aborted || this.#attempt !== attempt) return;
+      // Ticket reservation alone cannot have consumed server call ownership.
+      // Keep replay only once session.join may actually have reached the server.
+      if (this.#navigationDeparture && !this.#joined && !this.#joinId) {
+        this.clear();
+        return;
+      }
       if (error instanceof MainCallError && error.code === 'CALL_ALREADY_ACTIVE') {
         if (this.#navigationDeparture) {
           this.clear();
@@ -662,6 +687,7 @@ export class MainCall {
   }
   async retryDeparture() {
     if (this.#state.phase !== 'error' || !this.#state.cleanupPending) return;
+    if (this.#state.departureConfirmationRequired) return;
     if (this.#navigationDeparture && !this.#joined) {
       this.retryJoin();
       return;
@@ -675,6 +701,11 @@ export class MainCall {
       return;
     }
     this.#navigationDeparture = true;
+    // The pending-join dialog explicitly warns that becoming host ends the
+    // newly joined session. A known member only approved their own departure.
+    this.#departureMayEnd =
+      this.#state.projection?.viewer.role === 'HOST' ||
+      (!this.#joined && this.#state.phase === 'joining');
     this.#state.resources?.dispose();
     this.#set({
       expanded: false,
@@ -688,6 +719,8 @@ export class MainCall {
   }
   async leave() {
     if (!this.#joined || this.#leaving) return;
+    this.#departureMayEnd ??=
+      (this.#state.projection?.viewer.role ?? this.#lastKnownRole) === 'HOST';
     if (this.#state.phase === 'reconnecting' || this.#resumeIntent || !this.#socket?.connected) {
       const reconnecting = this.#state.phase === 'reconnecting';
       this.#set({
@@ -699,6 +732,38 @@ export class MainCall {
       return;
     }
     await this.#depart();
+  }
+  async confirmDeparture(expected: SessionProjection) {
+    if (
+      !this.#state.departureConfirmationRequired ||
+      this.#state.projection !== expected ||
+      !this.#joined ||
+      this.#leaving
+    )
+      return;
+    const latest = this.#projection?.getSnapshot();
+    if (latest?.status !== 'ready' || !latest.projection) return;
+    // The dialog may still be open while role/session/generation changes.
+    // Refresh its context, requiring the user to read the new consequence.
+    if (
+      latest.projection.sessionId !== expected.sessionId ||
+      latest.projection.epoch !== expected.epoch ||
+      latest.projection.viewer.callGeneration !== expected.viewer.callGeneration ||
+      latest.projection.viewer.role !== expected.viewer.role
+    ) {
+      this.#set({ projection: latest.projection });
+      return;
+    }
+    const { identity } = this.#joined;
+    if (
+      expected.sessionId !== identity.sessionId ||
+      expected.epoch !== identity.epoch ||
+      expected.viewer.callGeneration !== identity.callGeneration
+    )
+      return;
+    this.#departureMayEnd = expected.viewer.role === 'HOST';
+    this.#set({ departureConfirmationRequired: false });
+    await this.leave();
   }
   async #depart() {
     const socket = this.#socket;
@@ -739,6 +804,15 @@ export class MainCall {
         const projection = await waitForMain(readProjection, runtime.subscribe, leaveAbort.signal);
         leaveAbort.signal.throwIfAborted();
         const host = projection.viewer.role === 'HOST';
+        if (host && !this.#departureMayEnd) {
+          this.#set({
+            phase: 'error',
+            projection,
+            departureConfirmationRequired: true,
+            message: 'Bạn hiện là host. Cần xác nhận kết thúc phiên cho mọi người trước khi rời.',
+          });
+          return;
+        }
         this.#leaveIntent = {
           event: host ? 'session.end' : 'session.leave',
           input: {
@@ -815,10 +889,17 @@ export class MainCall {
           /* Remain pending; a later explicit retry can reconcile. */
         }
         if (this.#joined !== ownership) return;
+        const current = this.#projection.getSnapshot();
+        const projection = current.status === 'ready' ? current.projection : null;
+        const confirmationRequired = projection?.viewer.role === 'HOST' && !this.#departureMayEnd;
         this.#set({
           phase: 'error',
           cleanupPending: true,
-          message: 'Trạng thái phòng đã thay đổi. Thiết bị đã tắt; hãy thử xác nhận rời lại.',
+          projection,
+          departureConfirmationRequired: confirmationRequired,
+          message: confirmationRequired
+            ? 'Bạn hiện là host. Cần xác nhận kết thúc phiên cho mọi người trước khi rời.'
+            : 'Trạng thái phòng đã thay đổi. Thiết bị đã tắt; hãy thử xác nhận rời lại.',
         });
       } else
         this.#set({

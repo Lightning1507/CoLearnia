@@ -58,14 +58,18 @@ export function WorkspaceDepartureGuard({ call }: { call: MainCall }) {
     for (const query of client.getQueryCache().findAll({ queryKey: ['workspaces'] })) {
       const data = query.state.data as
         | {
+            id?: string;
+            name?: string;
             workspace?: { id: string; name: string };
             pages?: { items: { id: string; name: string }[] }[];
           }
         | undefined;
       const match =
-        data?.workspace?.id === id
-          ? data.workspace
-          : data?.pages?.flatMap((page) => page.items).find((row) => row.id === id);
+        data?.id === id && typeof data.name === 'string'
+          ? data
+          : data?.workspace?.id === id
+            ? data.workspace
+            : data?.pages?.flatMap((page) => page.items).find((row) => row.id === id);
       if (match) return match.name;
     }
     return id;
