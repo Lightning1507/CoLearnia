@@ -56,3 +56,9 @@ Cả bốn finding đã có regression thực chạy và đạt; chưa commit/pu
 Bổ sung sau review: 17 unit/DOM regression và 4 DB regression. `pnpm check` cuối exit 0: harness 55 +153 source/link pins, lint/format/typecheck/build và 1168 unit tests. DOM là API/component double, không phải browser. Mongo fault ACK có kiểm soát không phải outage mạng/DB thật. Shared runtime test dùng HTTP/Socket.IO/native media thật; các scope không mở artifact vẫn chưa nghiệm thu như giới hạn ở trên.
 
 Log local: `/tmp/colearnia-scrum102-fixes-check-final.log`, `/tmp/colearnia-scrum102-fixes-database-final.log`. `pnpm media:smoke` native worker/Router Opus/VP8 đạt; lượt sandbox đầu bị EPERM IPC của tsx đã chạy lại có quyền phù hợp. Browser inventory vẫn báo unavailable; native Chrome timeout, không xác nhận layout/thiết bị/TURN. Container test tạm đã dừng/xóa. `git diff --check` đạt.
+
+## Sửa CI main-entry sau PR #168
+
+Full CI database phát hiện fixture `main-entry.integration.ts` tạo index nhưng chưa áp validator Membership mới nên readiness đúng thiết kế vẫn 503. Fixture nay áp validator canonical với strict/error chỉ trên DB test được sở hữu, trước khi spawn entry thật; kiểm thêm GET members qua chính process đó cho cả send=false/true. Không sửa readiness production, tăng timeout, bỏ assertion hoặc tự provision trong startup.
+
+Hai ca main-entry kiểm riêng đạt. Toàn bộ `COLEARNIA_DB_TEST_PORT=27027 pnpm test:database` chạy lại đạt: 366 pass, 17 skip theo điều kiện hiện hành (29 files: 27 pass, 2 skip). ESLint file thay đổi, server typecheck và git diff --check đạt. Log local: `/tmp/colearnia-scrum102-ci-database.log`. Các giới hạn browser/storage/provider đã nêu vẫn giữ nguyên.
