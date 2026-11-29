@@ -14,6 +14,7 @@ import type {
 } from '../policy/session-policy.js';
 import { beginSessionTransition, createSessionTransitionTiming } from './session-transition.js';
 import type { SessionTransitionAdapters } from './session-transition.js';
+import { CoordinationError } from '../../lib/operation-coordinator.js';
 
 type Room = { state: SessionPolicyState };
 type Gate = { assertHeld(): void; authorityCurrent?(participant: PolicyParticipant): boolean };
@@ -59,7 +60,7 @@ type Reply = {
 export function createDiscussionLifecycle(options: {
   cleanup?: SessionTransitionAdapters | undefined;
   fail(code: CommonErrorCode): never;
-  run<T>(room: Room, work: (gate: Gate) => T | Promise<T>): Promise<T>;
+  run<T>(room: Room, work: (gate: Gate) => T | Promise<T>, maintenance?: boolean): Promise<T>;
   isCurrent(room: Room, participant: PolicyParticipant, gate: Gate): boolean;
   changed(room: Room): void;
   beforeMove?(room: Room, participant: PolicyParticipant, gate: Gate): void;
@@ -158,7 +159,7 @@ export function createDiscussionLifecycle(options: {
     if (participant.audienceEpoch >= Number.MAX_SAFE_INTEGER) fail('SERVER_BUSY');
     const oldScope = { ...participant.scope };
     const oldAudienceEpoch = participant.audienceEpoch;
-    participant.blocked = true;
+    participant.scopeTransitionPending = true;
     participant.audienceEpoch++;
     const item = {
       participant,
@@ -212,7 +213,12 @@ export function createDiscussionLifecycle(options: {
       if (existing.command !== command) fail('CONFLICT');
       return existing;
     }
-    if (!options.isCurrent(room, actor, gate) || actor.blocked || tokens.has(actor))
+    if (
+      !options.isCurrent(room, actor, gate) ||
+      actor.blocked ||
+      actor.scopeTransitionPending ||
+      tokens.has(actor)
+    )
       fail('FORBIDDEN');
     if (
       room.state.state !== 'ACTIVE' ||
@@ -251,6 +257,7 @@ export function createDiscussionLifecycle(options: {
         if (
           !p ||
           p.blocked ||
+          p.scopeTransitionPending ||
           !p.connected ||
           p.participantId === room.state.hostParticipantId ||
           !options.isCurrent(room, p, gate)
@@ -306,7 +313,11 @@ export function createDiscussionLifecycle(options: {
           if (actor.scope.type !== 'GROUP' || actor.scope.groupId !== group.groupId)
             fail('CONFLICT');
           move(record, actor, { type: 'MAIN' }, gate);
-          if (members(room, group.groupId).every((p) => p.blocked || !p.connected)) {
+          if (
+            members(room, group.groupId).every(
+              (p) => p.blocked || p.scopeTransitionPending || !p.connected,
+            )
+          ) {
             setGroup(room, group, 'CLOSING');
             record.closing.push(group.groupId);
             begin(
@@ -322,14 +333,18 @@ export function createDiscussionLifecycle(options: {
     bump(room);
     return record;
   }
-  async function finish(record: Record): Promise<Reply> {
+  async function finish(record: Record, maintenance = false): Promise<Reply> {
     if (record.resourcesClean) return reply(record);
     if (record.task) return record.task;
     record.task = (async () => {
-      await options.run(record.room, (gate) => {
-        for (const handle of record.handles)
-          handle.retryMediaHeld({ assertHeld: gate.assertHeld, isCurrent: () => !stopped });
-      });
+      await options.run(
+        record.room,
+        (gate) => {
+          for (const handle of record.handles)
+            handle.retryMediaHeld({ assertHeld: gate.assertHeld, isCurrent: () => !stopped });
+        },
+        maintenance,
+      );
       // One bounded maintenance pass, with a rotating cursor so a slow provider
       // cannot starve other groups or the registry's reconnect/leave sweeper.
       const until = performance.now() + sessionControlBudget.cleanupAttemptTimeoutMs;
@@ -340,55 +355,60 @@ export function createDiscussionLifecycle(options: {
         await handle.retryCleanup();
         if (performance.now() >= until) break;
       }
-      return options.run(record.room, (gate) => {
-        if (
-          stopped ||
-          record.handles.some((h) => {
-            const state = h.inspect();
-            return !state.permissionRevoked || !state.pendingInvalidated;
-          })
-        )
-          return reply(record);
-        record.resourcesClean = record.handles.every((h) => !h.inspect().cleanupPending);
-        if (record.completed) {
-          if (record.resourcesClean) record.expiresAt = options.now() + 60_000;
-          return reply(record);
-        }
-        for (const move of record.moves) {
-          const p = move.participant;
+      return options.run(
+        record.room,
+        (gate) => {
           if (
-            tokens.get(p) !== record ||
-            p.callGeneration !== move.generation ||
-            p.audienceEpoch !== move.audienceEpoch
-          ) {
-            if (move.scope.type === 'GROUP') record.failureCode = 'CONFLICT';
-            continue;
+            stopped ||
+            record.handles.some((h) => {
+              const state = h.inspect();
+              return !state.permissionRevoked || !state.pendingInvalidated;
+            })
+          )
+            return reply(record);
+          record.resourcesClean = record.handles.every((h) => !h.inspect().cleanupPending);
+          if (record.completed) {
+            if (record.resourcesClean) record.expiresAt = options.now() + 60_000;
+            return reply(record);
           }
-          const destination =
-            move.scope.type === 'GROUP' ? record.room.state.groups.get(move.scope.groupId) : null;
-          const allowed =
-            options.isCurrent(record.room, p, gate) &&
-            record.room.state.state === 'ACTIVE' &&
-            record.room.state.phase === 'GUIDANCE';
-          if (allowed) {
-            const destinationOpen = move.scope.type === 'MAIN' || destination?.state === 'OPEN';
-            p.scope = destinationOpen ? move.scope : { type: 'MAIN' };
-            p.blocked = false;
-            if (destinationOpen && destination?.mode === 'DISCUSSION')
-              (destination as { hasHadMember: boolean }).hasHadMember = true;
-            if (!destinationOpen) record.failureCode = 'CONFLICT';
-          } else record.failureCode = 'FORBIDDEN';
-          tokens.delete(p);
-        }
-        for (const id of record.closing) {
-          const group = record.room.state.groups.get(id);
-          if (group?.state === 'CLOSING') setGroup(record.room, group, 'CLOSED');
-        }
-        record.completed = true;
-        record.expiresAt = record.resourcesClean ? options.now() + 60_000 : Infinity;
-        bump(record.room);
-        return reply(record);
-      });
+          for (const move of record.moves) {
+            const p = move.participant;
+            if (
+              tokens.get(p) !== record ||
+              p.callGeneration !== move.generation ||
+              p.audienceEpoch !== move.audienceEpoch
+            ) {
+              if (move.scope.type === 'GROUP') record.failureCode = 'CONFLICT';
+              continue;
+            }
+            const destination =
+              move.scope.type === 'GROUP' ? record.room.state.groups.get(move.scope.groupId) : null;
+            const allowed =
+              !p.blocked &&
+              options.isCurrent(record.room, p, gate) &&
+              record.room.state.state === 'ACTIVE' &&
+              record.room.state.phase === 'GUIDANCE';
+            if (allowed) {
+              const destinationOpen = move.scope.type === 'MAIN' || destination?.state === 'OPEN';
+              p.scope = destinationOpen ? move.scope : { type: 'MAIN' };
+              if (destinationOpen && destination?.mode === 'DISCUSSION')
+                (destination as { hasHadMember: boolean }).hasHadMember = true;
+              if (!destinationOpen) record.failureCode = 'CONFLICT';
+            } else record.failureCode = 'FORBIDDEN';
+            delete p.scopeTransitionPending;
+            tokens.delete(p);
+          }
+          for (const id of record.closing) {
+            const group = record.room.state.groups.get(id);
+            if (group?.state === 'CLOSING') setGroup(record.room, group, 'CLOSED');
+          }
+          record.completed = true;
+          record.expiresAt = record.resourcesClean ? options.now() + 60_000 : Infinity;
+          bump(record.room);
+          return reply(record);
+        },
+        maintenance,
+      );
     })().finally(() => {
       delete record.task;
     });
@@ -400,6 +420,9 @@ export function createDiscussionLifecycle(options: {
     const transition = tokens.get(participant);
     if (transition) {
       tokens.delete(participant);
+      // Disconnect remains fenced by connection/reconnect cleanup. Auth/access
+      // denial lives in blocked and is never cleared by a scope cancellation.
+      delete participant.scopeTransitionPending;
     }
     if (participant.scope.type !== 'GROUP') return;
     const group = room.state.groups.get(participant.scope.groupId);
@@ -417,39 +440,68 @@ export function createDiscussionLifecycle(options: {
     detach,
     async sweep() {
       prune();
+      const deferredWorkspaces = new Set<string>();
+      const defer = (room: Room, error: unknown) => {
+        if (!(error instanceof CoordinationError) || !['BUSY', 'TIMEOUT'].includes(error.code))
+          throw error;
+        deferredWorkspaces.add(room.state.workspaceId);
+      };
       const until = performance.now() + sessionControlBudget.cleanupAttemptTimeoutMs;
       for (const [group, { room, actor }] of [...pendingClosures].slice(0, 8)) {
-        await options.run(room, (gate) => {
-          if (stopped || !options.cleanup) return;
-          prune();
-          if (records.size >= 512) return;
-          const requestId = randomUUID();
-          const record: Record = {
+        if (deferredWorkspaces.has(room.state.workspaceId)) continue;
+        try {
+          await options.run(
             room,
-            actor,
-            requestId,
-            command: 'auto-close',
-            groupId: group.groupId,
-            moves: [],
-            closing: [group.groupId],
-            handles: [],
-            completed: false,
-            resourcesClean: false,
-            cleanupCursor: 0,
-            expiresAt: Infinity,
-          };
-          begin(record, { type: 'SCOPE', scope: { type: 'GROUP', groupId: group.groupId } }, gate);
-          add(record, requestId);
+            (gate) => {
+              if (stopped || !options.cleanup) return;
+              prune();
+              if (records.size >= 512) return;
+              const requestId = randomUUID();
+              const record: Record = {
+                room,
+                actor,
+                requestId,
+                command: 'auto-close',
+                groupId: group.groupId,
+                moves: [],
+                closing: [group.groupId],
+                handles: [],
+                completed: false,
+                resourcesClean: false,
+                cleanupCursor: 0,
+                expiresAt: Infinity,
+              };
+              begin(
+                record,
+                { type: 'SCOPE', scope: { type: 'GROUP', groupId: group.groupId } },
+                gate,
+              );
+              add(record, requestId);
+              pendingClosures.delete(group);
+            },
+            true,
+          );
+        } catch (error) {
+          defer(room, error);
+        }
+        if (pendingClosures.has(group)) {
           pendingClosures.delete(group);
-        });
-        if (performance.now() >= until) return;
+          pendingClosures.set(group, { room, actor });
+        }
+        if (performance.now() >= until) return deferredWorkspaces;
       }
       for (const [key, record] of [...records].filter(([, r]) => !r.resourcesClean).slice(0, 8)) {
-        await finish(record);
+        if (deferredWorkspaces.has(record.room.state.workspaceId)) continue;
+        try {
+          await finish(record, true);
+        } catch (error) {
+          defer(record.room, error);
+        }
         records.delete(key);
         records.set(key, record);
         if (performance.now() >= until) break;
       }
+      return deferredWorkspaces;
     },
     close() {
       stopped = true;

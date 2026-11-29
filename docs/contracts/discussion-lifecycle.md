@@ -73,6 +73,10 @@ Projection nội dung tiếp tục theo policy từng người nhận. Mục đ�
 
 `hasHadMember` là trạng thái nội bộ của DISCUSSION, không phải số người trong roster. Close một nhóm không thu quyền nhóm khác. Close gặp transition của người đang rời cùng nhóm trả CONFLICT để client resync/retry, không tạo thao tác cleanup chồng lên quyền mới. Join đang chờ mà nhóm bị đóng sẽ về MAIN sau khi cleanup cũ được xác nhận và trả CONFLICT.
 
+Chặn tạm khi chuyển scope dùng `scopeTransitionPending`, tách khỏi `blocked` của auth/access/lifecycle. Khi disconnect, hủy token chuyển scope và bỏ chặn tạm; connection cũ vẫn bị deny, resume phải chờ cleanup PARTICIPANT của đúng generation và kiểm lại quyền. Cleanup chuyển scope đến trễ chỉ dọn request cũ, không đưa người đã resume về nhóm hoặc bỏ chặn auth/access.
+
+Maintenance DISCUSSION thử Workspace gate theo chế độ không chờ. BUSY/TIMEOUT chỉ hoãn Workspace đó trong lượt sweep, giữ nguyên record/auto-close và tiếp tục maintenance cho các Workspace khác. Lượt sau retry cùng cleanup identity; không coi việc gate bận là cleanup đã hoàn tất. Các lỗi khác vẫn được báo, không nuốt lỗi để giả kết quả thành công.
+
 ## Provider và phạm vi tích hợp
 
 - Media dùng transport/source registry thật qua `transports.cleanup`. Không tạo registry auth/coordination thứ hai.

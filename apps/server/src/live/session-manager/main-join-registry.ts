@@ -1029,11 +1029,15 @@ export function createMainJoinRegistry(options: {
     fail,
     now: clock,
     changed: (room) => scheduleProjection(room as Room),
-    run: (room, work) =>
-      options.coordinator.run({ workspaceId: room.state.workspaceId }, async (held) => {
-        held.assertHeld({ workspaceId: room.state.workspaceId });
-        return work(discussionGate(held, room));
-      }),
+    run: (room, work, maintenance = false) =>
+      options.coordinator.run(
+        { workspaceId: room.state.workspaceId },
+        async (held) => {
+          held.assertHeld({ workspaceId: room.state.workspaceId });
+          return work(discussionGate(held, room));
+        },
+        maintenance ? { noWait: true } : {},
+      ),
     isCurrent: (room, participant, gate) => {
       const owner = ownerships.get(participant.auth.userId);
       if (
@@ -1116,7 +1120,8 @@ export function createMainJoinRegistry(options: {
     async eligibility(rawBinding: Binding, raw: unknown) {
       const input = sessionEligibilityInputSchema.parse(raw);
       return discussionActor(rawBinding, input, (owner) => {
-        if (owner.participant.blocked) fail('FORBIDDEN');
+        if (owner.participant.blocked || owner.participant.scopeTransitionPending)
+          fail('FORBIDDEN');
         return sessionEligibilityAckSchema.parse({
           requestId: input.requestId,
           data: {
@@ -1124,7 +1129,7 @@ export function createMainJoinRegistry(options: {
             result: {
               policyRevision: owner.room.state.policyRevision,
               participants: [...owner.room.state.participants.values()]
-                .filter((p) => !p.blocked && p.connected)
+                .filter((p) => !p.blocked && !p.scopeTransitionPending && p.connected)
                 .map((p) => ({
                   participantId: p.participantId,
                   displayName: p.displayName,
@@ -2529,6 +2534,7 @@ export function createMainJoinRegistry(options: {
         owner.room.state.epoch !== input.epoch ||
         owner.participant.callGeneration !== input.callGeneration ||
         owner.participant.blocked ||
+        owner.participant.scopeTransitionPending ||
         owner.room.state.state !== 'ACTIVE'
       );
     },
@@ -2611,16 +2617,16 @@ export function createMainJoinRegistry(options: {
     // Composition calls periodically. Workspace-only cleanup never acquires a User gate.
     async sweepExpired() {
       sweep();
-      await discussion.sweep();
+      const deferredWorkspaces = await discussion.sweep();
       // Bounded round-robin recovery also progresses leaves whose socket vanished.
       for (const [key, record] of [...leaves].filter(([, value]) => !value.completed).slice(0, 8)) {
+        if (deferredWorkspaces.has(record.owner.room.state.workspaceId)) continue;
         await record.retry?.();
         if (leaves.get(key) === record) {
           leaves.delete(key);
           leaves.set(key, record);
         }
       }
-      const deferredWorkspaces = new Set<string>();
       for (const room of [...rooms.values()]) {
         if (deferredWorkspaces.has(room.state.workspaceId)) continue;
         if (room.state.state === 'ACTIVE' && room.metadata) {

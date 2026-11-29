@@ -3,9 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SessionCleanupRequest, SessionCleanupResult } from '@colearnia/contracts';
 import type { PolicyParticipant, SessionPolicyState } from '../policy/session-policy.js';
 import { createDiscussionLifecycle } from './discussion-lifecycle.js';
+import { CoordinationError } from '../../lib/operation-coordinator.js';
 
 const id = (n: number) => n.toString(16).padStart(24, '0');
 function fixture() {
+  const run = vi.fn(async () => {});
   const participants = new Map<string, PolicyParticipant>();
   for (const n of [1, 2, 3, 4]) {
     const auth = { userId: id(n), authSessionId: id(n + 10), expiresAt: '2099-01-01T00:00:00Z' };
@@ -67,7 +69,10 @@ function fixture() {
     cleanup: { media: { revoke: media }, messaging, board },
     fail,
     changed: vi.fn(),
-    run: async (_room, work) => work({ assertHeld() {} }),
+    async run<T>(_room: unknown, work: (gate: { assertHeld(): void }) => T | Promise<T>) {
+      await run();
+      return work({ assertHeld() {} });
+    },
     isCurrent: (_room, participant) =>
       participants.get(participant.participantId) === participant && participant.connected,
     now: Date.now,
@@ -90,10 +95,52 @@ function fixture() {
       },
       { assertHeld() {} },
     );
-  return { engine, room, participants, command, create, media, messaging, board, ack };
+  return { engine, room, participants, command, create, media, messaging, board, ack, run };
 }
 
 describe('DISCUSSION lifecycle', () => {
+  it.each(['BUSY', 'TIMEOUT'] as const)(
+    'retains automatic close for retry after %s without discarding its cleanup',
+    async (code) => {
+      const f = fixture();
+      const groupId = (await f.engine.finish(f.create())).data!.result.groupId!;
+      const p = f.participants.get(id(2))!;
+      await f.engine.finish(
+        f.engine.accept(
+          f.room,
+          p,
+          'join',
+          { ...f.command(2), payload: { groupId } },
+          { assertHeld() {} },
+        ),
+      );
+      p.connected = false;
+      f.engine.detach(f.room, p);
+      f.run.mockRejectedValueOnce(new CoordinationError(code));
+      expect(await f.engine.sweep()).toContain(f.room.state.workspaceId);
+      expect(f.room.state.groups.get(groupId)!.state).toBe('CLOSING');
+      await f.engine.sweep();
+      expect(f.room.state.groups.get(groupId)!.state).toBe('CLOSED');
+    },
+  );
+
+  it('does not clear an independent authority deny when scope cleanup finishes', async () => {
+    const f = fixture();
+    const groupId = (await f.engine.finish(f.create())).data!.result.groupId!;
+    const p = f.participants.get(id(2))!;
+    const record = f.engine.accept(
+      f.room,
+      p,
+      'join',
+      { ...f.command(2), payload: { groupId } },
+      { assertHeld() {} },
+    );
+    p.blocked = true;
+    await f.engine.finish(record);
+    expect(p.blocked).toBe(true);
+    expect(p.scope).toEqual({ type: 'MAIN' });
+    expect(p.scopeTransitionPending).toBeUndefined();
+  });
   it('bounds close-all cleanup instead of waiting two seconds for every group', async () => {
     const f = fixture();
     for (let i = 0; i < 6; i++) await f.engine.finish(f.create());
@@ -238,7 +285,7 @@ describe('DISCUSSION lifecycle', () => {
       { assertHeld() {} },
     );
     expect((await f.engine.finish(record)).data!.status).toBe('pending');
-    expect(p.blocked).toBe(true);
+    expect(p.scopeTransitionPending).toBe(true);
     const [a, b] = await Promise.all([f.engine.finish(record), f.engine.finish(record)]);
     expect(a).toEqual(b);
     expect(a.data!.status).toBe('completed');
@@ -351,7 +398,7 @@ describe('DISCUSSION lifecycle', () => {
       { ...f.command(2), payload: { groupId } },
       { assertHeld() {} },
     );
-    expect(p.blocked).toBe(true);
+    expect(p.scopeTransitionPending).toBe(true);
     expect(p.scope).toEqual({ type: 'MAIN' });
     expect(f.media).toHaveBeenCalledOnce();
     await f.engine.finish(joined);

@@ -182,6 +182,211 @@ function cleanupAck(value: SessionCleanupRequest): SessionCleanupResult {
     ? { ...base, callGeneration: value.callGeneration, target: value.target }
     : { ...base, target: value.target };
 }
+
+async function discussionFixture() {
+  const board = vi.fn(async (request: SessionCleanupRequest) => cleanupAck(request));
+  const media = vi.fn(cleanupAck);
+  const adapters = {
+    media: { revoke: media },
+    messaging: async (r: SessionCleanupRequest) => cleanupAck(r),
+    board,
+  };
+  const f = setup({}, adapters, undefined, adapters, adapters);
+  f.resolveAuthority.mockImplementation(async (auth, destination) => ({
+    auth,
+    displayName: 'Sinh viên',
+    access: f.access(auth, {
+      workspaceId: destination.workspaceId,
+      channelId: destination.channelId,
+    }),
+  }));
+  const host = f.binding();
+  const hostTicket = await f.issue();
+  await f.registry.join(host, { requestId: randomUUID(), ticket: hostTicket.ticket });
+  const member = f.binding(f.principal());
+  const ticket = await f.issue(member.auth);
+  const joined = await f.registry.join(member, { requestId: randomUUID(), ticket: ticket.ticket });
+  const context = {
+    sessionId: ticket.sessionId,
+    epoch: ticket.epoch,
+    callGeneration: joined.ack.data.result.callGeneration,
+  };
+  const command = async (binding = member) => {
+    const result = await f.registry.eligibility(binding, {
+      ...context,
+      callGeneration: binding === host ? 1 : context.callGeneration,
+      requestId: randomUUID(),
+      payload: {},
+    });
+    if ('error' in result) throw new Error('Eligibility failed');
+    return {
+      ...context,
+      callGeneration: binding === host ? 1 : context.callGeneration,
+      requestId: randomUUID(),
+      expectedPolicyRevision: result.data.result.policyRevision,
+    };
+  };
+  const created = await f.registry.discussion(member, 'create', {
+    ...(await command()),
+    payload: {
+      name: 'Nhóm học',
+      purpose: 'Giải bài',
+      rosterParticipantIds: [joined.ack.data.result.participantId],
+    },
+  });
+  const groupId = created.data!.result.groupId!;
+  return { ...f, host, member, context, joined, groupId, command, board, media };
+}
+
+describe('DISCUSSION review regressions', () => {
+  it.each(['join', 'leave', 'close'] as const)(
+    'resumes MAIN after disconnect during discussion.%s cleanup',
+    async (action) => {
+      const f = await discussionFixture();
+      if (action !== 'join')
+        await f.registry.discussion(f.member, 'join', {
+          ...(await f.command()),
+          payload: { groupId: f.groupId },
+        });
+      const command = {
+        ...(await f.command(action === 'close' ? f.host : f.member)),
+        payload: { groupId: f.groupId },
+      };
+      const waiting = deferred<SessionCleanupResult>();
+      f.board.mockImplementationOnce(() => waiting.promise);
+      const moving = f.registry.discussion(action === 'close' ? f.host : f.member, action, command);
+      await vi.waitFor(() =>
+        expect(f.board.mock.calls.some(([r]) => r.operationId === command.requestId)).toBe(true),
+      );
+      await f.registry.disconnect(f.member.socketId);
+      const next = f.binding(f.member.auth);
+      try {
+        const resumed = await f.registry.resume(next, {
+          ...f.context,
+          requestId: randomUUID(),
+          resumeTicket: f.joined.ack.data.result.resumeTicket,
+        });
+        expect(projection(resumed).viewer.scope).toEqual({ type: 'MAIN' });
+        expect(resumed.ack.data.result.callGeneration).toBeGreaterThan(f.context.callGeneration);
+        const before = f.media.mock.calls.length;
+        const held = f.board.mock.calls.find(([r]) => r.operationId === command.requestId)![0];
+        waiting.resolve(cleanupAck(held));
+        await moving;
+        await f.registry.sweepExpired();
+        expect(
+          await f.registry.withContext(
+            next.socketId,
+            { ...f.context, callGeneration: resumed.ack.data.result.callGeneration },
+            (r) => r.ok && r.context.scope,
+          ),
+        ).toEqual({ type: 'MAIN' });
+        expect(
+          f.media.mock.calls
+            .slice(before)
+            .every(
+              ([r]) => !('callGeneration' in r) || r.callGeneration === f.context.callGeneration,
+            ),
+        ).toBe(true);
+      } finally {
+        const held = f.board.mock.calls.find(([r]) => r.operationId === command.requestId)![0];
+        waiting.resolve(cleanupAck(held));
+        await moving;
+      }
+    },
+  );
+
+  it('continues expired-room cleanup in B while discussion maintenance cannot enter gate A', async () => {
+    const f = await discussionFixture();
+    const input = { ...(await f.command()), payload: { groupId: f.groupId } };
+    f.board.mockImplementationOnce(async (r) => ({
+      ...cleanupAck(r),
+      outcome: {
+        permissionRevoked: false,
+        pendingInvalidated: false,
+        cleanupPending: true,
+        errorCode: 'DEPENDENCY_UNAVAILABLE',
+        retryable: false,
+      },
+    }));
+    expect((await f.registry.discussion(f.member, 'join', input)).data!.status).toBe('pending');
+    const otherTarget = { workspaceId: id(), channelId: id() };
+    const other = f.binding(f.principal());
+    const ticket = await f.issue(other.auth, otherTarget);
+    await f.registry.join(other, { requestId: randomUUID(), ticket: ticket.ticket });
+    const routerB = f.routers.at(-1)!;
+    await f.registry.disconnect(other.socketId);
+    f.advance(30_000);
+    const held = deferred<void>();
+    const release = deferred<void>();
+    const occupying = f.coordinator.run({ workspaceId: f.target.workspaceId }, async () => {
+      held.resolve();
+      await release.promise;
+    });
+    await held.promise;
+    const queued = Array.from({ length: 64 }, () =>
+      f.coordinator.run({ workspaceId: f.target.workspaceId }, async () => {}),
+    );
+    const drained = Promise.allSettled(queued);
+    try {
+      await expect(f.registry.sweepExpired()).resolves.toBeUndefined();
+      expect(routerB.closed).toBe(true);
+    } finally {
+      release.resolve();
+      await occupying;
+      await drained;
+    }
+    await f.registry.sweepExpired();
+    expect((await f.registry.discussion(f.member, 'join', input)).data!.status).toBe('completed');
+  });
+
+  it.each(['join', 'leave', 'close'] as const)(
+    'keeps auth denial after interrupted discussion.%s instead of clearing blocked',
+    async (action) => {
+      const f = await discussionFixture();
+      if (action !== 'join')
+        await f.registry.discussion(f.member, 'join', {
+          ...(await f.command()),
+          payload: { groupId: f.groupId },
+        });
+      const input = {
+        ...(await f.command(action === 'close' ? f.host : f.member)),
+        payload: { groupId: f.groupId },
+      };
+      const waiting = deferred<SessionCleanupResult>();
+      f.board.mockImplementationOnce(() => waiting.promise);
+      const moving = f.registry.discussion(action === 'close' ? f.host : f.member, action, input);
+      await vi.waitFor(() =>
+        expect(f.board.mock.calls.some(([r]) => r.operationId === input.requestId)).toBe(true),
+      );
+      await f.registry.disconnect(f.member.socketId);
+      // Same generation, still in reconnect grace, but authority is now revoked.
+      f.isAuthorityCurrent.mockImplementation(
+        (value) => value.auth.userId !== f.member.auth.userId,
+      );
+      const held = f.board.mock.calls.find(([r]) => r.operationId === input.requestId)![0];
+      waiting.resolve(cleanupAck(held));
+      await moving;
+      await expect(
+        f.registry.resume(f.binding(f.member.auth), {
+          ...f.context,
+          requestId: randomUUID(),
+          resumeTicket: f.joined.ack.data.result.resumeTicket,
+        }),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(
+        f.registry.withContext(f.member.socketId, f.context, (r) => r.ok),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      f.isAuthorityCurrent.mockReturnValue(true);
+      await expect(
+        f.registry.resume(f.binding(f.member.auth), {
+          ...f.context,
+          requestId: randomUUID(),
+          resumeTicket: f.joined.ack.data.result.resumeTicket,
+        }),
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+    },
+  );
+});
 async function revokeFixture(limits: Parameters<typeof setup>[0] = {}) {
   const media = vi.fn((value: SessionCleanupRequest) => cleanupAck(value));
   const messaging = vi.fn(async (value: SessionCleanupRequest) => cleanupAck(value));
