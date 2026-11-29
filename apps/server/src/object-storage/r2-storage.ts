@@ -3,6 +3,7 @@ import { pipeline } from 'node:stream/promises';
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadBucketCommand,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -49,6 +50,13 @@ export function createR2Storage(config: R2Config) {
   }
 
   return {
+    async checkBucket(caller?: AbortSignal) {
+      await run(caller, async (signal) => {
+        await client.send(new HeadBucketCommand({ Bucket: config.bucket }), {
+          abortSignal: signal,
+        });
+      });
+    },
     async put(
       key: string,
       body: Uint8Array | Readable,
