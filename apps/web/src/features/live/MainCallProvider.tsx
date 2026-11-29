@@ -1,8 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTransientNotice } from '../../app/useTransientNotice';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { UNSAFE_DataRouterContext, useLocation, useNavigate } from 'react-router-dom';
 import type { CallControllerOwner } from './runtime/callController';
 import { MainCall } from './runtime/mainCall';
 import { LobbyDeviceCheck } from './lobby/LobbyDeviceCheck';
@@ -15,6 +22,7 @@ import { CallDockRegistration, MeetingNavigation } from '../workspaces/meeting-n
 import './live-v11.css';
 
 import { MainCallContext } from './runtime/mainCallContext';
+import { WorkspaceDepartureGuard } from './WorkspaceDepartureGuard';
 
 const workspaceBrowseRoute = /^\/workspaces(?:\/[a-f0-9]{24}(?:\/channels\/[a-f0-9]{24})?)?$/i;
 
@@ -26,6 +34,7 @@ export function MainCallProvider({
   children: ReactNode;
 }) {
   const [call] = useState(() => new MainCall(owner));
+  const dataRouter = useContext(UNSAFE_DataRouterContext);
   const state = useSyncExternalStore(call.subscribe, call.getSnapshot, call.getSnapshot);
   const { pathname, key: locationKey } = useLocation();
   const navigate = useNavigate();
@@ -91,6 +100,7 @@ export function MainCallProvider({
   }, [call]);
   return (
     <MainCallContext.Provider value={call}>
+      {dataRouter && <WorkspaceDepartureGuard call={call} />}
       <div className="main-call-layout">
         <MeetingNavigation.Provider
           value={{

@@ -21,6 +21,10 @@ Quy ước tránh deadlock: khi thực sự cần khóa lồng nhau, thứ tự 
 
 ### 6.2. Thiết bị và camera
 
+Theo quyết định DEMO-WS-01 (SCRUM-140), chuyển sang Workspace khác khi đang giữ cuộc gọi phải xác nhận rời. Guard lấy Workspace nguồn từ call target, áp dụng cho menu, link kênh và Back/Forward trong SPA. Hủy hoặc Escape giữ cuộc gọi, thiết bị và đường dẫn. Host hiện hành được cảnh báo kết thúc phiên cho mọi người; thay đổi vai trò trong lúc xác nhận yêu cầu đọc lại hậu quả trước khi tiếp tục.
+
+Xác nhận chuyển thu gọn cuộc gọi, dừng thiết bị local và chuyển đến đích. Controller giữ operation/outcome để đối soát phần server còn chờ, chặn join khác tới khi quyền sở hữu cho phép. Join chưa rõ kết quả giữ requestId/ticket để retry; lobby chưa join chỉ hủy preview. Chuyển kênh hoặc thu gọn trong cùng Workspace tiếp tục giữ cuộc gọi.
+
 - Xin mic/camera từ thao tác người dùng; lỗi permission/device có thông báo. Mic/camera tắt không bị server tự bật.
 - Đổi thiết bị bằng thay track tương thích hoặc đóng/tạo nguồn có kiểm quyền; một generation không có hai Producer MIC/CAMERA hoạt động.
 - Cấu hình thử đầu tiên: camera khoảng 360p–480p/15fps, screen ưu tiên chữ rõ khoảng 720p–1080p/5–15fps; là điểm bắt đầu để đo, không bảo đảm chất lượng mọi mạng.

@@ -101,7 +101,7 @@ Nếu gặp mâu thuẫn khác, ghi rõ hai nguồn và hỏi người phụ tr�
 
 - Tiếp tục cùng file, layout và component; UI tiếng Việt, nội dung chính dễ đọc. Workspace sáng, vùng media tối. Giữ một kiểu button/input/dialog/panel và một bộ icon.
 - Desktop trước: kiểm 1440×900 và 1280×800. Không biến mobile hoàn chỉnh thành điều kiện mới cho lượt bàn giao này; phạm vi thiết bị cuối cần team thống nhất.
-- Luôn thấy mình đang ở đâu, nguồn đang xem và ai nghe được mic. “Về phòng chung” khác “Rời cuộc họp”; về Workspace chưa chắc đã rời call.
+- Luôn thấy mình đang ở đâu, nguồn đang xem và ai nghe được mic. Thu gọn và chuyển kênh trong cùng Workspace giữ cuộc gọi. Chuyển sang Workspace khác phải xác nhận rời theo SCRUM-140; host được cảnh báo kết thúc phiên cho mọi người. Hủy/Escape giữ nguyên cuộc gọi. Khi server chưa xác nhận rời, Workspace đích hiển thị trạng thái đang xử lý và chặn mở cuộc gọi mới.
 - WORKSPACE/PRIVATE là quyền truy cập; TEXT/LIVE là loại kênh. Owner/admin quản trị không mặc nhiên đọc nội dung PRIVATE hoặc DM. Host cuộc họp độc lập owner/admin Workspace.
 - TEXT/DM có text/ảnh/file; chỉ TEXT có thread một cấp. Chat cuộc họp chỉ text/ảnh; Everyone theo phòng/nhóm hiện tại, Host là trao đổi riêng đúng người.
 - MAIN và mỗi ACTIVITY có một share tại một thời điểm; người khác đợi, không giành nguồn. DISCUSSION không share riêng, kế thừa bài giảng MAIN. ACTIVITY không fallback MAIN khi nhóm chưa share.

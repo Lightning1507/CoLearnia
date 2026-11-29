@@ -66,6 +66,7 @@ export class MainCall {
   #socket: Socket | undefined;
   #attempt: AbortController | undefined;
   #joined: Joined | undefined;
+  #navigationDeparture = false;
   #resumeIntent: { requestId: string; identity: CallIdentity; resumeTicket: string } | undefined;
   #preferences?: LobbyDevicePreferences;
   #ticketIntent:
@@ -183,6 +184,7 @@ export class MainCall {
     this.clear();
   }
   clear() {
+    this.#navigationDeparture = false;
     this.#ownershipProbe?.abort();
     this.#ownershipProbe = undefined;
     this.#tabs?.dispose();
@@ -226,7 +228,7 @@ export class MainCall {
       !this.#auth ||
       !this.#state.target ||
       this.#state.phase === 'joining' ||
-      this.#state.cleanupPending ||
+      (this.#state.cleanupPending && !this.#navigationDeparture) ||
       this.#joined ||
       (this.#state.otherTabActive && !transfer)
     )
@@ -239,7 +241,7 @@ export class MainCall {
     this.#ensureTabs();
     this.#set({
       phase: 'joining',
-      expanded: true,
+      expanded: !this.#navigationDeparture,
       message: undefined,
       ownershipConflict: false,
       transferPending: transfer,
@@ -316,16 +318,21 @@ export class MainCall {
           },
           joined.data.result.resumeTicket,
           signal,
-          preferences,
+          this.#navigationDeparture ? undefined : preferences,
         );
         this.#leaveIntent = undefined;
         this.#takeover = undefined;
         this.#set({ transferPending: false });
+        if (this.#navigationDeparture) await this.leave();
         break;
       }
     } catch (error) {
       if (signal.aborted || this.#attempt !== attempt) return;
       if (error instanceof MainCallError && error.code === 'CALL_ALREADY_ACTIVE') {
+        if (this.#navigationDeparture) {
+          this.clear();
+          return;
+        }
         this.#ticketIntent = undefined;
         this.#joinId = undefined;
         this.#takeover = undefined;
@@ -339,6 +346,10 @@ export class MainCall {
         return;
       }
       if (transfer && error instanceof MainCallError && error.code === 'CONFLICT') {
+        if (this.#navigationDeparture) {
+          this.clear();
+          return;
+        }
         this.#ticketIntent = undefined;
         this.#joinId = undefined;
         this.#takeover = undefined;
@@ -651,7 +662,29 @@ export class MainCall {
   }
   async retryDeparture() {
     if (this.#state.phase !== 'error' || !this.#state.cleanupPending) return;
+    if (this.#navigationDeparture && !this.#joined) {
+      this.retryJoin();
+      return;
+    }
     await this.leave();
+  }
+  departForNavigation() {
+    if (this.#state.cleanupPending) return;
+    if (!this.#joined && !this.#joinId && this.#state.phase !== 'joining') {
+      this.cancel();
+      return;
+    }
+    this.#navigationDeparture = true;
+    this.#state.resources?.dispose();
+    this.#set({
+      expanded: false,
+      cleanupPending: true,
+      resources: undefined,
+      stream: undefined,
+      message: 'Đang xác nhận rời cuộc gọi trước khi mở cuộc gọi khác…',
+    });
+    if (this.#joined) void this.leave();
+    else if (this.#state.phase === 'error') this.retryJoin();
   }
   async leave() {
     if (!this.#joined || this.#leaving) return;

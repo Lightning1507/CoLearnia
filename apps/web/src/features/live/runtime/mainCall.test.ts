@@ -212,6 +212,61 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('reconciles a pending join before leaving for another workspace without starting devices', async () => {
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const socket = new TestSocket();
+  socket.responder = async (event, input) => {
+    if (event === 'session.join') await waiting;
+    return socket.answer(event, input);
+  };
+  vi.mocked(io).mockReturnValueOnce(socket as unknown as Socket);
+  const joining = call.join(preferences);
+  await vi.waitFor(() =>
+    expect(socket.requests.some((row) => row.event === 'session.join')).toBe(true),
+  );
+  call.departForNavigation();
+  expect(call.getSnapshot()).toMatchObject({ expanded: false, cleanupPending: true });
+  release();
+  await joining;
+  expect(startDevices).not.toHaveBeenCalled();
+  expect(socket.requests.filter((row) => row.event === 'session.end')).toHaveLength(1);
+  expect(call.getSnapshot().phase).toBe('idle');
+});
+
+it('retains the original join identity when navigation cleanup retries after a lost acknowledgement', async () => {
+  const socket = new TestSocket();
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let failures = 0;
+  socket.responder = async (event, input) => {
+    if (event === 'session.join' && failures++ < 2) {
+      await waiting;
+      throw new Error('ACK lost');
+    }
+    return socket.answer(event, input);
+  };
+  vi.mocked(io).mockReturnValueOnce(socket as unknown as Socket);
+  const joining = call.join(preferences);
+  await vi.waitFor(() =>
+    expect(socket.requests.some((row) => row.event === 'session.join')).toBe(true),
+  );
+  call.departForNavigation();
+  release();
+  await joining;
+  expect(call.getSnapshot()).toMatchObject({ phase: 'error', cleanupPending: true });
+  await call.retryDeparture();
+  await vi.waitFor(() => expect(call.getSnapshot().phase).toBe('idle'));
+  const joins = socket.requests.filter((row) => row.event === 'session.join');
+  expect(joins).toHaveLength(3);
+  expect(joins[2]!.input).toEqual(joins[0]!.input);
+  expect(startDevices).not.toHaveBeenCalled();
+});
+
 it('joins once, keeps the call when minimized, and ends using the server role', async () => {
   await Promise.all([call.join(preferences), call.join(preferences)]);
   expect(sockets).toHaveLength(1);
