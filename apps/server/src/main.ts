@@ -29,6 +29,7 @@ import {
 import { createWorkspaceAccessService } from './workspaces/access-service.js';
 import { createWorkspaceRouter } from './workspaces/workspace-routes.js';
 import { createChannelCreator } from './workspaces/create-channel.js';
+import { createMemberService } from './workspaces/member-service.js';
 import { createSessionRevocation } from './auth/session-revocation.js';
 import { createSessionConnections } from './realtime/session-connections.js';
 import { createRealtime } from './realtime/server.js';
@@ -55,6 +56,7 @@ let media: Awaited<ReturnType<typeof createMediaRuntime>> | undefined;
 let stopping = false;
 let authIndexesReady = false;
 let workspaceIndexesReady = false;
+let membersReady = false;
 let textIndexesReady = false;
 let textSyncIndexesReady = false;
 let textSendReady = !sendLedger;
@@ -102,6 +104,7 @@ const status = (): SystemStatus => ({
     (!config.SESSION_SECRET ||
       (authIndexesReady &&
         workspaceIndexesReady &&
+        membersReady &&
         (!config.TEXT_SYNC_LIMITS_JSON || Boolean(mainRuntime)))),
 });
 
@@ -180,6 +183,20 @@ const textService: ReturnType<typeof createTextService> | undefined = config.SES
     )
   : undefined;
 const textRouter = httpAuth && textService ? createTextRouter(httpAuth, textService) : undefined;
+const members = config.SESSION_SECRET
+  ? createMemberService({
+      database,
+      coordinator: operationCoordinator,
+      access: workspaceAccess,
+      revocations: accessRevocations,
+      indexesReady: () => canUseAuthIndexes() && workspaceIndexesReady,
+      cursorSecret: config.SESSION_SECRET,
+    })
+  : undefined;
+const memberRecovery = setInterval(() => {
+  if (members && workspaceIndexesReady && !stopping)
+    void members.recover().catch(() => logger.warn('Member reconciliation remains pending.'));
+}, 15_000).unref();
 const workspaceRouter = httpAuth
   ? createWorkspaceRouter(
       httpAuth,
@@ -198,6 +215,7 @@ const workspaceRouter = httpAuth
         indexesReady: () => canUseAuthIndexes() && workspaceIndexesReady,
         createConversation: createChannelConversationFactory(database.connection).create,
       }),
+      members,
     )
   : undefined;
 const httpServer = createServer(
@@ -255,6 +273,17 @@ async function start() {
     }
   }
 
+  if (workspaceIndexesReady && members) {
+    try {
+      membersReady = (await members.start()) === true;
+      if (!membersReady)
+        logger.warn('Member mutations require the reviewed membership validator before admission.');
+    } catch {
+      logger.warn(
+        'Member mutation preflight could not be confirmed; member API remains unavailable.',
+      );
+    }
+  }
   if (textService && config.MESSAGING_BUDGET_JSON && database.isConnected()) {
     try {
       const { ready, issues } = await preflightIndexes(database.connection, [
@@ -369,6 +398,8 @@ async function start() {
 async function shutdown() {
   if (stopping) return;
   stopping = true;
+  clearInterval(memberRecovery);
+  members?.stop();
   textService?.stop();
   const deadline = setTimeout(() => process.exit(1), 10_000).unref();
   connections.stop();

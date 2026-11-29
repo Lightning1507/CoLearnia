@@ -111,7 +111,7 @@ export function createWorkspaceAccessService(
         status: 'ACTIVE',
         removedAt: null,
       })
-        .select('_id workspaceId userId role status incarnation revision')
+        .select('_id workspaceId userId role status incarnation revision memberOperation')
         .session(session)
         .setOptions(databaseQueryOptions(queryTime))
         .lean());
@@ -123,17 +123,18 @@ export function createWorkspaceAccessService(
             deleted: false,
           }
         : null,
-      membership: member
-        ? {
-            id: member._id.toHexString(),
-            workspaceId: member.workspaceId.toHexString(),
-            userId: member.userId.toHexString(),
-            role: member.role,
-            status: member.status,
-            incarnation: member.incarnation,
-            revision: member.revision,
-          }
-        : null,
+      membership:
+        member && member.memberOperation?.state !== 'PENDING'
+          ? {
+              id: member._id.toHexString(),
+              workspaceId: member.workspaceId.toHexString(),
+              userId: member.userId.toHexString(),
+              role: member.role,
+              status: member.status,
+              incarnation: member.incarnation,
+              revision: member.revision,
+            }
+          : null,
       channel: null,
       grant: null,
     };

@@ -58,6 +58,9 @@ export interface AccessRevocationBarrier {
 export type RevocationPersistence = {
   // Only single-session revocation has a durable denial and an absolute expiry.
   authSessionExpiresAt?: number;
+  // Opt in only when the business intent durably retains/reconciles residual
+  // cleanup after commit. Existing auth/logout ordering remains conservative.
+  commitAfterMandatoryRevocation?: true;
   // Trusted business service: authorize actor, verify current target/revision and capture
   // the exact ACTIVE auth-session cohort. No external cleanup or transaction kept open.
   prepareHeld(held: CoordinationContext): Promise<{ authSessionIds: readonly string[] }>;
@@ -140,6 +143,7 @@ export function createAccessRevocationCoordinator(options: {
     if (!Number.isSafeInteger(value) || value < 1) throw new TypeError('Invalid revocation limit');
   }
   const records = new Map<string, RecordEntry>();
+  let lastMembershipCleanup: string | undefined;
   const scope = (record: RecordEntry) => ({
     userId: record.userId,
     ...('workspaceId' in record.event ? { workspaceId: record.event.workspaceId } : {}),
@@ -248,7 +252,7 @@ export function createAccessRevocationCoordinator(options: {
       operationId: record.event.operationId,
       permissionRevoked: complete,
       pendingInvalidated: complete,
-      cleanupPending: !complete || record.cleanupPending,
+      cleanupPending: !complete || record.cleanupPending || Boolean(record.livePending),
     };
   }
   async function bounded<T>(
@@ -356,15 +360,16 @@ export function createAccessRevocationCoordinator(options: {
         delete leg.pending;
       }
     });
-    if (!record.liveDone) {
+    if (!record.liveDone || record.cleanupPending || record.livePending) {
       if (!record.livePending) {
         const pending = launch(async () => {
           const reply = accessCleanupResultSchema.parse(
             await adapters.live.revoke(structuredClone(record.event)),
           );
           if (reply.operationId !== record.event.operationId) return false;
-          record.cleanupPending = reply.cleanupPending;
-          return reply.permissionRevoked && reply.pendingInvalidated && !reply.cleanupPending;
+          const revoked = reply.permissionRevoked && reply.pendingInvalidated;
+          record.cleanupPending = !revoked || reply.cleanupPending;
+          return revoked;
         });
         if (pending) record.livePending = pending;
       }
@@ -375,7 +380,9 @@ export function createAccessRevocationCoordinator(options: {
               controller.abort(),
             );
             if (done !== undefined) {
-              record.liveDone = done;
+              // Mandatory revocation is monotonic. A failed residual cleanup
+              // retry cannot turn a committed revocation back into pending.
+              record.liveDone ||= done;
               delete record.livePending;
             }
           })(),
@@ -383,6 +390,8 @@ export function createAccessRevocationCoordinator(options: {
     }
     await Promise.all(tasks);
     if (!record.liveDone || record.legs.some((leg) => !leg.done)) return result(record);
+    if (record.cleanupPending && !record.persistence.commitAfterMandatoryRevocation)
+      return result(record);
     if (prepareOnly) return result(record);
     await options.coordinator.run(scope(record), async (held) => {
       if (record.committed) return;
@@ -448,6 +457,8 @@ export function createAccessRevocationCoordinator(options: {
         expiresAt <= now &&
         !existing.active &&
         !pendingWrite &&
+        !existing.cleanupPending &&
+        !existing.livePending &&
         (existing.committed || abortedAndClean)
       ) {
         records.delete(id);
@@ -456,6 +467,8 @@ export function createAccessRevocationCoordinator(options: {
       if (
         existing.event.kind !== 'AUTH_SESSION' ||
         !existing.committed ||
+        existing.cleanupPending ||
+        Boolean(existing.livePending) ||
         pendingWrite ||
         expiresAt === undefined
       )
@@ -482,7 +495,7 @@ export function createAccessRevocationCoordinator(options: {
       };
       records.set(event.operationId, record);
     }
-    if (record.committed) {
+    if (record.committed && !record.cleanupPending && !record.livePending) {
       if (record.replacementWrite === 'unknown') record.replacementWrite = 'reconciled';
       return result(record);
     }
@@ -544,7 +557,13 @@ export function createAccessRevocationCoordinator(options: {
     }) {
       await runRevocation(input, true);
       const record = records.get(input.event.operationId.toLowerCase());
-      return Boolean(record?.installed && record.liveDone && record.legs.every((leg) => leg.done));
+      return Boolean(
+        record?.installed &&
+        record.liveDone &&
+        !record.cleanupPending &&
+        !record.livePending &&
+        record.legs.every((leg) => leg.done),
+      );
     },
     // A prepared session can own only one replacement transaction. Unknown commit
     // retains admission even when the driver has returned its pool slot/gate.
@@ -556,6 +575,8 @@ export function createAccessRevocationCoordinator(options: {
         record.committed ||
         (record.replacementWrite && record.replacementWrite !== 'not_committed') ||
         !record.liveDone ||
+        record.cleanupPending ||
+        Boolean(record.livePending) ||
         record.legs.some((leg) => !leg.done)
       )
         return false;
@@ -579,6 +600,38 @@ export function createAccessRevocationCoordinator(options: {
     },
     revoke(input: Parameters<typeof runRevocation>[0]) {
       return runRevocation(input);
+    },
+    // Residual work may outlive membership rejoin. Retry only a previously
+    // captured operation: never create a new fence over the new incarnation.
+    retryCleanup(operationId: string) {
+      const record = records.get(operationId.toLowerCase());
+      if (!record?.committed) return Promise.resolve(undefined);
+      return runRevocation({
+        event: record.event,
+        userId: record.userId,
+        persistence: record.persistence,
+      });
+    },
+    async retryNextMembershipCleanup() {
+      // A new receipt may replace the membership's completed operation. Retain
+      // its captured cleanup here, independently of the last-receipt DB window.
+      const pending = [...records.values()].filter(
+        (record) =>
+          record.event.kind === 'WORKSPACE_MEMBERSHIP' &&
+          record.committed &&
+          (record.cleanupPending || record.livePending),
+      );
+      if (!pending.length) return;
+      const previous = pending.findIndex(
+        (record) => record.event.operationId === lastMembershipCleanup,
+      );
+      const record = pending[(previous + 1) % pending.length]!;
+      lastMembershipCleanup = record.event.operationId;
+      await runRevocation({
+        event: record.event,
+        userId: record.userId,
+        persistence: record.persistence,
+      });
     },
     metrics() {
       return {

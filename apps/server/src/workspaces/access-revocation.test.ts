@@ -755,3 +755,154 @@ it('keeps committed session denies until expiry without consuming active revocat
   expect(f.control.isSessionDenied(auth)).toBe(true);
   expect((await f.revoke(event('WORKSPACE_MEMBERSHIP'))).permissionRevoked).toBe(true);
 });
+
+describe('mandatory revocation and residual cleanup', () => {
+  it.each(['WORKSPACE_MEMBERSHIP', 'AUTH_SESSION'] as const)(
+    'commits %s after mandatory revoke, retries only residual work without re-fencing or rewriting',
+    async (kind) => {
+      const f = setup(),
+        command = event(kind);
+      f.persistence.commitAfterMandatoryRevocation = true;
+      f.live.revoke.mockResolvedValueOnce({
+        operationId: command.operationId,
+        permissionRevoked: true,
+        pendingInvalidated: true,
+        cleanupPending: true,
+      });
+      expect(await f.revoke(command)).toMatchObject({
+        permissionRevoked: true,
+        pendingInvalidated: true,
+        cleanupPending: true,
+      });
+      expect(f.persistence.commitHeld).toHaveBeenCalledOnce();
+      expect(await f.current()).toBe(false);
+      // Even an invalid/failed cleanup retry cannot undo the committed authority.
+      f.live.revoke.mockResolvedValueOnce({
+        operationId: command.operationId,
+        permissionRevoked: false,
+        pendingInvalidated: false,
+        cleanupPending: false,
+      });
+      expect(await f.control.retryCleanup(command.operationId)).toMatchObject({
+        permissionRevoked: true,
+        pendingInvalidated: true,
+        cleanupPending: true,
+      });
+      expect(await f.control.retryCleanup(command.operationId)).toMatchObject({
+        permissionRevoked: true,
+        cleanupPending: false,
+      });
+      expect(f.persistence.commitHeld).toHaveBeenCalledOnce();
+      expect(f.persistence.prepareHeld).toHaveBeenCalledOnce();
+      expect(f.messaging.fence).toHaveBeenCalledOnce();
+      expect(f.messaging.revoke).toHaveBeenCalledOnce();
+      expect(
+        f.live.revoke.mock.calls.every(
+          ([value]) => JSON.stringify(value) === JSON.stringify(command),
+        ),
+      ).toBe(true);
+      expect(await f.control.retryCleanup(randomUUID())).toBeUndefined();
+    },
+  );
+  it('drains a late residual task without spawning another task or downgrading completion', async () => {
+    const f = setup({ cleanupTimeoutMs: 5 }),
+      command = event();
+    f.persistence.commitAfterMandatoryRevocation = true;
+    const late = deferred<Awaited<ReturnType<typeof f.live.revoke>>>();
+    f.live.revoke.mockResolvedValueOnce({
+      operationId: command.operationId,
+      permissionRevoked: true,
+      pendingInvalidated: true,
+      cleanupPending: true,
+    });
+    await f.revoke(command);
+    f.live.revoke.mockReturnValueOnce(late.promise);
+    expect(await f.control.retryCleanup(command.operationId)).toMatchObject({
+      permissionRevoked: true,
+      cleanupPending: true,
+    });
+    late.resolve({
+      operationId: command.operationId,
+      permissionRevoked: true,
+      pendingInvalidated: true,
+      cleanupPending: false,
+    });
+    await late.promise;
+    expect(await f.control.retryCleanup(command.operationId)).toMatchObject({
+      permissionRevoked: true,
+      cleanupPending: false,
+    });
+    expect(f.live.revoke).toHaveBeenCalledTimes(2);
+    expect(f.control.metrics().adapterTasks).toBe(0);
+    expect(f.persistence.commitHeld).toHaveBeenCalledOnce();
+  });
+  it('does not expire or exempt committed AUTH_SESSION records whose residual cleanup is unresolved', async () => {
+    const f = setup({ maxOperations: 1 }),
+      command = event('AUTH_SESSION'),
+      expiresAt = Date.now() + 1000;
+    const input = {
+      event: command,
+      userId,
+      persistence: {
+        ...f.persistence,
+        authSessionExpiresAt: expiresAt,
+        commitAfterMandatoryRevocation: true as const,
+      },
+    };
+    f.live.revoke.mockResolvedValueOnce({
+      operationId: command.operationId,
+      permissionRevoked: true,
+      pendingInvalidated: true,
+      cleanupPending: true,
+    });
+    await f.control.revoke(input);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1);
+    try {
+      await expect(f.revoke()).rejects.toMatchObject({ code: 'SERVER_BUSY' });
+      expect(f.control.isSessionDenied(auth)).toBe(true);
+      expect((await f.control.retryCleanup(command.operationId))?.cleanupPending).toBe(false);
+      expect((await f.revoke()).permissionRevoked).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  it('keeps login replacement preparation closed until its residual cleanup is complete', async () => {
+    const f = setup(),
+      command = {
+        ...event('AUTH_SESSION'),
+        kind: 'AUTH_SESSION' as const,
+        authSessionId: sessionId,
+      };
+    const input = { event: command, userId, persistence: f.persistence };
+    f.live.revoke.mockResolvedValueOnce({
+      operationId: command.operationId,
+      permissionRevoked: true,
+      pendingInvalidated: true,
+      cleanupPending: true,
+    });
+    expect(await f.control.prepareAuthSession(input)).toBe(false);
+    expect(f.control.claimAuthSessionReplacement(command.operationId)).toBe(false);
+    expect(f.persistence.commitHeld).not.toHaveBeenCalled();
+    expect(await f.control.prepareAuthSession(input)).toBe(true);
+    expect(f.control.claimAuthSessionReplacement(command.operationId)).toBe(true);
+  });
+});
+
+it('preserves existing AUTH_SESSION commit ordering unless durable residual reconciliation is explicitly opted in', async () => {
+  const f = setup(),
+    command = event('AUTH_SESSION');
+  f.live.revoke.mockResolvedValueOnce({
+    operationId: command.operationId,
+    permissionRevoked: true,
+    pendingInvalidated: true,
+    cleanupPending: true,
+  });
+  expect(await f.revoke(command)).toMatchObject({
+    permissionRevoked: false,
+    pendingInvalidated: false,
+    cleanupPending: true,
+  });
+  expect(f.persistence.commitHeld).not.toHaveBeenCalled();
+  expect((await f.revoke(command)).permissionRevoked).toBe(true);
+  expect(f.persistence.commitHeld).toHaveBeenCalledOnce();
+});

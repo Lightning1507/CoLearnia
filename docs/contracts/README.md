@@ -1,5 +1,7 @@
 # Contracts
 
+**Workspace members (SCRUM-102):** [list/role/kick, receipt và cold deny](workspace-members.md); [provision/test runbook](../runbooks/workspace-members.md). Dùng shared policy/coordinator/revocation, có API/UI ứng dụng; còn review M4/M2 và evidence browser/consumer theo runbook.
+
 **Worker failure (SCRUM-91):** [đích Router, end lifecycle và restart](worker-failure.md); thông báo runtime nội bộ, readiness và binder registry.
 
 ## Quy ước áp dụng chung

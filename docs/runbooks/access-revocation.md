@@ -117,11 +117,22 @@ Barrier không bảo vệ writer ghi DB ngoài giao thức.
 ## Lỗi, retry và giới hạn
 
 - Lỗi validate/prepare trước deny được trả cho caller, không gọi cleanup hay ghi DB.
-- Khi đã dựng deny, lỗi fence/cleanup/DB trả hai cờ hiệu lực false và cleanupPending true.
+- Khi đã dựng deny nhưng chưa commit, lỗi fence/cleanup/DB trả hai cờ hiệu lực false
+  và cleanupPending true. Sau commit, lỗi retry cleanup phụ không hạ hai xác nhận
+  thu quyền đã đạt; tiếp tục báo cleanupPending và giữ nguyên deny/capture.
   Caller cần retry **cùng event/operationId**; thay payload/User gate cùng ID bị CONFLICT.
 - M2 `completed` và M4 `permissionRevoked && pendingInvalidated && !cleanupPending`
-  phải có đúng operationId. M1 chỉ commit khi M4 xác nhận cả dọn tài nguyên đã xong;
-  `cleanupPending:true` giữ operation ở trạng thái chưa hoàn tất, kể cả quyền đã bị thu.
+  phải có đúng operationId. Mặc định M1 chỉ commit khi M4 xác nhận cả dọn tài nguyên
+  đã xong; đây vẫn là thứ tự của auth/logout/login replacement.
+- SCRUM-102 member persistence bật `commitAfterMandatoryRevocation:true`: sau M2
+  completed và M4 xác nhận hai cờ thu quyền, membership được commit dù còn cleanup
+  phụ. ACK có thể completed +cleanupPending; không đổi thành pending chỉ từ cờ dọn
+  phụ. Intent/receipt DB và recovery phải được cung cấp cùng opt-in này, không dùng
+  cho caller chưa có cơ chế đó. Xem [contract member](../contracts/workspace-members.md).
+  Retry giữ nguyên capture/fence, không commit lần hai hay hạ xác nhận thu quyền đã
+  đạt. Member recovery còn retry capture trong RAM khi receipt cuối đã được thay;
+  restart không dựng fence qua incarnation mới. Artifact bền cần cold invalidation
+  của provider; receipt cuối không thay ledger lịch sử.
 - Budget cleanup mặc định 2 giây, dùng `performance.now()`. M2 nhận AbortSignal/deadline;
   M4 port hiện không nhận signal. Promise hết budget vẫn được theo dõi: retry không mở
   thêm một lần gọi cho đến khi promise cũ kết thúc. Kết quả trễ không tự commit DB.

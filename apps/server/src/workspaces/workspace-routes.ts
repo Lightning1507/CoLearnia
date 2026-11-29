@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { installMemberRoutes } from './member-routes.js';
+import type { createMemberService } from './member-service.js';
 import {
   channelListQuerySchema,
   channelListResponseSchema,
@@ -47,6 +49,7 @@ export function createWorkspaceRouter(
       Pick<ReturnType<typeof createWorkspaceAccessService>, 'listChannels' | 'listManagedChannels'>
     >,
   createChannel?: ReturnType<typeof createChannelCreator>,
+  members?: ReturnType<typeof createMemberService>,
 ) {
   const router = Router();
   router.use((_req, res, next) => {
@@ -54,6 +57,7 @@ export function createWorkspaceRouter(
     next();
   });
   if (createChannel) installChannelCreationRoute(router, auth, createChannel);
+  if (members) installMemberRoutes(router, auth, members);
   for (const mode of ['content', 'manage'] as const) {
     const list = mode === 'content' ? access?.listChannels : access?.listManagedChannels;
     if (!list) continue;

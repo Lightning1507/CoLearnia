@@ -42,7 +42,13 @@ describe('SCRUM-30 workspace models', () => {
     expect(connection.base.get('autoCreate')).toBe(false);
     expect(connection.base.get('autoIndex')).toBe(false);
     expect(Workspace.schema.indexes()).toEqual([]);
-    expect(workspaceIndexRequirements).toHaveLength(5);
+    expect(workspaceIndexRequirements).toHaveLength(7);
+    expect(
+      workspaceIndexRequirements.find((index) => index.name === 'uq_member_operation'),
+    ).toMatchObject({
+      unique: true,
+      partialFilterExpression: { 'memberOperation.operationId': { $exists: true } },
+    });
     expect(
       workspaceIndexRequirements.every((index) => index.expireAfterSeconds === undefined),
     ).toBe(true);

@@ -35,6 +35,7 @@ export type WorkspaceShellProps = {
   onPickerOpen?: () => void;
   createChannel?: ReactNode;
   workspaceActions?: ReactNode;
+  membersPanel?: ReactNode;
   searchMessages?: readonly TextHistoryMessage[];
   workspaceMenuTriggerRef?: RefObject<HTMLButtonElement | null>;
   // M2 owns chat rendering; M3/M4 own call state outside the selected panel.

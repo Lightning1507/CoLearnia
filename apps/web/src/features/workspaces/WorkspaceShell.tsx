@@ -114,6 +114,7 @@ export function WorkspaceShell({
   user,
   createChannel,
   workspaceActions,
+  membersPanel,
   searchMessages = [],
   workspaceMenuTriggerRef,
   chatPanel,
@@ -524,7 +525,9 @@ export function WorkspaceShell({
                       </span>
                     </div>
                   )}
-                  <p className="ws-muted">Danh sách thành viên Workspace chưa khả dụng.</p>
+                  {membersPanel ?? (
+                    <p className="ws-muted">Danh sách thành viên Workspace chưa khả dụng.</p>
+                  )}
                 </div>
               )}
             </aside>

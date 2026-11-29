@@ -1,0 +1,58 @@
+# SCRUM-102 — bàn giao implementation 30/11/2026
+
+Working tree `feature/SCRUM-102-workspace-members`, base `6aecd6b1441cf27a48172965874a0a636c10bf4d`. Chưa commit/push, chưa gửi review/đổi Jira Done. Các thay đổi planning có sẵn được giữ nguyên. [Contract](../contracts/workspace-members.md), [runbook/provision](../runbooks/workspace-members.md), [plan](../plans/scrum-102-workspace-members.md).
+
+## Đã triển khai
+
+- Strict member list/role/remove/outcome schemas và routes cookie/Origin/CSRF; server policy hiện hành, cursor scope/limit, batch tên, capabilities. UI member panel ứng dụng có phân trang, role/kick confirm, read-back pending/unknown, stale, session/Workspace scoping và accessible labels.
+- Membership embedded intent/receipt, CAS/transaction, unique operation và recovery index; runtime deny +durable PENDING deny trong access-service. Shared messaging/LIVE adapter thực, không tạo cặp coordinator/barrier mới. Role update không gọi membership cleanup, không đổi HOST.
+- Reconciliation hữu hạn server-owned, cold admission kiểm validator/index, identity/incarnation/fingerprint cố định; cleanupPending khác completed. Script provision explicit có check/apply và xác nhận, không tự migrate trong bootstrap.
+- Bàn giao metadata/picker/reconcile cho SCRUM-103/104/112; các consumer phải recheck ACL riêng. M4 nối thêm DISCUSSION từ SCRUM-127 khi được bàn giao; không nhân bản runtime nhóm.
+
+## Kiểm thực chạy
+
+| Lệnh/phạm vi                                                      | Kết quả                                                               | Giới hạn                                                                                                                                           |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm check`                                                      | Exit 0; 92 files /1168 unit tests; lint, format, typecheck, build đạt | Harness 55 tests, 153 source/links; không thay DB/browser/media evidence. Build còn cảnh báo chunk web lớn >500 kB, không tăng giới hạn/ẩn warning |
+| `pnpm media:smoke`                                                | Exit 0; native worker/Router Opus/VP8 đạt                             | Không chứng minh mic/camera/TURN hoặc nhóm                                                                                                         |
+| DB suites member +runtime +auth/media +Workspace/channel creation | 5 files; 98 đạt, 1 skip                                               | Ca skip cũ của create-workspace cần `COLEARNIA_DB_TEST_FAILPOINTS=1`; không bật failpoints trong lượt này                                          |
+| DOM member panel                                                  | 13 tests đạt, nằm trong pnpm check                                    | jsdom, API giả; không là browser/layout thật                                                                                                       |
+| Manual browser fixture                                            | API test đã khởi động/dừng sạch                                       | Không hoàn thành thao tác UI: browser inventory báo local access unavailable, native Chrome timeout; không gọi là browser pass                     |
+
+Lệnh DB đã chạy:
+
+```bash
+COLEARNIA_DB_TEST_PORT=27027 pnpm exec vitest run --config vitest.database.config.ts apps/server/test/workspace-members.integration.ts tests/integration/workspace-members-runtime.integration.ts tests/integration/main-auth-media.integration.ts apps/server/test/create-workspace.integration.ts apps/server/test/create-channel.integration.ts
+```
+
+Mongo `8.0.16`, replica set rs0, container `colearnia-scrum102-test` ở lượt đầu và `colearnia-scrum102-fix-test` ở lượt sửa, riêng cổng loopback 27027, không mount volume người dùng. Mỗi suite tự tạo/drop DB `colearnia_test_…UUID` được sở hữu; container tạm đã dừng/xóa sau kiểm. Không chạy reset/seed/migration trên DB ứng dụng hoặc staging. HTTP/Socket tests cần loopback; lần sandbox báo EPERM đã chạy lại có quyền phù hợp, không bỏ test. Typecheck/format lỗi trong quá trình làm đã sửa và cổng cuối đạt trên phiên bản bàn giao.
+
+### Ca mới có bằng chứng
+
+- List phân trang đúng actor/Workspace/incarnation; cursor tamper/cross-actor bị từ chối, không auth field. OWNER role mutation, ADMIN/MEMBER bị chặn; admin kick MEMBER nhưng không OWNER/admin/self; receipt/replay/CAS và hai mutation cùng revision.
+- Cleanup adapter giả lỗi giữ membership ACTIVE nhưng durable deny vẫn chặn qua instance service/coordinator mới; recovery bằng cùng target hoàn tất. Accepted kick tiếp tục khi actor bị hạ ADMIN; foreground read-back mất quyền bị chặn.
+- Transaction callback lỗi thật rollback; lỗi được inject **sau real transaction commit** đọc đúng receipt, replay không tăng revision lần hai. Đây là lỗi phản hồi điều khiển, không tuyên bố đã tạo mất mạng thật hoặc chạy Mongo failpoint.
+- Fresh validator absent/off làm member API unavailable. Provisioner check giữ nguyên schema cũ, apply chỉ validator/index trên DB test UUID, sau đó preflight đạt. Không thử script trên DB người dùng.
+- HTTP cookie/CSRF thật: thiếu CSRF bị từ chối; kick invalidates TEXT subscription thật, closes native MAIN transport, chặn rejoin/resource mới, giữ peer ownership và auth session. Đổi ADMIN→MEMBER giữ transport cũ và cho media command mới với quyền hiện hành. Kick người đang làm HOST giữ participant còn lại, phân biệt voluntary end.
+- Workspace khác vẫn mở được sau kick; membership tái nhập incarnation mới sống sau replay operation cũ. PRIVATE grant không được phục hồi bởi endpoint này; ACL incarnation hiện hành tiếp tục áp dụng.
+- UI DOM: Hủy không POST, confirm giữ target/revision, không optimistic success, completed+cleanupPending không coi là pending, unknown response giữ operation để GET/read-back và conflict yêu cầu xác nhận mới.
+
+## Còn kiểm/review trước Done
+
+- M4 review contract, persistence/deny/recovery, role-vs-HOST và integration lifecycle; M2 review event/stream hooks. Reviewer/consumer chưa xác nhận chỉ vì code/test xanh.
+- Browser thật: owner/admin/member, keyboard/focus/Escape, mobile/dark/light, stale/two tabs, navigate/logout và thiết bị thật. Công cụ chưa thực hiện được; unit/DOM không thay bằng chứng này.
+- Stream file/Range/storage và group/board artifacts thật tiếp tục khi provider consumer được mở. TEXT subscription/native transport không chứng minh tất cả byte/ref của file/group đã dọn. Chưa kiểm TURN/hai mạng/năm người qua browser trong task này.
+- Người có quyền review và áp validator/index lên môi trường chạy theo runbook; không downgrade build bỏ qua durable deny khi còn intent. Merge/commit/push khi được giao và checks/review hoàn tất; task chưa chuyển Done.
+
+## Đối soát bốn findings trước commit
+
+Cả bốn finding đã có regression thực chạy và đạt; chưa commit/push hoặc Done. Không thay đổi planning/Jira có sẵn, không apply DB ứng dụng.
+
+1. **Mandatory revoke /cleanup phụ:** Member persistence opt-in commit sau hai xác nhận thu quyền và M2 fence/revoke completed; receipt COMMITTED trả completed+cleanupPending. Recovery dọn tiếp tới SETTLED, không ghi revision lần hai hoặc dựng fence mới lên incarnation đã rejoin. Coordinator giữ retry capture khi role operation mới thay receipt cuối; không hạ xác nhận thu quyền khi cleanup retry lỗi/timeout/đến muộn. Auth/logout/login replacement giữ thứ tự cũ, có unit và bộ MAIN auth/media 9 ca kiểm lại. Không đổi expectation cũ để ép pass.
+2. **Target đã bị loại:** Server DB test xác nhận mutation stale trả NOT_FOUND và không ghi receipt/revision mới. UI xử lý mutation NOT_FOUND có contract như yêu cầu bị từ chối, tải lại targets và bỏ khóa thao tác; không tuyên bố yêu cầu trước đã hoàn tất. GET receipt 404 vẫn giữ unknown; proxy 404 không contract cũng giữ unknown. Retry mutation giữ nguyên identity/stamp.
+3. **Polling lỗi tạm:** DOM kiểm 503/network giữ cùng component/input, không unmount connection owner hoặc xóa draft; có trạng thái thử lại, thành công sau đó bỏ thông báo. Không dùng lỗi mạng làm bằng chứng mất quyền.
+4. **Confirmed scope loss:** DOM kiểm 403/404 sau khi Workspace đã mở về picker có thông báo; bỏ cache open/member/operation/channel và draft đúng scope, giữ auth/Workspace khác. URL lạ 404 ban đầu vẫn có trang lỗi; auth 401 đi theo session lifecycle, callback session cũ không điều hướng/xóa phiên mới.
+
+Bổ sung sau review: 17 unit/DOM regression và 4 DB regression. `pnpm check` cuối exit 0: harness 55 +153 source/link pins, lint/format/typecheck/build và 1168 unit tests. DOM là API/component double, không phải browser. Mongo fault ACK có kiểm soát không phải outage mạng/DB thật. Shared runtime test dùng HTTP/Socket.IO/native media thật; các scope không mở artifact vẫn chưa nghiệm thu như giới hạn ở trên.
+
+Log local: `/tmp/colearnia-scrum102-fixes-check-final.log`, `/tmp/colearnia-scrum102-fixes-database-final.log`. `pnpm media:smoke` native worker/Router Opus/VP8 đạt; lượt sandbox đầu bị EPERM IPC của tsx đã chạy lại có quyền phù hợp. Browser inventory vẫn báo unavailable; native Chrome timeout, không xác nhận layout/thiết bị/TURN. Container test tạm đã dừng/xóa. `git diff --check` đạt.

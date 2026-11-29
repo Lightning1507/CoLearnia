@@ -1,0 +1,546 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { createDatabase } from '../src/lib/database.js';
+import { authModels } from '../src/auth/models.js';
+import { hashAuthToken } from '../src/auth/session-credentials.js';
+import {
+  workspaceModels,
+  workspaceCollectionValidators,
+} from '../src/workspaces/workspace-models.js';
+import { createWorkspaceAccessService } from '../src/workspaces/access-service.js';
+import { createAccessRevocationCoordinator } from '../src/workspaces/access-revocation.js';
+import { createOperationCoordinator } from '../src/lib/operation-coordinator.js';
+import { createMemberService } from '../src/workspaces/member-service.js';
+import { testReplicaUri } from './replica-uri.js';
+import type { MemberMutation } from '@colearnia/contracts';
+
+const name = `colearnia_test_scrum102_${randomUUID().replaceAll('-', '')}`;
+const db = createDatabase(testReplicaUri(name));
+const { User, AuthSession } = authModels(db.connection);
+const { Membership, Workspace } = workspaceModels(db.connection);
+let owns = false;
+beforeAll(async () => {
+  await db.connect();
+  expect(db.connection.name).toBe(name);
+  owns = true;
+  for (const model of [User, AuthSession, Membership, Workspace]) {
+    await model.createCollection();
+    await model.createIndexes();
+  }
+  await db.connection.db!.command({
+    collMod: 'memberships',
+    validator: workspaceCollectionValidators.memberships,
+    validationLevel: 'strict',
+    validationAction: 'error',
+  });
+});
+afterAll(async () => {
+  try {
+    if (owns && db.connection.name === name) await db.connection.dropDatabase();
+  } finally {
+    await db.close();
+  }
+});
+async function user() {
+  const user = await User.create({
+    emailNormalized: `${randomUUID()}@example.test`,
+    displayName: 'Thành viên thử',
+    passwordHash: 'test-only-unusable-hash',
+  });
+  const expiresAt = new Date(Date.now() + 120000);
+  const auth = await AuthSession.create({
+    userId: user._id,
+    tokenHash: hashAuthToken(randomBytes(32).toString('base64url')),
+    expiresAt,
+  });
+  return {
+    user,
+    auth: { userId: user.id, authSessionId: auth.id, expiresAt: expiresAt.toISOString() },
+  };
+}
+function runtime() {
+  const coordinator = createOperationCoordinator();
+  let cleanup = true;
+  const messaging = {
+    fence: vi.fn(() => ({ throughResourceGeneration: 0 })),
+    revoke: vi.fn(async ({ revocationId }: { revocationId: string }) =>
+      cleanup
+        ? { status: 'completed' as const, revocationId }
+        : { status: 'blocked' as const, revocationId, retryRequired: true as const },
+    ),
+  };
+  const live = {
+    revoke: vi.fn(async (event: { operationId: string }) => ({
+      operationId: event.operationId,
+      permissionRevoked: cleanup,
+      pendingInvalidated: cleanup,
+      cleanupPending: !cleanup,
+    })),
+  };
+  const revocations = createAccessRevocationCoordinator({ coordinator, messaging, live });
+  const access = createWorkspaceAccessService(
+    db,
+    coordinator,
+    () => true,
+    revocations.barrier,
+    'test-cursor-secret',
+  );
+  const service = createMemberService({
+    database: db,
+    coordinator,
+    access,
+    revocations,
+    indexesReady: () => true,
+    cursorSecret: 'test-cursor-secret',
+  });
+  return {
+    service,
+    access,
+    revocations,
+    messaging,
+    live,
+    setCleanup(value: boolean) {
+      cleanup = value;
+    },
+  };
+}
+async function fixture() {
+  const owner = await user(),
+    admin = await user(),
+    member = await user();
+  const workspace = await Workspace.create({ name: 'Thử thành viên', ownerId: owner.user._id });
+  for (const [actor, role] of [
+    [owner, 'OWNER'],
+    [admin, 'ADMIN'],
+    [member, 'MEMBER'],
+  ] as const)
+    await Membership.create({
+      workspaceId: workspace._id,
+      userId: actor.user._id,
+      role,
+      joinedAt: new Date(),
+    });
+  const rt = runtime();
+  await rt.service.start();
+  async function input(userId = member.user.id): Promise<MemberMutation> {
+    const target = await Membership.findOne({ workspaceId: workspace._id, userId }).lean();
+    return {
+      operationId: randomUUID(),
+      expectedMembershipId: target!._id.toHexString(),
+      expectedIncarnation: target!.incarnation,
+      expectedRevision: target!.revision,
+    };
+  }
+  return { owner, admin, member, workspace, ...rt, input };
+}
+it('lists current members in bounded scoped pages, rejects forged/cross-actor cursors, returns no credentials', async () => {
+  const f = await fixture();
+  const page = await f.service.list(f.member.auth, f.workspace.id, { limit: 1 });
+  expect(page.items).toHaveLength(1);
+  expect(page.nextCursor).toBeTruthy();
+  expect(page.items[0]).not.toHaveProperty('email');
+  expect(page.items[0]).not.toHaveProperty('passwordHash');
+  const next = await f.service.list(f.member.auth, f.workspace.id, {
+    limit: 2,
+    after: page.nextCursor,
+  });
+  expect(next.items).toHaveLength(2);
+  expect(next.items.map((x) => x.membershipId)).not.toContain(page.items[0]!.membershipId);
+  await expect(
+    f.service.list(f.owner.auth, f.workspace.id, { after: page.nextCursor }),
+  ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+  await expect(
+    f.service.list(f.member.auth, f.workspace.id, { after: page.nextCursor + 'x' }),
+  ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+  expect(page.items.every((x) => !x.canRemove && !x.canChangeRole)).toBe(true);
+});
+it('only owner changes role, records a replayable CAS receipt and never invokes content cleanup', async () => {
+  const f = await fixture(),
+    input = { ...(await f.input()), role: 'ADMIN' as const };
+  await expect(
+    f.service.mutate(f.admin.auth, f.workspace.id, f.member.user.id, input),
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(
+    f.service.mutate(f.member.auth, f.workspace.id, f.member.user.id, input),
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(
+    (await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input)).status,
+  ).toBe('completed');
+  expect((await Membership.findById(input.expectedMembershipId))!.role).toBe('ADMIN');
+  await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input);
+  expect((await Membership.findById(input.expectedMembershipId))!.revision).toBe(1);
+  expect(f.messaging.revoke).not.toHaveBeenCalled();
+  expect(f.live.revoke).not.toHaveBeenCalled();
+  await expect(
+    f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, { ...input, role: 'MEMBER' }),
+  ).rejects.toMatchObject({ code: 'CONFLICT' });
+  await expect(
+    f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, {
+      ...input,
+      operationId: randomUUID(),
+    }),
+  ).rejects.toMatchObject({ code: 'CONFLICT' });
+});
+it('admin can remove MEMBER, cannot remove OWNER/ADMIN/self; exact replay only', async () => {
+  const f = await fixture();
+  for (const actor of [f.owner, f.admin])
+    await expect(
+      f.service.mutate(f.admin.auth, f.workspace.id, actor.user.id, await f.input(actor.user.id)),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  const input = await f.input();
+  const result = await f.service.mutate(f.admin.auth, f.workspace.id, f.member.user.id, input);
+  expect(result).toMatchObject({
+    status: 'completed',
+    permissionRevoked: true,
+    pendingInvalidated: true,
+    cleanupPending: false,
+  });
+  expect((await Membership.findById(input.expectedMembershipId))!.status).toBe('REMOVED');
+  expect(f.live.revoke).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: 'WORKSPACE_MEMBERSHIP',
+      workspaceId: f.workspace.id,
+      membershipIncarnation: 1,
+    }),
+  );
+  expect(await f.service.readOperation(f.admin.auth, f.workspace.id, input.operationId)).toEqual(
+    result,
+  );
+  await f.service.mutate(f.admin.auth, f.workspace.id, f.member.user.id, input);
+  expect(f.live.revoke).toHaveBeenCalledTimes(1);
+  await expect(f.access.openWorkspace(f.member.auth, f.workspace.id)).rejects.toMatchObject({
+    code: 'NOT_FOUND',
+  });
+});
+it('pending cleanup keeps durable deny even with a fresh runtime; recovery resumes the accepted target', async () => {
+  const f = await fixture(),
+    input = await f.input();
+  f.setCleanup(false);
+  expect(
+    (await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input)).status,
+  ).toBe('pending');
+  expect((await Membership.findById(input.expectedMembershipId))!.status).toBe('ACTIVE');
+  const second = runtime();
+  second.setCleanup(false);
+  await second.service.start();
+  await expect(second.access.openWorkspace(f.member.auth, f.workspace.id)).rejects.toMatchObject({
+    code: 'NOT_FOUND',
+  });
+  second.setCleanup(true);
+  await second.service.recover();
+  expect(
+    (await second.service.readOperation(f.owner.auth, f.workspace.id, input.operationId)).status,
+  ).toBe('completed');
+});
+it('kick does not revoke auth or other Workspace; rejoin incarnation survives old replay', async () => {
+  const f = await fixture(),
+    input = await f.input();
+  const other = await Workspace.create({ name: 'Workspace khác', ownerId: f.member.user._id });
+  await Membership.create({
+    workspaceId: other._id,
+    userId: f.member.user._id,
+    role: 'OWNER',
+    joinedAt: new Date(),
+  });
+  await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input);
+  expect((await f.access.openWorkspace(f.member.auth, other.id)).id).toBe(other.id);
+  expect((await AuthSession.findById(f.member.auth.authSessionId))!.revokedAt).toBeNull();
+  await Membership.updateOne(
+    { _id: input.expectedMembershipId },
+    {
+      $set: { status: 'ACTIVE', removedAt: null, role: 'MEMBER' },
+      $inc: { incarnation: 1, revision: 1 },
+    },
+  );
+  await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input);
+  expect((await Membership.findById(input.expectedMembershipId))!.status).toBe('ACTIVE');
+  expect((await f.access.openWorkspace(f.member.auth, f.workspace.id)).id).toBe(f.workspace.id);
+});
+it('concurrent role commands cannot both overwrite the same revision', async () => {
+  const f = await fixture();
+  const input = await f.input();
+  const results = await Promise.allSettled(
+    [1, 2].map(() =>
+      f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, {
+        ...input,
+        operationId: randomUUID(),
+        role: 'ADMIN',
+      }),
+    ),
+  );
+  expect(results.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+  expect(results.filter((x) => x.status === 'rejected')).toHaveLength(1);
+});
+it('read-back cannot enumerate an operation as another member/admin or another Workspace', async () => {
+  const f = await fixture(),
+    input = await f.input();
+  await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, {
+    ...input,
+    role: 'ADMIN',
+  });
+  await expect(
+    f.service.readOperation(f.admin.auth, f.workspace.id, input.operationId),
+  ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(f.service.list((await user()).auth, f.workspace.id, {})).rejects.toMatchObject({
+    code: 'NOT_FOUND',
+  });
+});
+
+it('reconciles an accepted kick after actor loses ADMIN, without requiring its browser to stay open', async () => {
+  const f = await fixture(),
+    input = await f.input();
+  f.setCleanup(false);
+  expect(
+    (await f.service.mutate(f.admin.auth, f.workspace.id, f.member.user.id, input)).status,
+  ).toBe('pending');
+  await f.service.mutate(f.owner.auth, f.workspace.id, f.admin.user.id, {
+    ...(await f.input(f.admin.user.id)),
+    role: 'MEMBER',
+  });
+  await expect(
+    f.service.readOperation(f.admin.auth, f.workspace.id, input.operationId),
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  f.setCleanup(true);
+  await f.service.recover();
+  expect((await Membership.findById(input.expectedMembershipId))!.status).toBe('REMOVED');
+});
+it('aborted mutation leaves no role change or receipt and can be retried safely', async () => {
+  const f = await fixture(),
+    input = { ...(await f.input()), role: 'ADMIN' as const };
+  const update = Membership.collection.findOneAndUpdate.bind(Membership.collection);
+  let lose = true;
+  const fault = vi
+    .spyOn(Membership.collection, 'findOneAndUpdate')
+    .mockImplementation(async (...args) => {
+      const result = await update(...args);
+      // A post-write callback error makes the whole transaction abort, so this case
+      // verifies rollback rather than claiming it is an unknown COMMIT simulation.
+      if (lose) {
+        lose = false;
+        throw new Error('Synthetic write callback failure');
+      }
+      return result;
+    });
+  await expect(
+    f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input),
+  ).rejects.toThrow();
+  fault.mockRestore();
+  expect((await Membership.findById(input.expectedMembershipId))!.role).toBe('MEMBER');
+  await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input);
+  expect((await Membership.findById(input.expectedMembershipId))!.revision).toBe(1);
+});
+it('startup fails closed without the reviewed validator, even if callers claim indexes are ready', async () => {
+  const f = await fixture();
+  await db.connection.db!.command({
+    collMod: 'memberships',
+    validator: {},
+    validationLevel: 'off',
+  });
+  try {
+    const restarted = runtime();
+    expect(await restarted.service.start()).toBe(false);
+    await expect(restarted.service.list(f.owner.auth, f.workspace.id, {})).rejects.toMatchObject({
+      code: 'DEPENDENCY_UNAVAILABLE',
+    });
+  } finally {
+    await db.connection.db!.command({
+      collMod: 'memberships',
+      validator: workspaceCollectionValidators.memberships,
+      validationLevel: 'strict',
+      validationAction: 'error',
+    });
+  }
+});
+
+it('unknown ACK after real transaction COMMIT is recovered by exact receipt without a second role write', async () => {
+  const f = await fixture(),
+    input = { ...(await f.input()), role: 'ADMIN' as const };
+  const original = db.transaction.bind(db);
+  let lost = false;
+  const fault = vi
+    .spyOn(db, 'transaction')
+    .mockImplementation(async (...args: Parameters<typeof db.transaction>) => {
+      const value = await original(...args);
+      if (!lost && value && typeof value === 'object' && 'memberOperation' in value) {
+        lost = true;
+        throw new Error('Synthetic response lost after real COMMIT');
+      }
+      return value;
+    });
+  await expect(
+    f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input),
+  ).rejects.toThrow();
+  fault.mockRestore();
+  expect(
+    (await f.service.readOperation(f.owner.auth, f.workspace.id, input.operationId)).status,
+  ).toBe('completed');
+  await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input);
+  expect((await Membership.findById(input.expectedMembershipId))!.revision).toBe(1);
+});
+
+it('explicit provisioning check is read-only and apply only installs the reviewed schema/index delta', async () => {
+  const { spawn } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const previous = structuredClone(workspaceCollectionValidators.memberships);
+  delete (previous.$and[0]!.$jsonSchema!.properties as Record<string, unknown>)['memberOperation'];
+  await db.connection.db!.command({
+    collMod: 'memberships',
+    validator: previous,
+    validationLevel: 'strict',
+    validationAction: 'error',
+  });
+  async function run(mode: string) {
+    return new Promise<{ code: number | null; output: string }>((resolveRun, reject) => {
+      const child = spawn(
+        process.execPath,
+        ['--import', 'tsx', 'scripts/member-preflight.ts', mode],
+        {
+          cwd: resolve('apps/server'),
+          env: { ...process.env, MONGO_URI: testReplicaUri(name) },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        },
+      );
+      let output = '';
+      child.stdout.on('data', (data) => {
+        output += String(data);
+      });
+      child.stderr.on('data', (data) => {
+        output += String(data);
+      });
+      child.once('error', reject);
+      child.once('exit', (code) => resolveRun({ code, output }));
+      child.stdin.end(mode === 'apply' ? 'APPLY\n' : '');
+    });
+  }
+  try {
+    const checked = await run('check');
+    expect(checked.code).toBe(0);
+    expect(checked.output).toContain('validator: not ready');
+    const before = await db.connection
+      .db!.listCollections({ name: 'memberships' }, { nameOnly: false })
+      .next();
+    expect(before!.options?.validator).toEqual(previous);
+    const applied = await run('apply');
+    expect(applied.code).toBe(0);
+    expect(applied.output).toContain('validator/indexes verified');
+    const f = runtime();
+    expect(await f.service.start()).toBe(true);
+  } finally {
+    await db.connection.db!.command({
+      collMod: 'memberships',
+      validator: workspaceCollectionValidators.memberships,
+      validationLevel: 'strict',
+      validationAction: 'error',
+    });
+  }
+});
+
+it('completes membership revoke with residual cleanup and settles it on bounded recovery', async () => {
+  const f = await fixture(),
+    input = await f.input();
+  f.live.revoke.mockResolvedValueOnce({
+    operationId: input.operationId,
+    permissionRevoked: true,
+    pendingInvalidated: true,
+    cleanupPending: true,
+  });
+  expect(
+    await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input),
+  ).toMatchObject({
+    status: 'completed',
+    permissionRevoked: true,
+    pendingInvalidated: true,
+    cleanupPending: true,
+  });
+  expect((await Membership.findById(input.expectedMembershipId))!).toMatchObject({
+    status: 'REMOVED',
+    revision: 1,
+    memberOperation: expect.objectContaining({ state: 'COMMITTED' }),
+  });
+  expect(
+    await f.service.readOperation(f.owner.auth, f.workspace.id, input.operationId),
+  ).toMatchObject({ status: 'completed', cleanupPending: true });
+  await f.service.recover();
+  expect(
+    await f.service.readOperation(f.owner.auth, f.workspace.id, input.operationId),
+  ).toMatchObject({ status: 'completed', cleanupPending: false });
+  expect((await Membership.findById(input.expectedMembershipId))!.revision).toBe(1);
+  expect(f.messaging.fence).toHaveBeenCalledOnce();
+});
+it('residual cleanup after rejoin uses only a captured operation; restart never fences the new incarnation', async () => {
+  const f = await fixture(),
+    input = await f.input();
+  f.live.revoke.mockResolvedValueOnce({
+    operationId: input.operationId,
+    permissionRevoked: true,
+    pendingInvalidated: true,
+    cleanupPending: true,
+  });
+  await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input);
+  await Membership.updateOne(
+    { _id: input.expectedMembershipId },
+    { $set: { status: 'ACTIVE', removedAt: null }, $inc: { incarnation: 1, revision: 1 } },
+  );
+  const second = runtime();
+  await second.service.start();
+  await second.service.recover();
+  expect(second.messaging.fence).not.toHaveBeenCalled();
+  expect(second.live.revoke).not.toHaveBeenCalled();
+  expect((await f.access.openWorkspace(f.member.auth, f.workspace.id)).id).toBe(f.workspace.id);
+  await f.service.recover();
+  expect(f.messaging.fence).toHaveBeenCalledOnce();
+  expect(f.live.revoke.mock.calls.every(([value]) => value.operationId === input.operationId)).toBe(
+    true,
+  );
+  expect((await Membership.findById(input.expectedMembershipId))!).toMatchObject({
+    status: 'ACTIVE',
+    incarnation: 2,
+    revision: 2,
+    memberOperation: expect.objectContaining({ state: 'SETTLED' }),
+  });
+  expect((await f.access.openWorkspace(f.member.auth, f.workspace.id)).id).toBe(f.workspace.id);
+});
+it('stale confirmation after another admin removed the target has no write or receipt for the rejected operation', async () => {
+  const f = await fixture(),
+    stale = await f.input();
+  await f.service.mutate(f.admin.auth, f.workspace.id, f.member.user.id, await f.input());
+  await expect(
+    f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, stale),
+  ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(
+    f.service.readOperation(f.owner.auth, f.workspace.id, stale.operationId),
+  ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect((await Membership.findById(stale.expectedMembershipId))!.revision).toBe(1);
+});
+
+it('reconciles captured residual cleanup even after a new role operation replaces its DB receipt', async () => {
+  const f = await fixture(),
+    input = await f.input();
+  f.live.revoke.mockResolvedValueOnce({
+    operationId: input.operationId,
+    permissionRevoked: true,
+    pendingInvalidated: true,
+    cleanupPending: true,
+  });
+  await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input);
+  await Membership.updateOne(
+    { _id: input.expectedMembershipId },
+    { $set: { status: 'ACTIVE', removedAt: null }, $inc: { incarnation: 1, revision: 1 } },
+  );
+  const roleInput = { ...(await f.input()), role: 'ADMIN' as const };
+  await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, roleInput);
+  await f.service.recover();
+  expect(f.live.revoke).toHaveBeenCalledTimes(2);
+  expect(f.messaging.fence).toHaveBeenCalledOnce();
+  expect((await Membership.findById(input.expectedMembershipId))!).toMatchObject({
+    status: 'ACTIVE',
+    role: 'ADMIN',
+    incarnation: 2,
+    revision: 3,
+    memberOperation: expect.objectContaining({
+      operationId: roleInput.operationId,
+      state: 'SETTLED',
+    }),
+  });
+  expect((await f.access.openWorkspace(f.member.auth, f.workspace.id)).id).toBe(f.workspace.id);
+});
