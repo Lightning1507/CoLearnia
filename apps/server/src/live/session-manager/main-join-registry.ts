@@ -16,6 +16,11 @@ import {
   sessionResumeInputSchema,
   sessionResyncInputSchema,
   sessionResyncAckSchema,
+  discussionCreateInputSchema,
+  discussionGroupInputSchema,
+  discussionCloseAllInputSchema,
+  sessionEligibilityInputSchema,
+  sessionEligibilityAckSchema,
 } from '@colearnia/contracts';
 import type {
   AuthenticatedContext,
@@ -55,6 +60,8 @@ import type { DatabaseDeadline } from '../../lib/database.js';
 import { createShareLeaseRegistry } from './share-lease.js';
 import type { HeldShareLease } from './share-lease.js';
 import { outsideCoordination } from '../../lib/operation-coordinator.js';
+import { createDiscussionLifecycle } from './discussion-lifecycle.js';
+import type { DiscussionAction } from './discussion-lifecycle.js';
 
 type Target = { workspaceId: string; channelId: string };
 type Authority = { auth: AuthenticatedContext; access: ChannelAccessStamp; displayName: string };
@@ -592,6 +599,7 @@ export function createMainJoinRegistry(options: {
     }
   }
   function blockPeer(room: Room, participant: PolicyParticipant) {
+    discussion.detach(room, participant);
     if (participant.blocked) return;
     participant.blocked = true;
     if (room.state.policyRevision >= Number.MAX_SAFE_INTEGER) {
@@ -1001,7 +1009,134 @@ export function createMainJoinRegistry(options: {
     return Promise.all(jobs);
   }
 
+  function discussionGate(held: CoordinationContext, room: { state: SessionPolicyState }) {
+    return {
+      assertHeld: () => held.assertHeld({ workspaceId: room.state.workspaceId }),
+      authorityCurrent: (participant: PolicyParticipant) =>
+        currentFence(
+          {
+            auth: participant.auth,
+            access: participant.access,
+            displayName: participant.displayName,
+          },
+          held,
+          participant.access,
+        ),
+    };
+  }
+  const discussion = createDiscussionLifecycle({
+    cleanup: options.reconnectCleanup,
+    fail,
+    now: clock,
+    changed: (room) => scheduleProjection(room as Room),
+    run: (room, work) =>
+      options.coordinator.run({ workspaceId: room.state.workspaceId }, async (held) => {
+        held.assertHeld({ workspaceId: room.state.workspaceId });
+        return work(discussionGate(held, room));
+      }),
+    isCurrent: (room, participant, gate) => {
+      const owner = ownerships.get(participant.auth.userId);
+      if (
+        closed ||
+        !owner ||
+        owner.room !== room ||
+        owner.participant !== participant ||
+        owner.reconnect ||
+        owner.transfer ||
+        !owner.binding.isConnected() ||
+        room.state.state !== 'ACTIVE' ||
+        Date.parse(participant.auth.expiresAt) <= clock()
+      )
+        return false;
+      // This callback is only invoked while the Workspace gate is held.
+      return gate.authorityCurrent?.(participant) === true;
+    },
+    beforeMove: (room, participant, gate) =>
+      (room as Room).shareLeases.closeFor(
+        {
+          session: room.state,
+          nowMs: clock(),
+          assertHeld: gate.assertHeld,
+        },
+        participant.participantId,
+        participant.callGeneration,
+      ),
+  });
+
+  async function discussionActor<T>(
+    rawBinding: Binding,
+    input: { sessionId: string; epoch: string; callGeneration: number },
+    use: (owner: Ownership, held: CoordinationContext) => T,
+  ) {
+    assertRunning();
+    const auth = identity(rawBinding.auth);
+    const owner = ownerships.get(auth.userId);
+    if (!owner) fail('CONFLICT');
+    return run(auth, owner.room.state, async (held) => {
+      const current = await authority(auth, owner.room.state, held);
+      usable(owner.room);
+      if (
+        ownerships.get(auth.userId) !== owner ||
+        owner.binding.socketId !== rawBinding.socketId ||
+        owner.participant.auth.authSessionId !== auth.authSessionId ||
+        !rawBinding.isConnected() ||
+        owner.reconnect ||
+        owner.transfer ||
+        owner.room.state.sessionId !== input.sessionId ||
+        owner.room.state.epoch !== input.epoch ||
+        owner.participant.callGeneration !== input.callGeneration ||
+        !sameStamp(owner.participant.access, current.access)
+      )
+        fail('CONFLICT');
+      await refreshPeers(owner.room, held);
+      fencePeers(owner.room, held);
+      return use(owner, held);
+    });
+  }
+
   const registry = {
+    async discussion(rawBinding: Binding, action: DiscussionAction, raw: unknown) {
+      const input =
+        action === 'create'
+          ? discussionCreateInputSchema.parse(raw)
+          : action === 'closeAll'
+            ? discussionCloseAllInputSchema.parse(raw)
+            : discussionGroupInputSchema.parse(raw);
+      const record = await discussionActor(rawBinding, input, (owner, held) =>
+        discussion.accept(
+          owner.room,
+          owner.participant,
+          action,
+          input,
+          discussionGate(held, owner.room),
+        ),
+      );
+      return discussion.finish(record);
+    },
+    async eligibility(rawBinding: Binding, raw: unknown) {
+      const input = sessionEligibilityInputSchema.parse(raw);
+      return discussionActor(rawBinding, input, (owner) => {
+        if (owner.participant.blocked) fail('FORBIDDEN');
+        return sessionEligibilityAckSchema.parse({
+          requestId: input.requestId,
+          data: {
+            status: 'completed',
+            result: {
+              policyRevision: owner.room.state.policyRevision,
+              participants: [...owner.room.state.participants.values()]
+                .filter((p) => !p.blocked && p.connected)
+                .map((p) => ({
+                  participantId: p.participantId,
+                  displayName: p.displayName,
+                  role: p.participantId === owner.room.state.hostParticipantId ? 'HOST' : 'MEMBER',
+                  scope: p.scope,
+                  connected: p.connected,
+                })),
+            },
+          },
+        });
+      });
+    },
     stats: () => ({
       rooms: rooms.size,
       ownerships: ownerships.size,
@@ -1041,6 +1176,7 @@ export function createMainJoinRegistry(options: {
       };
       owner.reconnect = record;
       participant.connected = false;
+      discussion.detach(room, participant);
       if (
         participant.audienceEpoch >= Number.MAX_SAFE_INTEGER ||
         room.state.policyRevision >= Number.MAX_SAFE_INTEGER
@@ -1981,6 +2117,7 @@ export function createMainJoinRegistry(options: {
                     continue;
                   const existing = captured.find((value) => value.owner === owner);
                   if (existing) continue;
+                  discussion.detach(room, participant);
                   participant.blocked = true;
                   room.shareLeases.closeFor(
                     {
@@ -2474,6 +2611,7 @@ export function createMainJoinRegistry(options: {
     // Composition calls periodically. Workspace-only cleanup never acquires a User gate.
     async sweepExpired() {
       sweep();
+      await discussion.sweep();
       // Bounded round-robin recovery also progresses leaves whose socket vanished.
       for (const [key, record] of [...leaves].filter(([, value]) => !value.completed).slice(0, 8)) {
         await record.retry?.();
@@ -2571,6 +2709,7 @@ export function createMainJoinRegistry(options: {
 
     // Shutdown only: do not reuse this as leave, revoke, takeover or metadata recovery.
     close() {
+      discussion.close();
       closed = true;
       for (const room of rooms.values()) room.router.close();
       for (const intent of intents.values()) intent.token = '';

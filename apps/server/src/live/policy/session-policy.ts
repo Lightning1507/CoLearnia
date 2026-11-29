@@ -30,7 +30,10 @@ export type PolicyGroup = {
   name: string;
   state: 'OPEN' | 'CLOSING' | 'CLOSED';
   rosterParticipantIds: readonly string[];
-} & ({ mode: 'DISCUSSION' } | { mode: 'ACTIVITY'; roundId: string });
+} & (
+  | { mode: 'DISCUSSION'; purpose?: string; hasHadMember?: boolean }
+  | { mode: 'ACTIVITY'; roundId: string }
+);
 
 export type SessionPolicyState = {
   sessionId: string;

@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+export { discussionCommandAckSchema, sessionEligibilityAckSchema } from '@colearnia/contracts';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { io as connectSocket } from 'socket.io-client';
