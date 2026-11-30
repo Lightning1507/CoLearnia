@@ -276,7 +276,11 @@ export function createMainRuntime(options: {
             )
               // A queued policy projection can be superseded by another group
               // transition before delivery. Drop it without disconnecting a peer.
-              return event === 'session.changed' || event === 'host.changed' ? 'discard' : false;
+              return event === 'session.changed' ||
+                event === 'host.changed' ||
+                event === 'session.snapshot'
+                ? 'discard'
+                : false;
             send();
             return true;
           });

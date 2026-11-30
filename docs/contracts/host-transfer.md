@@ -64,7 +64,7 @@ Record đã hoàn tất và dọn sạch được kiểm hết hạn ngay khi lo
 - `host.changed` là projection envelope theo từng người nhận, chứa hostParticipantId, viewer.role, policyRevision và sequence/audience hiện hành. ACK chỉ mô tả operation; consumer dùng projection hoặc `session.resync` làm state mới. Projection trễ được bỏ, không ngắt socket còn hợp lệ.
 - Media production nối `cleanupHostRole` để thu các cạnh nhận phụ thuộc role. M3 tiếp tục UI chọn host và hành vi thiết bị trong SCRUM-120; kiểm native graph không thay nghiệm thu browser/traffic/TURN.
 - M2/M5 phải xử lý HOST_ROLE theo đúng revision/generation trước khi mở inbox host, board/recording hoặc artifact tương ứng. Entry hiện vẫn dùng artifact guard kiểm DB; có artifact chưa được domain dọn thì giữ deny/pending, không xác nhận thay provider thật.
-- Bàn giao chính thức cập nhật `hostReturnUserId` nội bộ trong cùng phiên. Kế vị tự động và hoàn quyền khi reconnect thuộc SCRUM-126; không suy field này thành chức năng đã chạy.
+- Bàn giao chính thức cập nhật đích hoàn quyền nội bộ sau commit thành công. [Kế vị và hoàn quyền](host-succession.md) dùng chung lifecycle/CAS; không công bố identity hoàn quyền qua projection.
 - Không thêm env, index hoặc migration. Không deploy hoặc bật consumer chỉ từ thay đổi contract.
 
 ## Kiểm chứng

@@ -157,6 +157,7 @@ export async function setup(
     productionRuntime?: boolean;
     text?: boolean;
     members?: boolean;
+    heartbeatMs?: number;
     textHistoryLeaseMs?: number;
     textSendLedger?: TextSendLedger;
     origin?: string;
@@ -277,6 +278,10 @@ export async function setup(
     textService && createTextSocketSend(textService),
     textService && createTextSocketSync(textService),
   );
+  if (options.heartbeatMs) {
+    io.engine.opts.pingInterval = options.heartbeatMs;
+    io.engine.opts.pingTimeout = options.heartbeatMs;
+  }
   let registry!: ReturnType<typeof createMainJoinRegistry>;
   let mainRuntime: ReturnType<typeof createMainRuntime> | undefined;
   let runtimeReady = true;
@@ -556,6 +561,12 @@ export async function setup(
   };
   return {
     members,
+    whenDisconnected(client: ClientSocket) {
+      const socket = io.sockets.sockets.get(client.id!)!;
+      return new Promise<string>((resolve) =>
+        socket.once('disconnect', (reason) => resolve(reason)),
+      );
+    },
     registry,
     coordinator,
     revocations,
