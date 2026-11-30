@@ -1,3 +1,5 @@
+import { createInvitationService } from './workspaces/invitation-service.js';
+import { invitationKeys } from './workspaces/invitation-crypto.js';
 import { createServer } from 'node:http';
 import { Router } from 'express';
 import { createApp } from './app.js';
@@ -210,6 +212,19 @@ const attachmentUpload =
     env: process.env,
   });
 if (attachmentUpload) accessRevocations.bindUploadFence(attachmentUpload.fence);
+let invitationConfig;
+try {
+  invitationConfig = invitationKeys(process.env);
+} catch {
+  logger.warn('Invitation key configuration is invalid; invitation API remains unavailable.');
+}
+const invitations = createInvitationService({
+  database,
+  coordinator: operationCoordinator,
+  access: workspaceAccess,
+  indexesReady: () => canUseAuthIndexes() && workspaceIndexesReady,
+  keys: invitationConfig,
+});
 const workspaceRouter = httpAuth
   ? createWorkspaceRouter(
       httpAuth,
@@ -229,6 +244,7 @@ const workspaceRouter = httpAuth
         createConversation: createChannelConversationFactory(database.connection).create,
       }),
       members,
+      invitations,
     )
   : undefined;
 const httpServer = createServer(
@@ -287,6 +303,16 @@ async function start() {
     }
   }
 
+  if (workspaceIndexesReady) {
+    try {
+      if (!(await invitations.start()))
+        logger.warn(
+          'Invitation API requires encryption keys and reviewed invitation validator/indexes.',
+        );
+    } catch {
+      logger.warn('Invitation preflight could not be confirmed.');
+    }
+  }
   if (workspaceIndexesReady && members) {
     try {
       membersReady = (await members.start()) === true;

@@ -12,7 +12,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node --env-file-if-exists=../../.env dist/main.js",
     "media:smoke": "tsx --env-file-if-exists=../../.env scripts/media-smoke.ts",
-    "file:preflight": "tsx --env-file-if-exists=../../.env scripts/upload-preflight.ts"
+    "file:preflight": "tsx --env-file-if-exists=../../.env scripts/upload-preflight.ts",
+    "invitation:preflight": "tsx --env-file-if-exists=../../.env scripts/invitation-preflight.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1169.0",

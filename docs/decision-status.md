@@ -116,7 +116,7 @@ M3 finalize artifact tạm; M2 dùng private storage adapter, xác minh byte và
 
 Bỏ chuyển owner Workspace khỏi MVP; người tạo giữ OWNER, cấp/thu ADMIN hỗ trợ. FR-02-08/UC-WS-11 ngừng áp dụng, không tái dùng mã; còn 57 FR, M1 17 FR và 47 UC hiện hành. Chuyển host cuộc họp giữ nguyên. Q9 đã đóng; thiết kế transfer Workspace cũ trong review lịch sử không là yêu cầu implementation.
 
-**Link mời Workspace — chốt 04/11/2026:** một link hiện hành, sao chép lại được, không hết hạn/giới hạn lượt; owner/admin tắt hoặc tạo lại để vô hiệu link cũ. Không duyệt người nhận, vẫn đăng nhập và xác nhận tham gia; PRIVATE không tự cấp. Thay thiết kế nhiều link có hạn/lượt. Cách lưu/tái tạo token để sao chép lại còn chờ M1 review trước code; xem [nguồn nghiệp vụ](product/workspace-channels.md) và [thiết kế dữ liệu](database/collection-design.md#35-invitations).
+**Link mời Workspace — chốt 04/11/2026:** một link hiện hành, sao chép lại được, không hết hạn/giới hạn lượt; owner/admin tắt hoặc tạo lại để vô hiệu link cũ. Không duyệt người nhận, vẫn đăng nhập và xác nhận tham gia; PRIVATE không tự cấp. Thay thiết kế nhiều link có hạn/lượt. SCRUM-30 chốt envelope AES-256-GCM; SCRUM-100 triển khai keyring/receipt và quản trị theo [contract](contracts/workspace-invitations.md), chưa bao gồm preview/accept SCRUM-101; xem [nguồn nghiệp vụ](product/workspace-channels.md) và [thiết kế dữ liệu](database/collection-design.md#35-invitations).
 
 ## Contract auth/profile — 06/11/2026
 
