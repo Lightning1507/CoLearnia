@@ -2,6 +2,8 @@
 
 **Workspace members (SCRUM-102):** [list/role/kick, receipt và cold deny](workspace-members.md); [provision/test runbook](../runbooks/workspace-members.md). Dùng shared policy/coordinator/revocation, có API/UI ứng dụng; còn review M4/M2 và evidence browser/consumer theo runbook.
 
+**Chuẩn bị ACTIVITY (SCRUM-128):** [draft save/get, random/manual, duration và stale](activity-draft.md). Start ở SCRUM-129, UI ở SCRUM-121.
+
 **Worker failure (SCRUM-91):** [đích Router, end lifecycle và restart](worker-failure.md); thông báo runtime nội bộ, readiness và binder registry.
 
 ## Quy ước áp dụng chung
@@ -58,6 +60,8 @@ Nguồn nghiệp vụ: [messaging](../product/messaging.md); nguồn scope: CHAT
 - Ca contract/service phải có root sai kênh, actor/recipient giả, người thứ ba/admin dò DM, attachment khác conversation, duplicate send/reply và mất membership giữa upload/gửi/fanout.
 
 ## Contracts group modes và countdown v2.3
+
+[DISCUSSION lifecycle (SCRUM-127)](discussion-lifecycle.md) mô tả command tạo/vào/rời/đóng nhóm, read model eligibility, replay và wiring cleanup tại entry LIVE.
 
 Nguồn: [group modes](../product/group-modes.md). Create cần tên/mục đích/member IDs và kiểm quyền/phase/roster rồi tạo ngay; không host approve/reject. Payload không tự cấp ACTIVITY, membership hoặc share. group.leave chỉ chuyển actor, không assign người khác.
 

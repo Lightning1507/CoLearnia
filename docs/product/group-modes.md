@@ -1,6 +1,6 @@
 # Phòng chung và hai chế độ nhóm trong LIVE
 
-**Trạng thái:** thiết kế đích, cập nhật quyết định ngày 04/11/2026: DISCUSSION không giữ membership khi mất kết nối; ACTIVITY được tự vào lại đúng nhóm đã phân; không có host điều chuyển người. Chưa có code nghiệp vụ. Nguồn cho GRP-01/02, LIVE-03, BOARD-01/FREEZE-01, HELP-01 và TIMER-01. Các chi tiết được đánh dấu **chưa chốt** không được suy thành quyết định implementation.
+**Trạng thái:** thiết kế đích, cập nhật quyết định ngày 04/11/2026: DISCUSSION không giữ membership khi mất kết nối; ACTIVITY được tự vào lại đúng nhóm đã phân; không có host điều chuyển người. Phần backend DISCUSSION và giới hạn tích hợp được ghi tại [contract lifecycle](../contracts/discussion-lifecycle.md); chưa suy ra UI/media/board nhóm hoặc ACTIVITY đã hoàn tất. Nguồn cho GRP-01/02, LIVE-03, BOARD-01/FREEZE-01, HELP-01 và TIMER-01. Các chi tiết được đánh dấu **chưa chốt** không được suy thành quyết định implementation.
 
 ## Ba bối cảnh
 

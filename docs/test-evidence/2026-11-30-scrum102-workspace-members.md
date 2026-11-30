@@ -86,6 +86,12 @@ Thêm 1 unit regression giữ clean record qua nhiều sweep khi owner chưa xá
 
 Kết quả lượt này: `pnpm check` exit 0, 92 files/1173 tests; full `COLEARNIA_DB_TEST_PORT=27027 pnpm test:database` exit 0, 371 pass/17 skip theo điều kiện hiện có (27 files pass/2 skip); `pnpm media:smoke` native Opus/VP8 đạt; `git diff --check` đạt. Log local: `/tmp/colearnia-pr168-settlement-check.log`, `/tmp/colearnia-pr168-settlement-full-db.log`, `/tmp/colearnia-pr168-settlement-db.log`. Không sửa schema, không provision DB ứng dụng/staging, không thêm bằng chứng browser/TURN. Các kết quả CI/366 tests bên dưới thuộc lượt sửa fixture trước đó.
 
+## Resolve conflict với main `002d41b`
+
+Hợp nhất main chứa DISCUSSION, ACTIVITY draft và audio mix vào nhánh SCRUM-102. Hai conflict tại `packages/contracts/src/index.ts` và `docs/contracts/README.md` được resolve bằng cách giữ đủ export/mục tài liệu của cả hai phía. Fixture auth/media tự hợp nhất vẫn giữ validator Membership canonical; không sửa business policy hoặc bỏ test. Planning có sẵn vẫn unstaged, không đưa vào merge commit.
+
+`pnpm check` đạt 96 files/1250 tests, harness 55 tests/155 source-link pins, format/lint/typecheck/build đạt; native media smoke Opus/VP8 đạt. Full database/runtime đạt 376 test, 17 skip theo điều kiện hiện có (31 files: 29 pass, 2 skip). Build còn warning chunk web >500 kB, không thay ngưỡng. Không có thêm bằng chứng browser/TURN; không provision DB ứng dụng/staging. Log local `/tmp/colearnia-pr168-merge-main-check.log`, `/tmp/colearnia-pr168-merge-main-db.log`, `/tmp/colearnia-pr168-merge-main-media.log`.
+
 ## Sửa CI main-entry sau PR #168
 
 Full CI database phát hiện fixture `main-entry.integration.ts` tạo index nhưng chưa áp validator Membership mới nên readiness đúng thiết kế vẫn 503. Fixture nay áp validator canonical với strict/error chỉ trên DB test được sở hữu, trước khi spawn entry thật; kiểm thêm GET members qua chính process đó cho cả send=false/true. Không sửa readiness production, tăng timeout, bỏ assertion hoặc tự provision trong startup.
