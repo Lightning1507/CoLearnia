@@ -78,6 +78,14 @@ Hai suite DB member/send-ledger kiểm lại trên source cuối đạt 27 test.
 
 Lượt check đầu trong sandbox bị listen EPERM trên loopback; đã chạy lại với quyền mở cổng local, giữ nguyên test/guard. Build vẫn cảnh báo chunk web >500 kB. Log local: `/tmp/colearnia-pr168-review-check-final.log`, `/tmp/colearnia-pr168-review-full-db.log`. Mongo chỉ dùng container disposable `colearnia-scrum102-review-fixes`, không volume, DB UUID test tại 27027; không provision DB ứng dụng/staging. Không bổ sung bằng chứng browser, thiết bị/TURN hoặc file/board/group provider thật. M2 cần giữ `release` khi mở rộng wrapper revocation, M4 kiểm lại admission và cleanup contract; kết quả local không thay reviewer approval/CI của commit mới.
 
+## Review bổ sung: mất phản hồi khi ghi SETTLED
+
+M4 [phát hiện nhánh mất ACK SETTLED](https://github.com/Lightning1507/CoLearnia/pull/168#discussion_r4735938006): write đã thành công nhưng lỗi phản hồi khiến code chưa gọi retirement; record sạch không còn được recovery chọn. Đã sửa selector giữ mọi committed membership opt-in trong diện đối soát cho tới khi owner xác nhận settlement. Recovery đọc lại majority theo đúng target/operation/stamp trước release; chỉ chấp nhận SETTLED hoặc receipt mới thuộc incarnation cao hơn hợp lệ, không coi zero-match là bằng chứng hoàn tất.
+
+Thêm 1 unit regression giữ clean record qua nhiều sweep khi owner chưa xác nhận. Thêm 2 Mongo regression cho foreground và recovery: write SETTLED thật rồi ném lỗi; xác nhận DB REMOVED/revision 1/SETTLED nhưng slot còn giữ; lỗi majority read tiếp tục giữ slot; khôi phục read rồi recovery tự giải phóng, không gọi lại LIVE cleanup, không cần browser replay; kick incarnation mới chạy tiếp trong budget một slot/fence. Kiểm gần thay đổi: 65 unit và 21 member DB tests đạt. Test double chỉ inject lỗi sau write thật hoặc chặn read, không là mô phỏng outage Mongo thực.
+
+Kết quả lượt này: `pnpm check` exit 0, 92 files/1173 tests; full `COLEARNIA_DB_TEST_PORT=27027 pnpm test:database` exit 0, 371 pass/17 skip theo điều kiện hiện có (27 files pass/2 skip); `pnpm media:smoke` native Opus/VP8 đạt; `git diff --check` đạt. Log local: `/tmp/colearnia-pr168-settlement-check.log`, `/tmp/colearnia-pr168-settlement-full-db.log`, `/tmp/colearnia-pr168-settlement-db.log`. Không sửa schema, không provision DB ứng dụng/staging, không thêm bằng chứng browser/TURN. Các kết quả CI/366 tests bên dưới thuộc lượt sửa fixture trước đó.
+
 ## Sửa CI main-entry sau PR #168
 
 Full CI database phát hiện fixture `main-entry.integration.ts` tạo index nhưng chưa áp validator Membership mới nên readiness đúng thiết kế vẫn 503. Fixture nay áp validator canonical với strict/error chỉ trên DB test được sở hữu, trước khi spawn entry thật; kiểm thêm GET members qua chính process đó cho cả send=false/true. Không sửa readiness production, tăng timeout, bỏ assertion hoặc tự provision trong startup.

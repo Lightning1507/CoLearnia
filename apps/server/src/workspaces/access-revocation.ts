@@ -95,7 +95,6 @@ type RecordEntry = {
   cleanupPending: boolean;
   writeAttempted: boolean;
   committed: boolean;
-  retirementReady?: true;
   replacementWrite?: 'running' | 'unknown' | 'committed' | 'reconciled' | 'not_committed';
   active?: Promise<AccessCleanupResult>;
 };
@@ -536,7 +535,6 @@ export function createAccessRevocationCoordinator(options: {
         !record.persistence.commitAfterMandatoryRevocation
       )
         return false;
-      record.retirementReady = true;
       return options.coordinator
         .run(scope(record), () => {
           if (
@@ -659,11 +657,15 @@ export function createAccessRevocationCoordinator(options: {
     async retryNextMembershipCleanup() {
       // A new receipt may replace the membership's completed operation. Retain
       // its captured cleanup here, independently of the last-receipt DB window.
+      // Every committed opt-in remains queued until durable settlement is confirmed
+      // by its owner, even if cleanup finished and the SETTLED write lost its ACK.
       const pending = [...records.values()].filter(
         (record) =>
           record.event.kind === 'WORKSPACE_MEMBERSHIP' &&
           record.committed &&
-          (record.cleanupPending || record.livePending || record.retirementReady),
+          (record.cleanupPending ||
+            record.livePending ||
+            record.persistence.commitAfterMandatoryRevocation),
       );
       if (!pending.length) return;
       const previous = pending.findIndex(
@@ -676,7 +678,11 @@ export function createAccessRevocationCoordinator(options: {
         userId: record.userId,
         persistence: record.persistence,
       });
-      return { operationId: record.event.operationId, result };
+      return {
+        operationId: record.event.operationId,
+        event: structuredClone(record.event),
+        result,
+      };
     },
     metrics() {
       return {

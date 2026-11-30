@@ -147,6 +147,87 @@ async function fixture(rt = runtime()) {
   }
   return { owner, admin, member, workspace, ...rt, input };
 }
+it.each(['foreground', 'recovery'] as const)(
+  'recovers a lost SETTLED write ACK in %s without browser replay or recapturing fences',
+  async (phase) => {
+    const f = await fixture(runtime({ bounded: true }));
+    const input = await f.input();
+    if (phase === 'recovery') {
+      f.live.revoke.mockResolvedValueOnce({
+        operationId: input.operationId,
+        permissionRevoked: true,
+        pendingInvalidated: true,
+        cleanupPending: true,
+      });
+      await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input);
+    }
+    const update = Membership.collection.updateOne.bind(Membership.collection);
+    let lost = false;
+    const fault = vi
+      .spyOn(Membership.collection, 'updateOne')
+      .mockImplementation(async (...args) => {
+        const result = await update(...args);
+        const body = args[1] as { $set?: Record<string, unknown> };
+        if (!lost && body.$set?.['memberOperation.state'] === 'SETTLED') {
+          lost = true;
+          throw new Error('Synthetic lost ACK after real SETTLED write');
+        }
+        return result;
+      });
+    try {
+      await expect(
+        phase === 'foreground'
+          ? f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input)
+          : f.service.recover(),
+      ).rejects.toThrow('Synthetic lost ACK');
+    } finally {
+      fault.mockRestore();
+    }
+    expect(lost).toBe(true);
+    expect((await Membership.findById(input.expectedMembershipId))!).toMatchObject({
+      status: 'REMOVED',
+      revision: 1,
+      memberOperation: expect.objectContaining({
+        operationId: input.operationId,
+        state: 'SETTLED',
+      }),
+    });
+    expect(f.revocations.metrics().operations).toBe(1);
+    const cleanupCalls = f.live.revoke.mock.calls.length;
+    // Unknown read-back cannot release a fence merely because update matched zero.
+    const unavailable = vi.spyOn(Membership.collection, 'findOne').mockImplementation(async () => {
+      throw new Error('Synthetic majority read unavailable');
+    });
+    try {
+      await expect(f.service.recover()).rejects.toThrow('Synthetic majority read');
+    } finally {
+      unavailable.mockRestore();
+    }
+    expect(f.revocations.metrics().operations).toBe(1);
+    await f.service.recover();
+    await f.service.recover();
+    expect(f.revocations.metrics().operations).toBe(0);
+    expect(f.live.revoke).toHaveBeenCalledTimes(cleanupCalls);
+    expect((await Membership.findById(input.expectedMembershipId))!.revision).toBe(1);
+    await expect(f.access.openWorkspace(f.member.auth, f.workspace.id)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    // A later legitimate incarnation can kick again within the same one-slot budget.
+    await Membership.updateOne(
+      { _id: input.expectedMembershipId },
+      {
+        $set: { status: 'ACTIVE', removedAt: null },
+        $inc: { incarnation: 1, revision: 1 },
+      },
+    );
+    expect(
+      (await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, await f.input()))
+        .status,
+    ).toBe('completed');
+    expect(f.revocations.metrics().operations).toBe(0);
+  },
+);
+
 it('lists current members in bounded scoped pages, rejects forged/cross-actor cursors, returns no credentials', async () => {
   const f = await fixture();
   const page = await f.service.list(f.member.auth, f.workspace.id, { limit: 1 });

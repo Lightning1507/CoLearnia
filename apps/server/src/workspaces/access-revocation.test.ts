@@ -964,3 +964,24 @@ it('keeps failed fence retirement eligible for bounded retry after the durable o
   expect(await f.control.retireMembership(command.operationId)).toBe(true);
   expect(f.control.metrics().operations).toBe(0);
 });
+
+it('queues a clean committed membership until the durable owner confirms settlement', async () => {
+  const f = setup({ maxOperations: 1 });
+  f.persistence.commitAfterMandatoryRevocation = true;
+  const command = event();
+  await f.revoke(command);
+  // No call to retireMembership yet: the owner's SETTLED write may have lost its ACK.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect(await f.control.retryNextMembershipCleanup()).toMatchObject({
+      operationId: command.operationId,
+      event: command,
+      result: { permissionRevoked: true, cleanupPending: false },
+    });
+    expect(f.control.metrics().operations).toBe(1);
+  }
+  expect(f.messaging.release).not.toHaveBeenCalled();
+  expect(f.messaging.fence).toHaveBeenCalledOnce();
+  expect(f.live.revoke).toHaveBeenCalledOnce();
+  expect(await f.control.retireMembership(command.operationId)).toBe(true);
+  expect(f.control.metrics().operations).toBe(0);
+});

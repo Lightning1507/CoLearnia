@@ -271,18 +271,49 @@ export function createMemberService(options: {
       // independently, so one unavailable cleanup provider cannot grant access on restart.
       const deadline = Date.now() + 5000;
       const retried = await revocations.retryNextMembershipCleanup();
-      if (retried && !retried.result.cleanupPending) {
-        // SETTLED is persisted before retiring the captured record. If a newer
-        // receipt replaced it, its committed outcome already survives in DB.
+      if (
+        retried &&
+        !retried.result.cleanupPending &&
+        retried.event.kind === 'WORKSPACE_MEMBERSHIP'
+      ) {
+        const event = retried.event;
+        const target = {
+          _id: event.membershipId,
+          workspaceId: event.workspaceId,
+          userId: event.userId,
+        };
         await Membership.updateOne(
           {
-            'memberOperation.operationId': retried.operationId,
+            ...target,
+            'memberOperation.operationId': event.operationId,
+            'memberOperation.incarnation': event.membershipIncarnation,
+            'memberOperation.revision': event.revision,
             'memberOperation.state': 'COMMITTED',
           },
           { $set: { 'memberOperation.state': 'SETTLED' } },
           { writeConcern: { w: 'majority' }, maxTimeMS },
         );
-        await revocations.retireMembership(retried.operationId);
+        // A zero-match write is not proof of settlement. Read back the exact
+        // target before release; missing/unknown data retains its captured fence.
+        const persisted = await Membership.findOne(target)
+          .readConcern('majority')
+          .maxTimeMS(maxTimeMS)
+          .lean();
+        const receipt = persisted?.memberOperation;
+        const settled =
+          receipt?.operationId === event.operationId &&
+          receipt.incarnation === event.membershipIncarnation &&
+          receipt.revision === event.revision &&
+          receipt.state === 'SETTLED';
+        const superseded =
+          persisted &&
+          receipt &&
+          receipt.operationId !== event.operationId &&
+          persisted.incarnation > event.membershipIncarnation &&
+          persisted.revision > event.revision &&
+          receipt.incarnation === persisted.incarnation &&
+          receipt.revision > event.revision;
+        if (settled || superseded) await revocations.retireMembership(retried.operationId);
       }
       if (Date.now() >= deadline || stopped) return;
       for (let page = 0; page < 1 && !stopped; page++) {
