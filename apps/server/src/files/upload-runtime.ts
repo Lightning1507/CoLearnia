@@ -71,6 +71,7 @@ export function createUploadRuntime(input: {
   return {
     ready,
     router: createUploadRouter(input.httpAuth, () => service),
+    bindStagedAttachmentsHeld: service?.bindStagedAttachmentsHeld,
     fence: (target: Parameters<NonNullable<typeof service>['fence']>[0]) =>
       service?.fence(target) ?? Promise.resolve(),
     async start() {

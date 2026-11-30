@@ -4,14 +4,18 @@ import {
   textMessageSendBodySchema,
   textMessageSendResponseSchema,
   textSenderNamesHeader,
+  textAttachmentsHeader,
 } from '@colearnia/contracts';
 import type { TextMessageSendBody } from '@colearnia/contracts';
 import type { Socket } from 'socket.io-client';
 import type { TextSyncPort } from './text-sync';
 
 export class TextApiError extends Error {
-  constructor(readonly code: string) {
-    super(code);
+  constructor(
+    readonly code: string,
+    message = code,
+  ) {
+    super(message);
   }
 }
 
@@ -30,6 +34,7 @@ export function createTextApi(
       signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
       headers: {
         [textSenderNamesHeader]: '1',
+        [textAttachmentsHeader]: '1',
         ...(payload && { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken }),
       },
       ...(payload && {
@@ -48,6 +53,7 @@ export function createTextApi(
         error.success
           ? error.data.error.code
           : (denial[response.status] ?? 'DEPENDENCY_UNAVAILABLE'),
+        error.success ? error.data.error.message : undefined,
       );
     }
     return body;

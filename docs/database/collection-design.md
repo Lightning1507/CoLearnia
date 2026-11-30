@@ -188,15 +188,16 @@ DIRECT khóa truy cập khi một trong hai mất membership nhưng không đặ
 
 ### 3.9. messages
 
-| Field           | Kiểu / điều kiện                      | Ý nghĩa                                                                    |
-| --------------- | ------------------------------------- | -------------------------------------------------------------------------- |
-| conversationId  | Id → conversations                    | Scope duy nhất của tin, không lặp Workspace/group refs                     |
-| senderId        | Id → users                            | Server gán từ auth                                                         |
-| clientMessageId | UUID String                           | Khóa retry của người gửi trong conversation                                |
-| text            | String, có thể rỗng nếu có attachment | Giới hạn 4.000 ký tự khởi đầu theo plan; không nhận tin trống cả text/file |
-| attachmentIds   | Id[] → files, 0–4 khởi đầu            | Mỗi file READY bind đúng chính tin này                                     |
-| rootMessageId   | Id → messages hoặc null               | Null là root; reply chỉ CHANNEL/TEXT cùng conversation                     |
-| replyCount      | Int ≥0, chỉ root CHANNEL              | Counter hiển thị; insert reply/dedupe cập nhật nhất quán                   |
+| Field           | Kiểu / điều kiện                      | Ý nghĩa                                                                              |
+| --------------- | ------------------------------------- | ------------------------------------------------------------------------------------ |
+| conversationId  | Id → conversations                    | Scope duy nhất của tin, không lặp Workspace/group refs                               |
+| senderId        | Id → users                            | Server gán từ auth                                                                   |
+| clientMessageId | UUID String                           | Khóa retry của người gửi trong conversation                                          |
+| text            | String, có thể rỗng nếu có attachment | Giới hạn 4.000 ký tự khởi đầu theo plan; không nhận tin trống cả text/file           |
+| attachmentIds   | Id[] → files, 0–4 khởi đầu            | Mỗi file READY bind đúng chính tin này                                               |
+| attachments     | Snapshot hiển thị tùy chọn, 1–4 mục   | Cùng thứ tự `attachmentIds`, gồm `fileId`, tên, MIME và số byte. Không cấp quyền tải |
+| rootMessageId   | Id → messages hoặc null               | Null là root; reply chỉ CHANNEL/TEXT cùng conversation                               |
+| replyCount      | Int ≥0, chỉ root CHANNEL              | Counter hiển thị; insert reply/dedupe cập nhật nhất quán                             |
 
 Không nhúng replies vào root. Root không được trỏ vào reply, không thread DIRECT/meeting. Message identity/createdAt gán trước commit; cursor theo createdAt + _id để thứ tự ổn định khi cùng thời điểm, root/replies có truy vấn riêng. Không dựa ObjectId đơn lẻ để suy quyền hoặc thời điểm nghiệp vụ.
 

@@ -159,6 +159,18 @@ const textBudget = messagingBudget && {
     ...(sendLedger && messagingBudget.handlers.text && { text: messagingBudget.handlers.text }),
   },
 };
+const attachmentUpload =
+  httpAuth &&
+  createUploadRuntime({
+    httpAuth,
+    database,
+    coordinator: operationCoordinator,
+    access: workspaceAccess,
+    authReady: () => authIndexesReady && workspaceIndexesReady && !stopping,
+    poolSize: config.MONGO_MAX_POOL_SIZE,
+    env: process.env,
+  });
+if (attachmentUpload) accessRevocations.bindUploadFence(attachmentUpload.fence);
 const textService: ReturnType<typeof createTextService> | undefined = config.SESSION_SECRET
   ? createTextService(
       database,
@@ -178,21 +190,10 @@ const textService: ReturnType<typeof createTextService> | undefined = config.SES
         ),
       sendRecovery,
       sendLedger,
+      attachmentUpload?.bindStagedAttachmentsHeld,
     )
   : undefined;
 const textRouter = httpAuth && textService ? createTextRouter(httpAuth, textService) : undefined;
-const attachmentUpload =
-  httpAuth &&
-  createUploadRuntime({
-    httpAuth,
-    database,
-    coordinator: operationCoordinator,
-    access: workspaceAccess,
-    authReady: () => authIndexesReady && workspaceIndexesReady && !stopping,
-    poolSize: config.MONGO_MAX_POOL_SIZE,
-    env: process.env,
-  });
-if (attachmentUpload) accessRevocations.bindUploadFence(attachmentUpload.fence);
 const workspaceRouter = httpAuth
   ? createWorkspaceRouter(
       httpAuth,

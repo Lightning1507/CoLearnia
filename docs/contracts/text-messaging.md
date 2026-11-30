@@ -26,6 +26,18 @@ Ví dụ body gửi tin gốc.
 }
 ```
 
+## Đính kèm tệp vào tin gốc TEXT (S2-M2-02)
+
+REST POST và socket `message.send` nhận thêm `attachmentIds` tùy chọn. Khi có trường này, gửi từ một đến bốn `fileId` STAGED khác nhau theo thứ tự hiển thị và giữ phần text hợp lệ hiện có. ID file hex được chuẩn hóa chữ thường. Client giữ nguyên thứ tự, text và `clientMessageId` khi đối soát. Đổi thứ tự, thay file hoặc bỏ file khi dùng lại ID tin là `CONFLICT`. Dedupe trả tin cũ trước khi kiểm lại STAGED của file đã bind.
+
+Server kiểm quyền kênh và hội thoại hiện hành dưới gate User/Workspace. Provider bind dùng cùng MongoDB transaction với ledger, commit sequence và message insert. CAS kiểm đúng uploader, auth session, Workspace/kênh/conversation, stamp membership và channel, hạn STAGED, bộ lưu trữ và object STORED. Mỗi file sang READY với binding MESSAGE và bỏ lịch cleanup STAGED. Hỏng một CAS thì rollback cả batch. Reply, DM và chat họp cần consumer và authority riêng, với luật chỉ ảnh của chat họp theo nguồn product.
+
+ACK gửi có attachment trả `message.attachments` theo đúng thứ tự. Mỗi item chỉ có `fileId`, `originalName`, `mimeType` và `byteSize`, được chụp từ file đã bind trong transaction. History/snapshot/catch-up dùng `X-CoLearnia-Text-Attachments: 1` và socket `message.created` dùng handshake `textAttachments: true` để nhận cùng metadata. Tin cũ và client chưa opt in giữ DTO trước đây. Metadata tin nhắn không cấp quyền tải. S2-M2-03 đọc file READY đã bind và kiểm quyền hiện hành trước khi phát byte.
+
+UI tạo và giữ `uploadId` theo kênh, đối soát GET trước khi thử lại PUT, và chỉ gửi `fileId` đã nhận receipt STAGED. Bản nháp tệp giữ trong RAM theo panel, hủy request khi panel bị thu quyền hoặc đóng. Mất ACK tin nhắn giữ payload gốc trong outbox, đối soát qua event/lịch sử hoặc thử lại đúng ID. Tệp stale cần chọn lại cho intent mới.
+
+Admission vẫn dùng các cổng TEXT send và [upload private](attachment-upload.md), gồm ledger/preflight, quota, validator/index và bucket private. Không thêm env hoặc migration. Mỗi tin giữ tối đa bốn snapshot metadata nhỏ. History opt-in dự trù thêm tối đa `4 × 1280` byte mỗi tin trong budget hiện hành.
+
 ## Lịch sử, dữ liệu cũ và tải bù
 
 Trang trả `{ mode, scope, items, nextCursor }`. `nextCursor: null` đánh dấu hết trang. `limit` mặc định 30, nhận số nguyên từ 1 đến 50. Cursor, checkpoint và sync token là chuỗi opaque tối đa 2.048 ký tự URL-safe. Client lưu và gửi lại nguyên giá trị. Server xác minh tính hợp lệ và ràng chúng với scope, hướng đọc và lượt tương ứng. Cách ký hoặc lưu token thuộc triển khai SCRUM-43.

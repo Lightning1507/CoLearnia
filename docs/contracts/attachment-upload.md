@@ -21,7 +21,7 @@ Giai đoạn này nhận upload cho CHANNEL của kênh TEXT, gồm WORKSPACE v�
 
 ## Bàn giao consumer
 
-- S2-M2-02 dùng `fileId` của receipt STAGED. Provider nội bộ `findStagedAttachmentHeld` yêu cầu shared gate actor/Workspace, quyền TEXT và đúng conversation, uploader, auth session, revision, expiry và object STORED. Consumer chuyển STAGED sang READY và gắn đúng message trong cùng thao tác DB với CAS. Một file chỉ bind một đích.
+- [S2-M2-02](text-messaging.md#đính-kèm-tệp-vào-tin-gốc-text-s2-m2-02) dùng `fileId` của receipt STAGED. `bindStagedAttachmentsHeld` nhận snapshot quyền TEXT từ shared gate actor/Workspace hiện tại và MongoDB session của thao tác gửi, rồi chuyển STAGED sang READY cho đúng message bằng CAS. `findStagedAttachmentHeld` tiếp tục cung cấp tra STAGED đã kiểm quyền. Một file chỉ bind một đích.
 - Consumer tải chỉ đọc nguồn READY đã bind hợp lệ, tái kiểm ACL khi đọc và áp Content-Disposition attachment, no-store và nosniff.
 
 Đối chiếu [quy ước API](api-conventions.md), [vòng đời](../database/lifecycle.md), [giới hạn](../capacity.md) và [rollout](../runbooks/staging-configuration.md#upload-tệp-đính-kèm-s2-m2-01).

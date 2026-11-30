@@ -8,13 +8,34 @@ import {
 export type OutgoingText = {
   payload: TextMessageSendBody;
   status: 'sending' | 'failed';
+  attachmentNames?: readonly string[];
+  error?: string;
 };
 
-export function newTextIntent(text: string): OutgoingText {
+export function newTextIntent(
+  text: string,
+  attachments: readonly { fileId: string; originalName: string }[] = [],
+): OutgoingText {
   return {
-    payload: textMessageSendBodySchema.parse({ clientMessageId: crypto.randomUUID(), text }),
+    payload: textMessageSendBodySchema.parse({
+      clientMessageId: crypto.randomUUID(),
+      text,
+      ...(attachments.length && { attachmentIds: attachments.map((file) => file.fileId) }),
+    }),
     status: 'sending',
+    ...(attachments.length && { attachmentNames: attachments.map((file) => file.originalName) }),
   };
+}
+
+export function matchesTextIntent(message: TextHistoryMessage, intent: TextMessageSendBody) {
+  const ids = intent.attachmentIds ?? [];
+  const attachments = message.attachments ?? [];
+  return (
+    message.clientMessageId === intent.clientMessageId &&
+    message.text === intent.text &&
+    ids.length === attachments.length &&
+    attachments.every((file, index) => file.fileId === ids[index])
+  );
 }
 
 export function mergeTextMessage(
