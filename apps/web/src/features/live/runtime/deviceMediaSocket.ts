@@ -35,7 +35,8 @@ export function createDeviceMediaSocket(
   send: Pick<MediaTypes.Transport, 'id' | 'produce'>,
   lifetime: AbortSignal,
   preferences?: LobbyDevicePreferences,
-  media?: Pick<MediaSnapshotRuntime, 'bindCameraPreview'>,
+  media?: Pick<MediaSnapshotRuntime, 'bindCameraPreview'> &
+    Partial<Pick<MediaSnapshotRuntime, 'bindMicPreview' | 'refreshLocalMedia'>>,
 ) {
   const intents = new Map<string, PublishIntent>();
   const pendingClose = new Map<string, PendingClose>();
@@ -95,8 +96,11 @@ export function createDeviceMediaSocket(
         pendingClose.delete(track.kind);
         producer.on('transportclose', () => devices.updateContext(null));
         const source = intents.get(key)?.source;
-        const detachPreview =
-          source && track.kind === 'video' ? media?.bindCameraPreview(source, track) : undefined;
+        const detachPreview = source
+          ? track.kind === 'video'
+            ? media?.bindCameraPreview(source, track)
+            : media?.bindMicPreview?.(source, track)
+          : undefined;
         return {
           async close() {
             detachPreview?.();
@@ -131,6 +135,9 @@ export function createDeviceMediaSocket(
       await close(kind, pending, context);
     },
   );
+
+  const unobserveDevices = devices.subscribe(() => media?.refreshLocalMedia?.());
+  lifetime.addEventListener('abort', unobserveDevices, { once: true });
 
   // Pass as publishOther to bindScreenShareSocket when sharing uses the same SEND transport.
   const produce = (

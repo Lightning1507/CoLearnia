@@ -1,9 +1,16 @@
 import { useId, useLayoutEffect, useRef } from 'react';
+import type { SessionProjection } from '@colearnia/contracts';
 import type { FocusEvent, ReactNode } from 'react';
 import type { CallHandle, CallIdentity, CallSnapshot } from '../runtime/callController';
 import { DeviceMediaControls } from './DeviceMediaControls';
 import type { DeviceMedia } from '../runtime/deviceMedia';
-import { useCallAudio, useCallCameras, useCallSnapshot } from '../runtime/callControllerContext';
+import {
+  useCallAudio,
+  useCallCameras,
+  useCallSnapshot,
+  useParticipantMedia,
+  useCameraPlaybackReporter,
+} from '../runtime/callControllerContext';
 import { CameraTiles, MeetingTiles } from './CameraTiles';
 
 const statusLabels: Record<CallSnapshot['status'], string> = {
@@ -37,6 +44,7 @@ type RoomShellProps = {
   volumeControls?: ReactNode;
   meetingLayout?: boolean;
   localParticipantId?: string;
+  participantProjection?: SessionProjection | undefined;
 };
 
 function StageVideo({ stream }: { stream: MediaStream }) {
@@ -82,10 +90,13 @@ export function RoomShell({
   volumeControls,
   meetingLayout = false,
   localParticipantId,
+  participantProjection,
 }: RoomShellProps) {
   const call = useCallSnapshot();
   const audio = useCallAudio();
   const cameras = useCallCameras();
+  const participantMedia = useParticipantMedia();
+  const reportPlayback = useCameraPlaybackReporter();
   const titleId = useId();
   const panelId = useId();
   const panelHeading = useRef<HTMLHeadingElement>(null);
@@ -162,6 +173,9 @@ export function RoomShell({
   const meetingTiles = meetingLayout && roomCall?.status === 'active' && (
     <MeetingTiles
       snapshot={cameras}
+      participantMedia={participantMedia}
+      projection={participantProjection}
+      onPlayback={reportPlayback}
       participantNames={participantNames}
       localParticipantId={localParticipantId}
       shared={sharedStage}

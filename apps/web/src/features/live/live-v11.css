@@ -409,8 +409,7 @@
 .meeting-tile[data-pinned='true'] {
   grid-column: 1;
   grid-row: 1 / span 3;
-  border-color: var(--meeting-accent);
-  box-shadow: inset 0 0 0 1px var(--meeting-accent);
+  border-color: var(--meeting-line);
 }
 .meeting-tiles[data-has-pin='true'] {
   grid-template-columns: minmax(0, 2.4fr) minmax(130px, 1fr);
@@ -729,4 +728,14 @@
     inset: auto 10px 10px;
     font-size: 0.8125rem;
   }
+}
+
+/* Speaking feedback leaves the existing participant layout unchanged. */
+.meeting-tile[data-speaking='true'] {
+  outline: 3px solid var(--meeting-accent);
+  outline-offset: -3px;
+}
+.main-call-roster li[data-speaking='true'] {
+  outline: 2px solid var(--meeting-accent);
+  outline-offset: -2px;
 }

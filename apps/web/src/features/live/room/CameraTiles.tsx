@@ -1,4 +1,7 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import type { SessionProjection } from '@colearnia/contracts';
+import { participantMediaState } from '../runtime/participantMedia';
+import type { ParticipantMediaSnapshot, ParticipantMediaState } from '../runtime/participantMedia';
 import type { CameraSnapshot, CameraView } from '../runtime/cameraProjection';
 import { cameraStatus } from '../runtime/cameraProjection';
 import { WorkspaceIcon } from '../../workspaces/WorkspaceIcon';
@@ -59,6 +62,7 @@ function CameraVideo({
       track.removeEventListener('mute', waiting);
       track.removeEventListener('unmute', playing);
       element.srcObject = null;
+      onPlaying(false);
       // Unmount only releases the DOM binding. The call still owns the track.
     };
   }, [track, onPlaying, local]);
@@ -183,6 +187,8 @@ function MeetingTile({
   track,
   pinned,
   onPin,
+  mediaState,
+  onPlayback,
 }: {
   name: string;
   local: boolean;
@@ -191,8 +197,22 @@ function MeetingTile({
   track: MediaStreamTrack | undefined;
   pinned: boolean;
   onPin: (() => void) | undefined;
+  mediaState?: ParticipantMediaState | undefined;
+  onPlayback?: ((camera: CameraView, playing: boolean) => void) | undefined;
 }) {
   const [playing, setPlaying] = useState(false);
+  // Camera snapshots rebuild view objects for unrelated source deltas. Keep
+  // the DOM video callback stable for this track-bound tile lifetime while
+  // reporting frames against the latest source revision and reporter.
+  const playback = useRef({ camera, onPlayback });
+  useLayoutEffect(() => {
+    playback.current = { camera, onPlayback };
+  }, [camera, onPlayback]);
+  const reportPlaying = useCallback((value: boolean) => {
+    setPlaying(value);
+    const current = playback.current;
+    if (current.camera) current.onPlayback?.(current.camera, value);
+  }, []);
   const videoVisible = Boolean(track && playing && (!local || track.enabled));
   return (
     <article
@@ -200,9 +220,11 @@ function MeetingTile({
       data-local={local}
       data-pinned={pinned}
       data-video={videoVisible}
+      data-speaking={mediaState?.speaking === 'speaking'}
+      aria-label={mediaState?.speaking === 'speaking' ? name + ' · Đang nói' : undefined}
     >
       {track && (
-        <CameraVideo track={track} onPlaying={setPlaying} visible={videoVisible} local={local} />
+        <CameraVideo track={track} onPlaying={reportPlaying} visible={videoVisible} local={local} />
       )}
       {!videoVisible && (
         <div className="meeting-avatar" aria-hidden="true">
@@ -235,11 +257,17 @@ export function MeetingTiles({
   participantNames,
   localParticipantId,
   shared,
+  participantMedia,
+  projection,
+  onPlayback,
 }: {
   snapshot: CameraSnapshot;
   participantNames: Readonly<Record<string, string>> | undefined;
   localParticipantId: string | undefined;
   shared: boolean;
+  participantMedia?: ParticipantMediaSnapshot | undefined;
+  projection?: SessionProjection | undefined;
+  onPlayback?: ((camera: CameraView, playing: boolean) => void) | undefined;
 }) {
   const [pinned, setPinned] = useState<string>();
   const roster = Object.entries(participantNames ?? {});
@@ -263,6 +291,10 @@ export function MeetingTiles({
           <MeetingTile
             key={id + ':' + (track?.id ?? 'off')}
             name={name}
+            mediaState={
+              participantMedia ? participantMediaState(participantMedia, id, projection) : undefined
+            }
+            onPlayback={onPlayback}
             local={id === localParticipantId}
             camera={camera}
             synchronized={snapshot.synchronized}

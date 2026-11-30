@@ -6,6 +6,9 @@ function audioFixture() {
     id: 'remote',
     kind: 'audio',
     readyState: 'live',
+    enabled: true,
+    muted: false,
+    stop: vi.fn(),
   });
   const node = { connect: vi.fn(), disconnect: vi.fn() };
   const outputGain = { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
@@ -206,6 +209,171 @@ describe('MAIN AudioGraph', () => {
       expect(node.connect).toHaveBeenCalledOnce();
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('SCRUM-142 microphone meters', () => {
+  function fixture() {
+    vi.useFakeTimers();
+    vi.stubGlobal('MediaStream', class {});
+    const f = audioFixture();
+    Object.assign(f.track, { enabled: true, muted: false, stop: vi.fn() });
+    f.context.state = 'running';
+    const levels: number[] = [];
+    const analysers: {
+      fftSize: number;
+      getFloatTimeDomainData: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    }[] = [];
+    const createAnalyser = vi.fn(() => {
+      const i = analysers.length;
+      const analyser = {
+        fftSize: 512,
+        getFloatTimeDomainData: vi.fn((data: Float32Array) => data.fill(levels[i] ?? 0)),
+        disconnect: vi.fn(),
+      };
+      analysers.push(analyser);
+      return analyser;
+    });
+    Object.assign(f.context, { createAnalyser });
+    const finish = () => {
+      f.graph.dispose();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    };
+    return { ...f, levels, analysers, createAnalyser, finish };
+  }
+  it('distinguishes silence/noise from speech and holds through brief gaps', () => {
+    const f = fixture();
+    const listener = vi.fn();
+    try {
+      f.graph.observeMic(f.track as unknown as MediaStreamTrack, listener);
+      vi.advanceTimersByTime(500);
+      expect(listener).toHaveBeenLastCalledWith('silent');
+      f.levels[0] = 0.008;
+      vi.advanceTimersByTime(500);
+      expect(listener).toHaveBeenLastCalledWith('silent');
+      f.levels[0] = 0.07;
+      vi.advanceTimersByTime(100);
+      expect(listener).toHaveBeenLastCalledWith('silent');
+      vi.advanceTimersByTime(100);
+      expect(listener).toHaveBeenLastCalledWith('speaking');
+      const before = listener.mock.calls.length;
+      vi.advanceTimersByTime(1000);
+      expect(listener).toHaveBeenCalledTimes(before);
+      f.levels[0] = 0;
+      vi.advanceTimersByTime(200);
+      expect(listener).toHaveBeenLastCalledWith('speaking');
+      vi.advanceTimersByTime(100);
+      expect(listener).toHaveBeenLastCalledWith('silent');
+      expect(f.analysers[0]!.getFloatTimeDomainData.mock.calls.length).toBeLessThanOrEqual(27);
+    } finally {
+      f.finish();
+    }
+  });
+  it('reuses the remote node and refcounts meters without creating another playback route', () => {
+    const f = fixture();
+    try {
+      const detach = f.attach();
+      const first = f.graph.observeMic(f.track as unknown as MediaStreamTrack, vi.fn());
+      const second = f.graph.observeMic(f.track as unknown as MediaStreamTrack, vi.fn());
+      expect(f.context.createMediaStreamSource).toHaveBeenCalledOnce();
+      expect(f.createAnalyser).toHaveBeenCalledOnce();
+      expect(f.playbacks).toHaveLength(1);
+      expect(f.node.connect.mock.calls.filter(([target]) => target === f.limiter)).toHaveLength(1);
+      first();
+      first();
+      expect(f.graph.getDiagnostics()).toMatchObject({
+        micMeters: 1,
+        meterListeners: 1,
+        meterTimerActive: true,
+      });
+      second();
+      expect(f.graph.getDiagnostics()).toMatchObject({
+        remoteAudioTracks: 1,
+        micMeters: 0,
+        meterTimerActive: false,
+      });
+      expect(f.analysers[0]!.disconnect).toHaveBeenCalledOnce();
+      detach();
+      expect(f.track.stop).not.toHaveBeenCalled();
+    } finally {
+      f.finish();
+    }
+  });
+  it('never connects a borrowed local MIC to speakers or creates capture/playback', () => {
+    const f = fixture();
+    try {
+      const release = f.graph.observeMic(f.track as unknown as MediaStreamTrack, vi.fn());
+      expect(f.playbacks).toHaveLength(0);
+      expect(f.node.connect).toHaveBeenCalledExactlyOnceWith(f.analysers[0]);
+      expect(f.graph.getDiagnostics()).toMatchObject({ remoteAudioTracks: 0, micMeters: 1 });
+      release();
+      expect(f.track.stop).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      f.finish();
+    }
+  });
+  it('meters simultaneous microphones independently and tears down all five listeners', () => {
+    const f = fixture();
+    const heard = Array.from({ length: 5 }, () => vi.fn());
+    try {
+      for (let i = 0; i < 5; i++) {
+        const track = Object.assign(new EventTarget(), {
+          id: 'mic-' + i,
+          kind: 'audio',
+          readyState: 'live',
+          enabled: true,
+          muted: false,
+        });
+        f.graph.observeMic(track as unknown as MediaStreamTrack, heard[i]!);
+        f.levels[i] = i < 2 ? 0.08 : 0;
+      }
+      vi.advanceTimersByTime(500);
+      heard.forEach((fn, i) => expect(fn).toHaveBeenLastCalledWith(i < 2 ? 'speaking' : 'silent'));
+      expect(f.graph.getDiagnostics()).toMatchObject({ micMeters: 5, meterListeners: 5 });
+      expect(vi.getTimerCount()).toBe(1);
+      f.graph.dispose();
+      expect(f.graph.getDiagnostics()).toMatchObject({
+        micMeters: 0,
+        meterListeners: 0,
+        meterTimerActive: false,
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      f.finish();
+    }
+  });
+  it('resets speaking for mute, pause and suspended context and removes ended tracks', async () => {
+    const f = fixture();
+    const listener = vi.fn();
+    try {
+      f.graph.observeMic(f.track as unknown as MediaStreamTrack, listener);
+      f.levels[0] = 0.07;
+      vi.advanceTimersByTime(300);
+      expect(listener).toHaveBeenLastCalledWith('speaking');
+      f.track.enabled = false;
+      vi.advanceTimersByTime(100);
+      expect(listener).toHaveBeenLastCalledWith('unavailable');
+      f.track.enabled = true;
+      f.context.state = 'suspended';
+      f.context.dispatchEvent(new Event('statechange'));
+      expect(listener).toHaveBeenLastCalledWith('unavailable');
+      expect(f.graph.blocked).toBe(true);
+      f.graph.resume();
+      await Promise.resolve();
+      vi.advanceTimersByTime(300);
+      expect(listener).toHaveBeenLastCalledWith('speaking');
+      f.track.muted = true;
+      f.track.dispatchEvent(new Event('mute'));
+      expect(listener).toHaveBeenLastCalledWith('unavailable');
+      f.track.dispatchEvent(new Event('ended'));
+      expect(f.graph.getDiagnostics()).toMatchObject({ micMeters: 0, meterTimerActive: false });
+      expect(f.track.stop).not.toHaveBeenCalled();
+    } finally {
+      f.finish();
     }
   });
 });
