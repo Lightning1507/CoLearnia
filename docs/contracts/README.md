@@ -59,6 +59,8 @@ Nguồn nghiệp vụ: [messaging](../product/messaging.md); nguồn scope: CHAT
 
 ## Contracts group modes và countdown v2.3
 
+[DISCUSSION lifecycle (SCRUM-127)](discussion-lifecycle.md) mô tả command tạo/vào/rời/đóng nhóm, read model eligibility, replay và wiring cleanup tại entry LIVE.
+
 Nguồn: [group modes](../product/group-modes.md). Create cần tên/mục đích/member IDs và kiểm quyền/phase/roster rồi tạo ngay; không host approve/reject. Payload không tự cấp ACTIVITY, membership hoặc share. group.leave chỉ chuyển actor, không assign người khác.
 
 Source/lease/board payload cần scopeId, source ID/generation/revision đúng nguồn; MAIN exclusivity không dùng làm cap cả session; mỗi ACTIVITY có một nguồn riêng độc lập. DISCUSSION publish SCREEN/SCREEN_AUDIO luôn deny; mọi member ACTIVITY được share không host approval, acquire chỉ là giữ chỗ tự động; nguồn bận không được giành. Board dùng nguồn screen duy nhất của nhóm. Snapshot chỉ có nguồn/board/file đúng audience, không gửi MAIN media metadata cho ACTIVITY để client tự giấu.

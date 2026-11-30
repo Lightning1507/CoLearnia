@@ -22,6 +22,8 @@ export type PolicyParticipant = {
   audienceEpoch: number;
   connected: boolean;
   blocked: boolean;
+  // A scope transition denies traffic without revoking authentication/resume.
+  scopeTransitionPending?: boolean;
   scope: SessionScopeRef;
 };
 
@@ -30,7 +32,10 @@ export type PolicyGroup = {
   name: string;
   state: 'OPEN' | 'CLOSING' | 'CLOSED';
   rosterParticipantIds: readonly string[];
-} & ({ mode: 'DISCUSSION' } | { mode: 'ACTIVITY'; roundId: string });
+} & (
+  | { mode: 'DISCUSSION'; purpose?: string; hasHadMember?: boolean }
+  | { mode: 'ACTIVITY'; roundId: string }
+);
 
 export type SessionPolicyState = {
   sessionId: string;
@@ -131,6 +136,7 @@ function participantIsAvailable(
   return (
     participant.connected &&
     !participant.blocked &&
+    !participant.scopeTransitionPending &&
     unexpired(participant.auth.expiresAt, nowMs) &&
     hasLiveAccess(participant.access, session) &&
     hasLiveAccess(participant.currentAccess, session) &&
