@@ -32,6 +32,7 @@
     "infra:down": "docker compose down",
     "infra:config": "docker compose config --quiet",
     "media:smoke": "pnpm --filter @colearnia/server media:smoke",
+    "file:preflight": "pnpm --filter @colearnia/server file:preflight",
     "doctor": "node scripts/doctor.mjs",
     "prepare": "node scripts/prepare.mjs",
     "lint:staged": "lint-staged",
