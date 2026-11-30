@@ -20,6 +20,18 @@ export const workspaceIndexRequirements: readonly IndexRequirement[] = [
     name: 'ix_membership_workspace',
     key: { workspaceId: 1, status: 1, _id: 1 },
   },
+  {
+    collection: 'memberships',
+    name: 'uq_member_operation',
+    key: { 'memberOperation.operationId': 1 },
+    unique: true,
+    partialFilterExpression: { 'memberOperation.operationId': { $exists: true } },
+  },
+  {
+    collection: 'memberships',
+    name: 'ix_member_pending',
+    key: { 'memberOperation.state': 1, _id: 1 },
+  },
   { collection: 'invitations', name: 'uq_invitation_token', key: { tokenHash: 1 }, unique: true },
   {
     collection: 'invitations',
@@ -28,6 +40,13 @@ export const workspaceIndexRequirements: readonly IndexRequirement[] = [
     unique: true,
   },
 ];
+
+// Persisted denial is shared by transactional creation and normal ACL reads.
+export function hasPendingMembershipRemoval(member: {
+  memberOperation?: { state: string } | null;
+}) {
+  return member.memberOperation?.state === 'PENDING';
+}
 
 const reference = { type: Schema.Types.ObjectId, required: true } as const;
 const integer = (minimum: number) => ({
@@ -53,6 +72,20 @@ const workspaceSchema = new Schema(
   { collection: 'workspaces', strict: 'throw', timestamps: true, versionKey: false },
 );
 
+const memberOperationSchema = new Schema(
+  {
+    operationId: { type: String, required: true },
+    fingerprint: { type: String, required: true },
+    actorUserId: { type: String, required: true },
+    action: { type: String, enum: ['ROLE', 'REMOVE'], required: true },
+    role: { type: String, enum: ['ADMIN', 'MEMBER'], required: true },
+    incarnation: integer(1),
+    revision: integer(0),
+    state: { type: String, enum: ['PENDING', 'COMMITTED', 'SETTLED'], required: true },
+    startedAt: { type: Date, required: true },
+  },
+  { _id: false, strict: 'throw' },
+);
 const membershipSchema = new Schema(
   {
     workspaceId: { ...reference, immutable: true },
@@ -69,6 +102,7 @@ const membershipSchema = new Schema(
     revision: { ...integer(0), default: 0 },
     joinedAt: { type: Date, required: true },
     removedAt: { type: Date, default: null },
+    memberOperation: { type: memberOperationSchema, default: undefined },
   },
   { collection: 'memberships', strict: 'throw', timestamps: true, versionKey: false },
 );
@@ -197,6 +231,32 @@ export const workspaceCollectionValidators = {
             revision: safeInteger(0),
             joinedAt: { bsonType: 'date' },
             removedAt: nullableDate,
+            memberOperation: {
+              bsonType: 'object',
+              additionalProperties: false,
+              required: [
+                'operationId',
+                'fingerprint',
+                'actorUserId',
+                'action',
+                'role',
+                'incarnation',
+                'revision',
+                'state',
+                'startedAt',
+              ],
+              properties: {
+                operationId: { bsonType: 'string', pattern: '^[a-fA-F0-9-]{36}$' },
+                fingerprint: { bsonType: 'string', pattern: '^[a-f0-9]{64}$' },
+                actorUserId: { bsonType: 'string', pattern: '^[a-f0-9]{24}$' },
+                action: { enum: ['ROLE', 'REMOVE'] },
+                role: { enum: ['ADMIN', 'MEMBER'] },
+                incarnation: safeInteger(1),
+                revision: safeInteger(0),
+                state: { enum: ['PENDING', 'COMMITTED', 'SETTLED'] },
+                startedAt: { bsonType: 'date' },
+              },
+            },
           },
         },
       },

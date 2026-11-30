@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { sessionControlBudget } from '@colearnia/contracts';
 import type { MediaSourcesSnapshot, SessionProjectionCursor } from '@colearnia/contracts';
+import { participantMediaState } from './participantMedia';
 import { CallControllerOwner } from './callController';
 import { MediaSnapshotRuntime } from './mediaSnapshotRuntime';
 import { bindMediaSourceSocket } from './mediaSourceSocket';
@@ -883,5 +884,146 @@ describe('SCRUM-68 media delta and resync', () => {
     owner.end(context);
     expect(listeners.size).toBe(0);
     expect(emit).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('SCRUM-142 participant media state', () => {
+  const stateFor = (runtime: MediaSnapshotRuntime, id = mic.ownerParticipantId) =>
+    participantMediaState(runtime.getParticipantMediaSnapshot(), id);
+  const track = () =>
+    Object.assign(new EventTarget(), {
+      id: 'mic-track',
+      kind: 'audio',
+      enabled: true,
+      muted: false,
+      readyState: 'live',
+      stop: vi.fn(),
+    }) as unknown as MediaStreamTrack;
+
+  it('distinguishes unsynchronized, off and publishing without decoded samples', async () => {
+    const runtime = setup();
+    expect(stateFor(runtime).microphone).toBe('unknown');
+    await apply(runtime, empty);
+    expect(stateFor(runtime).microphone).toBe('off');
+    await apply(runtime, { ...empty, sources: [mic] });
+    expect(stateFor(runtime)).toMatchObject({ microphone: 'waiting', speaking: 'unavailable' });
+    runtime.setSignalingAvailable(false);
+    expect(stateFor(runtime).microphone).toBe('unknown');
+  });
+
+  it('uses only ready MIC and retires its meter on pause, resync and revoke', async () => {
+    const releases = [vi.fn(), vi.fn(), vi.fn()];
+    const listeners: ((state: 'speaking' | 'silent' | 'unavailable') => void)[] = [];
+    const audio = {
+      attach: vi.fn(() => vi.fn()),
+      observeMic: vi.fn(
+        (
+          _track: MediaStreamTrack,
+          listener: (state: 'speaking' | 'silent' | 'unavailable') => void,
+        ) => {
+          listeners.push(listener);
+          return releases[listeners.length - 1]!;
+        },
+      ),
+    };
+    const abort = new AbortController();
+    const runtime = new MediaSnapshotRuntime(context, abort.signal, audio);
+    runtime.updateContext(context);
+    const snapshot = await apply(runtime, { ...empty, sources: [mic] });
+    const handle = { attach: vi.fn(), close: vi.fn(), audioTrack: track() };
+    expect(
+      runtime.attachConsumer(snapshot, { ...binding, ready: false, paused: true }, handle),
+    ).toBe(true);
+    expect(audio.observeMic).not.toHaveBeenCalled();
+    expect(runtime.confirmConsumerReady(snapshot, binding, handle)).toBe(true);
+    expect(audio.observeMic).toHaveBeenCalledOnce();
+    listeners[0]!('speaking');
+    expect(stateFor(runtime)).toMatchObject({
+      microphone: 'on',
+      speaking: 'speaking',
+      camera: 'Camera tắt',
+    });
+    await apply(runtime, {
+      ...empty,
+      sources: [{ ...mic, publicationState: 'PAUSED', sourceRevision: 3 }],
+      ownConsumers: [{ ...binding, sourceRevision: 3 }],
+    });
+    expect(releases[0]).toHaveBeenCalledOnce();
+    listeners[0]!('speaking');
+    expect(stateFor(runtime)).toMatchObject({ microphone: 'paused', speaking: 'unavailable' });
+    await apply(runtime, {
+      ...empty,
+      sources: [{ ...mic, sourceRevision: 4 }],
+      ownConsumers: [{ ...binding, sourceRevision: 4 }],
+    });
+    listeners[1]!('silent');
+    expect(stateFor(runtime).speaking).toBe('silent');
+    runtime.resync();
+    expect(releases[1]).toHaveBeenCalledOnce();
+    expect(stateFor(runtime).microphone).toBe('unknown');
+    await apply(runtime, {
+      ...empty,
+      sources: [{ ...mic, sourceRevision: 4 }],
+      ownConsumers: [{ ...binding, sourceRevision: 4 }],
+    });
+    abort.abort();
+    expect(releases[2]).toHaveBeenCalledOnce();
+    listeners[2]!('speaking');
+    expect(stateFor(runtime).speaking).toBe('unavailable');
+    expect(handle.audioTrack.stop).not.toHaveBeenCalled();
+  });
+
+  it('never measures SCREEN_AUDIO or private GROUP metadata through the MAIN graph', async () => {
+    const audio = { attach: vi.fn(() => vi.fn()), observeMic: vi.fn(() => vi.fn()) };
+    const runtime = new MediaSnapshotRuntime(context, new AbortController().signal, audio);
+    runtime.updateContext(context);
+    for (const source of [
+      { ...mic, sourceKind: 'SCREEN_AUDIO' as const },
+      { ...mic, scope: { type: 'GROUP' as const, groupId: uuid(40) } },
+    ]) {
+      const snapshot = await apply(runtime, { ...empty, sources: [source] });
+      runtime.attachConsumer(snapshot, binding, {
+        attach: vi.fn(),
+        close: vi.fn(),
+        audioTrack: track(),
+      });
+      expect(audio.observeMic).not.toHaveBeenCalled();
+      runtime.detachConsumer(binding, {} as never);
+      runtime.updateContext(null);
+      runtime.updateContext({ ...context, projectionSequence: context.projectionSequence + 1 });
+    }
+  });
+
+  it('meters the borrowed local MIC only after a matching server snapshot and ignores old release', async () => {
+    const release = vi.fn();
+    let speak: (state: 'speaking' | 'silent' | 'unavailable') => void = () => {};
+    const audio = {
+      attach: vi.fn(),
+      observeMic: vi.fn(
+        (
+          _track: MediaStreamTrack,
+          listener: (state: 'speaking' | 'silent' | 'unavailable') => void,
+        ) => {
+          speak = listener;
+          return release;
+        },
+      ),
+    };
+    const runtime = new MediaSnapshotRuntime(context, new AbortController().signal, audio);
+    runtime.updateContext(context);
+    const localMic = { ...mic, ownerParticipantId: context.participantId };
+    const localTrack = track();
+    const detach = runtime.bindMicPreview(localMic, localTrack);
+    expect(audio.observeMic).not.toHaveBeenCalled();
+    await apply(runtime, { ...empty, ownProducers: [{ source: localMic, replacement: null }] });
+    expect(audio.observeMic).toHaveBeenCalledExactlyOnceWith(localTrack, expect.any(Function));
+    expect(audio.attach).not.toHaveBeenCalled();
+    speak('speaking');
+    expect(stateFor(runtime, context.participantId).speaking).toBe('speaking');
+    detach();
+    expect(release).toHaveBeenCalledOnce();
+    speak('speaking');
+    expect(stateFor(runtime, context.participantId).speaking).toBe('unavailable');
+    expect(localTrack.stop).not.toHaveBeenCalled();
   });
 });

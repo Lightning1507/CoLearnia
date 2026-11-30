@@ -197,6 +197,11 @@ export function createTextSendLedger(database: Database, maxPending: number) {
     bindRevocation(sync: MessagingRevocationPort): MessagingRevocationPort {
       const watermarks = new Map<string, number>();
       return {
+        release(input) {
+          if (!sync.release?.(input)) return false;
+          watermarks.delete(input.revocationId);
+          return true;
+        },
         fence(input) {
           const watermark = sync.fence(input);
           if (!watermarks.has(input.revocationId)) watermarks.set(input.revocationId, generation);

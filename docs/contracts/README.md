@@ -1,10 +1,14 @@
 # Contracts
 
+**Workspace members (SCRUM-102):** [list/role/kick, receipt và cold deny](workspace-members.md); [provision/test runbook](../runbooks/workspace-members.md). Dùng shared policy/coordinator/revocation, có API/UI ứng dụng; còn review M4/M2 và evidence browser/consumer theo runbook.
+
 **File upload S2-M2-01:** [HTTP multipart, receipt STAGED và bàn giao consumer](attachment-upload.md).
 
 **Chuẩn bị ACTIVITY (SCRUM-128):** [draft save/get, random/manual, duration và stale](activity-draft.md). Start ở SCRUM-129, UI ở SCRUM-121.
 
 **Worker failure (SCRUM-91):** [đích Router, end lifecycle và restart](worker-failure.md); thông báo runtime nội bộ, readiness và binder registry.
+
+**Trạng thái participant (SCRUM-142):** [mic/camera và chỉ báo nói phía browser](participant-media-status.md); selector theo context, cùng audio graph và giới hạn nghiệm thu.
 
 ## Quy ước áp dụng chung
 
