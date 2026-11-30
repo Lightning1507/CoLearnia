@@ -39,6 +39,7 @@ function setup(
   >[0]['accessRevocations']['revokedAuthSessions'],
   endCleanup?: Parameters<typeof createMainJoinRegistry>[0]['endCleanup'] | null,
   reconnectCleanup?: Parameters<typeof createMainJoinRegistry>[0]['reconnectCleanup'],
+  leaveParticipant?: Parameters<typeof createMainJoinRegistry>[0]['leaveParticipant'],
 ) {
   let time = Date.UTC(2026, 10, 10);
   const target = { workspaceId: id(), channelId: id() };
@@ -118,6 +119,7 @@ function setup(
     createRouter,
     now: () => time,
     limits,
+    ...(leaveParticipant ? { leaveParticipant } : {}),
     ...(revocationCleanup ? { revocationCleanup } : {}),
     ...(endCleanup === null
       ? {}
@@ -183,7 +185,9 @@ function cleanupAck(value: SessionCleanupRequest): SessionCleanupResult {
     : { ...base, target: value.target };
 }
 
-async function discussionFixture() {
+async function discussionFixture(
+  leaveParticipant?: Parameters<typeof createMainJoinRegistry>[0]['leaveParticipant'],
+) {
   const board = vi.fn(async (request: SessionCleanupRequest) => cleanupAck(request));
   const media = vi.fn(cleanupAck);
   const adapters = {
@@ -191,7 +195,7 @@ async function discussionFixture() {
     messaging: async (r: SessionCleanupRequest) => cleanupAck(r),
     board,
   };
-  const f = setup({}, adapters, undefined, adapters, adapters);
+  const f = setup({}, adapters, undefined, adapters, adapters, leaveParticipant);
   f.resolveAuthority.mockImplementation(async (auth, destination) => ({
     auth,
     displayName: 'Sinh viên',
@@ -239,6 +243,83 @@ async function discussionFixture() {
 }
 
 describe('DISCUSSION review regressions', () => {
+  it('retries B leave behind eight deferred A leaves without changing cleanup identity', async () => {
+    const leaveParticipant = vi.fn(async (input: { expectedRevision: number }) => ({
+      revision: input.expectedRevision + 1,
+    }));
+    const f = await discussionFixture(leaveParticipant);
+    let healthy = false;
+    f.board.mockImplementation(async (request) =>
+      healthy
+        ? cleanupAck(request)
+        : {
+            ...cleanupAck(request),
+            outcome: {
+              permissionRevoked: false,
+              pendingInvalidated: false,
+              cleanupPending: true,
+              errorCode: 'DEPENDENCY_UNAVAILABLE',
+              retryable: false,
+            },
+          },
+    );
+    await f.registry.discussion(f.member, 'join', {
+      ...(await f.command()),
+      payload: { groupId: f.groupId },
+    });
+    const pendingLeave = async (destination = f.target) => {
+      const binding = f.binding(f.principal());
+      const ticket = await f.issue(binding.auth, destination);
+      const joined = await f.registry.join(binding, {
+        requestId: randomUUID(),
+        ticket: ticket.ticket,
+      });
+      const view = projection(joined);
+      const input = {
+        requestId: randomUUID(),
+        sessionId: ticket.sessionId,
+        epoch: ticket.epoch,
+        callGeneration: joined.ack.data.result.callGeneration,
+        expectedPolicyRevision: view.policyRevision,
+      };
+      expect(await f.registry.leave(binding, input)).toMatchObject({ data: { status: 'pending' } });
+      return { binding, input };
+    };
+    for (let n = 0; n < 8; n++) await pendingLeave();
+    const targetB = { workspaceId: id(), channelId: id() };
+    const hostB = f.binding(f.principal());
+    const ticketB = await f.issue(hostB.auth, targetB);
+    await f.registry.join(hostB, { requestId: randomUUID(), ticket: ticketB.ticket });
+    const b = await pendingLeave(targetB);
+    const original = f.board.mock.calls.find(([r]) => r.operationId === b.input.requestId)![0];
+    healthy = true;
+    const held = deferred<void>();
+    const release = deferred<void>();
+    const occupying = f.coordinator.run({ workspaceId: f.target.workspaceId }, async () => {
+      held.resolve();
+      await release.promise;
+    });
+    await held.promise;
+    try {
+      for (let tick = 0; tick < 3; tick++) await f.registry.sweepExpired();
+      expect(leaveParticipant).toHaveBeenCalledTimes(1);
+      expect(leaveParticipant.mock.calls[0]![0]).toMatchObject({
+        userId: new Types.ObjectId(b.binding.auth.userId),
+      });
+      const retries = f.board.mock.calls.filter(([r]) => r.operationId === b.input.requestId);
+      expect(retries.length).toBeGreaterThan(1);
+      for (const [request] of retries) expect(request).toEqual(original);
+      expect(await f.registry.leave(b.binding, b.input)).toMatchObject({
+        data: { status: 'completed' },
+      });
+    } finally {
+      release.resolve();
+      await occupying;
+    }
+    await f.registry.sweepExpired();
+    expect(leaveParticipant).toHaveBeenCalledTimes(9);
+  });
+
   it.each(['join', 'leave', 'close'] as const)(
     'resumes MAIN after disconnect during discussion.%s cleanup',
     async (action) => {

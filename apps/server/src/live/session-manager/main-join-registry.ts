@@ -2619,8 +2619,12 @@ export function createMainJoinRegistry(options: {
       sweep();
       const deferredWorkspaces = await discussion.sweep();
       // Bounded round-robin recovery also progresses leaves whose socket vanished.
-      for (const [key, record] of [...leaves].filter(([, value]) => !value.completed).slice(0, 8)) {
-        if (deferredWorkspaces.has(record.owner.room.state.workspaceId)) continue;
+      for (const [key, record] of [...leaves]
+        .filter(
+          ([, value]) =>
+            !value.completed && !deferredWorkspaces.has(value.owner.room.state.workspaceId),
+        )
+        .slice(0, 8)) {
         await record.retry?.();
         if (leaves.get(key) === record) {
           leaves.delete(key);
