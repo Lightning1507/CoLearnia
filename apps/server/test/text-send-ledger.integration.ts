@@ -236,6 +236,15 @@ it('limits durable reservations and keeps a late cleanup away from a newer reser
       remaining,
     );
     expect(await revoke()).toMatchObject({ status: 'completed' });
+    expect(
+      port.release!({
+        ...input,
+        ...watermark,
+        throughResourceGeneration: watermark.throughResourceGeneration + 1,
+      }),
+    ).toBe(false);
+    expect(port.release!({ ...input, ...watermark })).toBe(true);
+    expect(await revoke()).toMatchObject({ status: 'blocked' });
     await database.transaction(async (session) => {
       expect(await ledger.consume(old, session, remaining)).toBe(false);
       expect(await ledger.consume(newer, session, remaining)).toBe(true);

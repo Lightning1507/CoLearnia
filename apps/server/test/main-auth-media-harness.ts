@@ -47,8 +47,12 @@ import { createSessionConnections } from '../src/realtime/session-connections.js
 import { createAccessRevocationCoordinator } from '../src/workspaces/access-revocation.js';
 import { createWorkspaceAccessService } from '../src/workspaces/access-service.js';
 import { channelModels } from '../src/workspaces/channel-models.js';
-import { workspaceModels } from '../src/workspaces/workspace-models.js';
+import {
+  workspaceModels,
+  workspaceCollectionValidators,
+} from '../src/workspaces/workspace-models.js';
 import { createWorkspaceRouter } from '../src/workspaces/workspace-routes.js';
+import { createMemberService } from '../src/workspaces/member-service.js';
 import { createWorkspaceCreator } from '../src/workspaces/create-workspace.js';
 import { createChannelCreator } from '../src/workspaces/create-channel.js';
 import { createChannelConversationFactory } from '../src/messaging/conversation.js';
@@ -145,6 +149,7 @@ export async function setup(
   options: {
     productionRuntime?: boolean;
     text?: boolean;
+    members?: boolean;
     textHistoryLeaseMs?: number;
     textSendLedger?: TextSendLedger;
     origin?: string;
@@ -186,12 +191,23 @@ export async function setup(
     indexesReady: () => true,
     createConversation: createChannelConversationFactory(database.connection).create,
   };
+  const members = options.members
+    ? createMemberService({
+        database,
+        coordinator,
+        access,
+        revocations,
+        indexesReady: () => true,
+        cursorSecret: config.SESSION_SECRET!,
+      })
+    : undefined;
   const workspaces = options.text
     ? createWorkspaceRouter(
         httpAuth,
         createWorkspaceCreator(creation),
         access,
         createChannelCreator(creation),
+        members,
       )
     : undefined;
   const textHandler = {
@@ -388,10 +404,20 @@ export async function setup(
     transports.attach(liveSocket);
     bootstrap.attachSocket(liveSocket, readAuth);
   });
+  if (members) {
+    await database.connection.db!.command({
+      collMod: 'memberships',
+      validator: workspaceCollectionValidators.memberships,
+      validationLevel: 'strict',
+      validationAction: 'error',
+    });
+    await members.start();
+  }
   await new Promise<void>((resolve) => server.listen(options.port ?? 0, '127.0.0.1', resolve));
   const http = request(server);
   const clients: ClientSocket[] = [];
   disposers.push(async () => {
+    members?.stop();
     release?.();
     for (const socket of clients) socket.disconnect();
     textService?.stop();
@@ -522,6 +548,7 @@ export async function setup(
     disconnectTasks.delete(socketId);
   };
   return {
+    members,
     registry,
     coordinator,
     revocations,
