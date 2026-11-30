@@ -16,6 +16,7 @@ export function createApp(
   mediaRouter?: Router,
   textRouter?: Router,
   liveChannelRouter?: Router,
+  upload?: { router: Router; ready: () => boolean },
 ) {
   const app = express();
   app.disable('x-powered-by');
@@ -39,6 +40,14 @@ export function createApp(
   }
   app.use(express.json({ limit: '32kb' }));
   if (authRouter) app.use('/api/v1/auth', authRouter);
+  if (upload) {
+    app.use('/api/v1/channels', upload.router);
+    app.get('/health/uploads', (_req, res) => {
+      const ready = upload.ready();
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(ready ? 200 : 503).json({ data: { ready }, requestId: res.locals.requestId });
+    });
+  }
   if (textRouter) app.use('/api/v1/channels', textRouter);
   if (liveChannelRouter) app.use('/api/v1/channels', liveChannelRouter);
   if (workspaceRouter) app.use('/api/v1/workspaces', workspaceRouter);
