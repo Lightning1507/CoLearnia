@@ -2,6 +2,8 @@
 
 **File upload S2-M2-01:** [HTTP multipart, receipt STAGED và bàn giao consumer](attachment-upload.md).
 
+**Chuẩn bị ACTIVITY (SCRUM-128):** [draft save/get, random/manual, duration và stale](activity-draft.md). Start ở SCRUM-129, UI ở SCRUM-121.
+
 **Worker failure (SCRUM-91):** [đích Router, end lifecycle và restart](worker-failure.md); thông báo runtime nội bộ, readiness và binder registry.
 
 ## Quy ước áp dụng chung
