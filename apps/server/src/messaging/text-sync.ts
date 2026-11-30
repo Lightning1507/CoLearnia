@@ -124,6 +124,16 @@ export function createTextSyncRegistry(secret: string, limits: TextSyncLimits) {
     return target.kind === 'WORKSPACE' || target.channelId === entry.scope.channelId;
   };
   const revocation: MessagingRevocationPort = {
+    release({ revocationId, target, throughResourceGeneration }) {
+      const fence = fences.get(revocationId);
+      if (!fence) return true;
+      if (fence.target !== JSON.stringify(target) || fence.generation !== throughResourceGeneration)
+        return false;
+      for (const entry of entries.values()) {
+        if (entry.generation <= throughResourceGeneration && matches(entry, target)) return false;
+      }
+      return fences.delete(revocationId);
+    },
     fence({ revocationId, target }) {
       const serialized = JSON.stringify(target);
       let fence = fences.get(revocationId);

@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { workspaceNameSchema } from '@colearnia/contracts';
 import type { AuthenticatedData } from '@colearnia/contracts';
 import { authApi, sessionKey } from '../auth/session';
@@ -36,6 +36,12 @@ export function WorkspacePicker({
   account: ReactNode;
 }) {
   const { theme } = useWorkspaceTheme();
+  const location = useLocation();
+  const routeNotice = (location.state as { workspaceAccessNotice?: unknown } | null)
+    ?.workspaceAccessNotice;
+  const accessNotice = useTransientNotice(
+    typeof routeNotice === 'string' ? routeNotice : undefined,
+  );
   const client = useQueryClient();
   const navigate = useNavigate();
   const [formOpen, setFormOpen] = useState(false);
@@ -166,6 +172,7 @@ export function WorkspacePicker({
         {account}
       </header>
       <div className="workspace-picker-content">
+        {accessNotice && <p role="status">{accessNotice}</p>}
         <div className="workspace-picker-heading">
           <h1>Workspace của bạn</h1>
           {!formOpen && (
@@ -322,24 +329,69 @@ export function WorkspaceOpen({
   const { workspaceId = '' } = useParams();
   const client = useQueryClient();
   const textMemory = useTextMemory();
+  const navigate = useNavigate();
+  const withdrawn = useRef<unknown>(null);
   const result = useQuery({
     queryKey: ['workspaces', userId, 'open', workspaceId],
+    refetchInterval: 15_000,
     queryFn: ({ signal }) => workspaceApi.open(workspaceId, signal),
     gcTime: 0,
     retry: false,
   });
   const error = result.error;
+  const denied = error instanceof WorkspaceApiError && [401, 403, 404].includes(error.status);
   useEffect(() => {
-    if (error instanceof WorkspaceApiError && [401, 403, 404].includes(error.status))
-      textMemory?.forget(workspaceId);
-  }, [error, textMemory, workspaceId]);
+    if (!denied) {
+      withdrawn.current = null;
+      return;
+    }
+    if (withdrawn.current === error) return;
+    const session = client.getQueryData<AuthenticatedData | null>(sessionKey);
+    if (session?.user.id !== userId || session.expiresAt !== expiresAt) return;
+    textMemory?.forget(workspaceId);
+    if (error.status === 401) {
+      withdrawn.current = error;
+      client.setQueryData(sessionKey, null);
+      return;
+    }
+    // An initially unknown URL retains its 404 page. Previously loaded content
+    // has now been withdrawn: leave that scope without logging the user out.
+    if (!result.data) return;
+    withdrawn.current = error;
+    const queries = new Set(
+      client.getQueryCache().findAll({
+        predicate: ({ queryKey: key }) =>
+          key[1] === userId &&
+          ((key[0] === 'channels' && key[2] === workspaceId) ||
+            (key[0] === 'workspaces' &&
+              (key[2] === 'open' || key[2] === 'members') &&
+              key[3] === workspaceId)),
+      }),
+    );
+    navigate('/workspaces', {
+      replace: true,
+      state: { workspaceAccessNotice: 'Bạn không còn quyền truy cập Workspace vừa mở.' },
+    });
+    // Capture query instances so a late cleanup cannot remove a freshly mounted
+    // query after rejoin. Other Workspace/session caches remain intact.
+    void client
+      .cancelQueries({ predicate: (query) => queries.has(query) }, { revert: false })
+      .then(() => client.removeQueries({ predicate: (query) => queries.has(query) }));
+    void client.invalidateQueries({ queryKey: ['workspaces', userId, 'list'] });
+  }, [denied, error, client, userId, expiresAt, textMemory, workspaceId, result.data, navigate]);
+  if (denied && result.data)
+    return (
+      <main className="auth-state" role="status">
+        Đang cập nhật quyền truy cập Workspace…
+      </main>
+    );
   if (result.isPending)
     return (
       <main className="auth-state" role="status">
         Đang mở Workspace…
       </main>
     );
-  if (result.isError) {
+  if (result.isError && (!result.data || denied)) {
     const status = result.error instanceof WorkspaceApiError ? result.error.status : 0;
     return (
       <main className="auth-state">
@@ -366,15 +418,25 @@ export function WorkspaceOpen({
     );
   }
   return (
-    <ChannelWorkspace
-      key={`${userId}:${expiresAt}:${workspaceId}`}
-      workspace={result.data}
-      userId={userId}
-      expiresAt={expiresAt}
-      account={account}
-      onAccessLost={() => {
-        void result.refetch();
-      }}
-    />
+    <>
+      {result.isRefetchError && (
+        <div className="workspace-refresh-notice" role="status">
+          Chưa kiểm tra lại được quyền Workspace. Bạn có thể thử lại.
+          <button type="button" disabled={result.isFetching} onClick={() => void result.refetch()}>
+            Thử lại
+          </button>
+        </div>
+      )}
+      <ChannelWorkspace
+        key={`${userId}:${expiresAt}:${workspaceId}`}
+        workspace={result.data}
+        userId={userId}
+        expiresAt={expiresAt}
+        account={account}
+        onAccessLost={() => {
+          void result.refetch();
+        }}
+      />
+    </>
   );
 }

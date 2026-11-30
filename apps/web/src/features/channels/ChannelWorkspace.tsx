@@ -11,6 +11,7 @@ import type {
   WorkspaceSummary,
 } from '@colearnia/contracts';
 import { WorkspaceShell } from '../workspaces/WorkspaceShell';
+import { WorkspaceMembers } from '../workspaces/WorkspaceMembers';
 import { WorkspaceIcon } from '../workspaces/WorkspaceIcon';
 import type { WorkspacePanel } from '../workspaces/shell-contract';
 import { sessionKey, sessionOptions } from '../auth/session';
@@ -332,6 +333,16 @@ export function ChannelWorkspace({
           : []
       }
       chatPanel={selectedPanel}
+      membersPanel={
+        <WorkspaceMembers
+          key={`${userId}:${expiresAt}:${workspace.id}`}
+          workspaceId={workspace.id}
+          workspaceName={workspace.name}
+          userId={userId}
+          expiresAt={expiresAt}
+          onAccessLost={() => onAccessLost('Quyền Workspace đã thay đổi.')}
+        />
+      }
       retainedChatPanel={
         hasSession && retainedText.length > 0
           ? retainedText.map((id) => {

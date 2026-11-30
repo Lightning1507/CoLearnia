@@ -14,7 +14,11 @@ import { databaseQueryOptions, isDatabaseUnavailableError } from '../lib/databas
 import type { Database, DatabaseDeadline } from '../lib/database.js';
 import type { CoordinationContext, OperationCoordinator } from '../lib/operation-coordinator.js';
 import { channelIndexRequirements, channelModels } from './channel-models.js';
-import { workspaceIndexRequirements, workspaceModels } from './workspace-models.js';
+import {
+  workspaceIndexRequirements,
+  workspaceModels,
+  hasPendingMembershipRemoval,
+} from './workspace-models.js';
 import { allowsWorkspaceAction, channelPermissions, hasWorkspaceAccess } from './access-policy.js';
 import type { ChannelAccessState, WorkspaceAction } from './access-policy.js';
 import type { ResolveChannelAccess } from './ports.js';
@@ -111,7 +115,7 @@ export function createWorkspaceAccessService(
         status: 'ACTIVE',
         removedAt: null,
       })
-        .select('_id workspaceId userId role status incarnation revision')
+        .select('_id workspaceId userId role status incarnation revision memberOperation')
         .session(session)
         .setOptions(databaseQueryOptions(queryTime))
         .lean());
@@ -123,17 +127,18 @@ export function createWorkspaceAccessService(
             deleted: false,
           }
         : null,
-      membership: member
-        ? {
-            id: member._id.toHexString(),
-            workspaceId: member.workspaceId.toHexString(),
-            userId: member.userId.toHexString(),
-            role: member.role,
-            status: member.status,
-            incarnation: member.incarnation,
-            revision: member.revision,
-          }
-        : null,
+      membership:
+        member && !hasPendingMembershipRemoval(member)
+          ? {
+              id: member._id.toHexString(),
+              workspaceId: member.workspaceId.toHexString(),
+              userId: member.userId.toHexString(),
+              role: member.role,
+              status: member.status,
+              incarnation: member.incarnation,
+              revision: member.revision,
+            }
+          : null,
       channel: null,
       grant: null,
     };

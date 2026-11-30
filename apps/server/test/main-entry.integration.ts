@@ -18,7 +18,10 @@ import {
 } from './main-auth-media-harness.js';
 import { workspaceCreationIndexRequirements } from '../src/workspaces/create-workspace.js';
 import { channelModels } from '../src/workspaces/channel-models.js';
-import { workspaceModels } from '../src/workspaces/workspace-models.js';
+import {
+  workspaceModels,
+  workspaceCollectionValidators,
+} from '../src/workspaces/workspace-models.js';
 import { conversationModel } from '../src/messaging/conversation.js';
 import { createTextMessageRepository } from '../src/messaging/text-message.js';
 import { textSendLedgerIndex } from '../src/messaging/text-send-ledger.js';
@@ -38,6 +41,14 @@ async function checkApplication(sendEnabled: boolean) {
   }
   for (const { collection, key, ...options } of workspaceCreationIndexRequirements)
     await db.collection(collection).createIndex(key, options);
+  // Provision the reviewed schema in this owned test DB just as an operator
+  // would before starting the application. Startup must not provision it itself.
+  await db.command({
+    collMod: 'memberships',
+    validator: workspaceCollectionValidators.memberships,
+    validationLevel: 'strict',
+    validationAction: 'error',
+  });
   if (sendEnabled) {
     const { collection, name, key, unique } = textSendLedgerIndex;
     await db.createCollection(collection);
@@ -145,6 +156,11 @@ async function checkApplication(sendEnabled: boolean) {
     .send({ requestId: randomUUID(), name: 'TEXT entry integration' })
     .expect(201);
   const workspaceId = workspace.body.data.id;
+  const members = await http
+    .get(`/api/v1/workspaces/${workspaceId}/members`)
+    .set('Cookie', f.host.cookie)
+    .expect(200);
+  expect(members.body.data.items).toMatchObject([{ userId: f.host.auth.userId, role: 'OWNER' }]);
   const { Channel } = channelModels(database.connection);
   const general = await Channel.findOne({ workspaceId, name: 'general', type: 'TEXT' }).orFail();
   const conversation = await conversationModel(database.connection)
