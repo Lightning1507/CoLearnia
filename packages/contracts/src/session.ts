@@ -43,11 +43,25 @@ const completedSessionAckSchema = <Result extends z.ZodType>(result: Result) =>
 export const hostTransferInputSchema = sessionCommandEnvelopeSchema({
   targetParticipantId: sessionParticipantIdSchema,
 });
-export const hostTransferAckSchema = completedSessionAckSchema(
-  z.strictObject({
-    hostParticipantId: sessionParticipantIdSchema,
-    policyRevision: policyRevisionSchema,
-  }),
+export const hostTransferAckSchema = commandAckSchema(
+  z.discriminatedUnion('status', [
+    z.strictObject({
+      status: z.literal('completed'),
+      result: z.strictObject({
+        hostParticipantId: sessionParticipantIdSchema,
+        policyRevision: policyRevisionSchema,
+        cleanupPending: z.boolean(),
+      }),
+    }),
+    z.strictObject({
+      status: z.literal('pending'),
+      result: z.strictObject({
+        hostParticipantId: z.null(),
+        policyRevision: policyRevisionSchema,
+        cleanupPending: z.literal(true),
+      }),
+    }),
+  ]),
 );
 
 export const groupJoinInputSchema = sessionCommandEnvelopeSchema({ groupId: sessionGroupIdSchema });

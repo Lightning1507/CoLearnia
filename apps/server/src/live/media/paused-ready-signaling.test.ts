@@ -133,6 +133,7 @@ function fixture({ syncDeviceChanges = false, enforceShareGate = false } = {}) {
     },
   });
   function policyFor(context: LiveContext): SessionPolicyInput {
+    const receiverScope = contexts.get('b')!.scope;
     return {
       request: { auth: context.auth, sessionId, epoch, callGeneration: 1 },
       access,
@@ -145,10 +146,25 @@ function fixture({ syncDeviceChanges = false, enforceShareGate = false } = {}) {
         state: 'ACTIVE',
         phase: 'GUIDANCE',
         policyRevision: context.policyRevision,
-        hostParticipantId: null,
+        hostParticipantId: contexts.get('a')!.role === 'HOST' ? 'a'.repeat(24) : null,
         helpingGroupId: null,
         round: null,
-        groups: new Map(),
+        groups:
+          receiverScope.type === 'GROUP'
+            ? new Map([
+                [
+                  receiverScope.groupId,
+                  {
+                    groupId: receiverScope.groupId,
+                    mode: 'DISCUSSION',
+                    name: 'Nhóm',
+                    state: 'OPEN',
+                    rosterParticipantIds: ['b'.repeat(24)],
+                    hasHadMember: true,
+                  },
+                ],
+              ])
+            : new Map(),
         participants,
       },
     };
@@ -372,6 +388,30 @@ function fixture({ syncDeviceChanges = false, enforceShareGate = false } = {}) {
     return { ...bound, resync, emit };
   }
   return {
+    hostAudience(discussion: boolean) {
+      contexts.set('a', { ...contexts.get('a')!, role: 'HOST' });
+      if (discussion) {
+        const scope = {
+          type: 'GROUP' as const,
+          mode: 'DISCUSSION' as const,
+          groupId: randomUUID(),
+        };
+        contexts.set('b', { ...contexts.get('b')!, scope });
+        participants.get('b'.repeat(24))!.scope = scope;
+      }
+    },
+    revokeHostRole(generation = 1) {
+      contexts.set('a', { ...contexts.get('a')!, role: 'MEMBER' });
+      return service.cleanupHostRole({
+        operationId: randomUUID(),
+        transitionToken: randomUUID(),
+        sessionId,
+        epoch,
+        callGeneration: generation,
+        target: { type: 'HOST_ROLE', participantId: 'a'.repeat(24), policyRevision: 0 },
+        reason: 'HOST_CHANGED',
+      });
+    },
     createPaused,
     send,
     screen,
@@ -420,6 +460,36 @@ function fixture({ syncDeviceChanges = false, enforceShareGate = false } = {}) {
 }
 
 describe('paused-ready media signaling', () => {
+  it.each([true, false])(
+    'closes only old host MIC consumers whose discussion route needs the role: %s',
+    async (discussion) => {
+      const f = fixture();
+      f.hostAudience(discussion);
+      await f.createPaused();
+      expect(f.revokeHostRole(2)).toBe(false);
+      expect(f.native.closed).toBe(false);
+      expect(f.revokeHostRole()).toBe(false);
+      expect(f.native.closed).toBe(discussion);
+      await expect(f.produce.mock.results[0]!.value).resolves.toMatchObject({ closed: false });
+      f.closeProducer();
+    },
+  );
+
+  it('invalidates a pending old-role Consumer and closes its late native result', async () => {
+    const f = fixture();
+    f.hostAudience(true);
+    const payload = await f.consumerPayload(),
+      held = deferred<typeof f.native>();
+    f.consume.mockReturnValueOnce(held.promise);
+    const task = f.receive('media.consumer.create', payload);
+    expect(f.revokeHostRole()).toBe(true);
+    expect(await task).toMatchObject({ error: { code: 'CONFLICT' } });
+    held.resolve(f.native);
+    await vi.waitFor(() => expect(f.admission.stats().active).toBe(0));
+    expect(f.native.closed).toBe(true);
+    expect(f.revokeHostRole()).toBe(false);
+    f.closeProducer();
+  });
   it('cleans a committed create by request ID after its ACKs are lost', async () => {
     const f = fixture({ syncDeviceChanges: true });
     const owner = f.attachSync('a');

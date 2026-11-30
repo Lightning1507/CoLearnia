@@ -82,6 +82,9 @@ function setup(
     return router;
   });
   const repository = {
+    changeHost: vi.fn<
+      NonNullable<Parameters<typeof createMainJoinRegistry>[0]['repository']['changeHost']>
+    >(async (input) => ({ revision: input.expectedRevision + 1 })),
     readMutation: vi.fn<Parameters<typeof createMainJoinRegistry>[0]['repository']['readMutation']>(
       async () => ({ version: null, participant: null, activeParticipants: 0 }),
     ),
@@ -241,6 +244,200 @@ async function discussionFixture(
   const groupId = created.data!.result.groupId!;
   return { ...f, host, member, context, joined, groupId, command, board, media };
 }
+
+describe('official host transfer through MAIN registry', () => {
+  it('reserves the old host scope while cleanup is pending instead of losing the transfer to a join race', async () => {
+    const f = await discussionFixture();
+    const initial = await f.registry.eligibility(f.host, {
+      ...f.context,
+      callGeneration: 1,
+      requestId: randomUUID(),
+      payload: {},
+    });
+    if ('error' in initial) throw new Error(initial.error.code);
+    const actorId = initial.data.result.participants.find((p) => p.role === 'HOST')!.participantId;
+    await f.registry.transferHost(f.host, {
+      ...(await f.command(f.host)),
+      payload: { targetParticipantId: f.joined.ack.data.result.participantId },
+    });
+    const created = await f.registry.discussion(f.host, 'create', {
+      ...(await f.command(f.host)),
+      payload: { name: 'Nhóm A', purpose: 'Giải bài', rosterParticipantIds: [actorId] },
+    });
+    const groupId = created.data!.result.groupId!;
+    await f.registry.transferHost(f.member, {
+      ...(await f.command()),
+      payload: { targetParticipantId: actorId },
+    });
+    const held = deferred<SessionCleanupResult>();
+    f.board.mockImplementationOnce(() => held.promise);
+    const input = {
+      ...(await f.command(f.host)),
+      payload: { targetParticipantId: f.joined.ack.data.result.participantId },
+    };
+    const transfer = f.registry.transferHost(f.host, input);
+    await vi.waitFor(() =>
+      expect(f.board.mock.calls.some(([r]) => r.operationId === input.requestId)).toBe(true),
+    );
+    try {
+      await expect(
+        f.registry.discussion(f.host, 'join', {
+          ...(await f.command(f.host)),
+          payload: { groupId },
+        }),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    } finally {
+      const request = f.board.mock.calls.at(-1)![0];
+      held.resolve(cleanupAck(request));
+    }
+    expect(await transfer).toMatchObject({
+      data: {
+        status: 'completed',
+        result: {
+          hostParticipantId: f.joined.ack.data.result.participantId,
+        },
+      },
+    });
+    expect(f.repository.changeHost.mock.calls.at(-1)![0].hostUserId).toEqual(
+      new Types.ObjectId(f.member.auth.userId),
+    );
+  });
+
+  it('transfers host from MAIN to a discussion member without affecting other participants', async () => {
+    const f = await discussionFixture();
+    await f.registry.discussion(f.member, 'join', {
+      ...(await f.command()),
+      payload: { groupId: f.groupId },
+    });
+    const input = {
+      ...(await f.command(f.host)),
+      payload: { targetParticipantId: f.joined.ack.data.result.participantId },
+    };
+    const result = await f.registry.transferHost(f.host, input);
+    expect(result).toMatchObject({
+      data: {
+        status: 'completed',
+        result: { hostParticipantId: input.payload.targetParticipantId },
+      },
+    });
+    expect(f.repository.changeHost).toHaveBeenCalledTimes(1);
+    expect(await f.registry.transferHost(f.host, input)).toEqual(result);
+    const after = await f.registry.eligibility(f.member, {
+      ...f.context,
+      requestId: randomUUID(),
+      payload: {},
+    });
+    expect(after).toMatchObject({
+      data: {
+        result: {
+          participants: expect.arrayContaining([
+            expect.objectContaining({
+              participantId: input.payload.targetParticipantId,
+              role: 'HOST',
+              scope: { type: 'MAIN' },
+            }),
+          ]),
+        },
+      },
+    });
+    expect(f.media.mock.calls.some(([r]) => r.target.type === 'HOST_ROLE')).toBe(true);
+    expect(f.media.mock.calls.some(([r]) => r.target.type === 'PARTICIPANT_SCOPE')).toBe(true);
+    const endInput = await f.command(f.host);
+    await expect(f.registry.end(f.host, { ...endInput, action: 'END' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  it('reconciles a lost database ACK without writing the host change twice', async () => {
+    const f = await discussionFixture();
+    const input = {
+      ...(await f.command(f.host)),
+      payload: { targetParticipantId: f.joined.ack.data.result.participantId },
+    };
+    f.repository.changeHost.mockRejectedValueOnce(new Error('Lost ACK'));
+    expect(await f.registry.transferHost(f.host, input)).toMatchObject({
+      data: { status: 'pending' },
+    });
+    expect(f.repository.changeHost).toHaveBeenCalledTimes(1);
+    const write = f.repository.changeHost.mock.calls[0]![0];
+    f.repository.readMutation.mockResolvedValue({
+      version: {
+        __v: 0,
+        _id: write.sessionId,
+        epoch: write.epoch,
+        workspaceId: new Types.ObjectId(f.target.workspaceId),
+        channelId: new Types.ObjectId(f.target.channelId),
+        hostUserId: write.hostUserId,
+        revision: write.expectedRevision + 1,
+        status: 'ACTIVE',
+        startedAt: write.at,
+        endedAt: null,
+        createdAt: write.at,
+        updatedAt: write.at,
+      },
+      participant: null,
+      activeParticipants: 2,
+    });
+    expect(await f.registry.transferHost(f.host, input)).toMatchObject({
+      data: { status: 'completed' },
+    });
+    expect(f.repository.changeHost).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores the original host after the target loses access while cleanup awaits', async () => {
+    const f = await discussionFixture(),
+      held = deferred<SessionCleanupResult>();
+    f.board.mockImplementationOnce(() => held.promise);
+    const input = {
+      ...(await f.command(f.host)),
+      payload: { targetParticipantId: f.joined.ack.data.result.participantId },
+    };
+    const task = f.registry.transferHost(f.host, input);
+    await vi.waitFor(() => expect(f.board).toHaveBeenCalled());
+    f.isAuthorityCurrent.mockImplementation((value) => value.auth.userId !== f.member.auth.userId);
+    held.resolve(cleanupAck(f.board.mock.calls[0]![0]));
+    expect(await task).toMatchObject({ error: { code: 'FORBIDDEN' } });
+    expect(f.repository.changeHost.mock.calls[0]![0].hostUserId).toEqual(
+      new Types.ObjectId(f.host.auth.userId),
+    );
+    expect(
+      await f.registry.eligibility(f.host, {
+        ...f.context,
+        callGeneration: 1,
+        requestId: randomUUID(),
+        payload: {},
+      }),
+    ).toMatchObject({
+      data: {
+        result: {
+          participants: expect.arrayContaining([
+            expect.objectContaining({ role: 'HOST', participantId: expect.any(String) }),
+          ]),
+        },
+      },
+    });
+  });
+
+  it('rejects a member command and a stale revision without starting cleanup', async () => {
+    const f = await discussionFixture();
+    const input = {
+      ...(await f.command()),
+      payload: { targetParticipantId: f.joined.ack.data.result.participantId },
+    };
+    await expect(f.registry.transferHost(f.member, input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      f.registry.transferHost(f.host, {
+        ...input,
+        callGeneration: 1,
+        expectedPolicyRevision: input.expectedPolicyRevision + 1,
+      }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(f.media).not.toHaveBeenCalled();
+    expect(f.repository.changeHost).not.toHaveBeenCalled();
+  });
+});
 
 describe('DISCUSSION review regressions', () => {
   it('retries B leave behind eight deferred A leaves without changing cleanup identity', async () => {

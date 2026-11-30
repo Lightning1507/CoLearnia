@@ -24,6 +24,8 @@ export type PolicyParticipant = {
   blocked: boolean;
   // A scope transition denies traffic without revoking authentication/resume.
   scopeTransitionPending?: boolean;
+  // Reserves scope commands during host transfer; independent MAIN media remains valid.
+  hostTransferPending?: boolean;
   scope: SessionScopeRef;
 };
 
