@@ -1,5 +1,7 @@
 # SCRUM-77 · AudioGraph MAIN và autoplay
 
+Số đo và chính sách thay thế mức chia gain theo số track nằm ở [DEMO-AUDIO-01](2026-11-29-demo-audio-01.md).
+
 Adapter `receiveMainAudio` thực hiện create → consume cục bộ → gắn track vào runtime → ready, dùng signaling và RECV của cuộc gọi. Khi Consumer đóng hoặc ack ready không còn hợp lệ, adapter tháo đúng binding. AudioGraph dùng một gain chung bằng `1 / số track` để chừa biên độ cho tín hiệu trộn, giữ gain bằng 1 khi chỉ có một track. Fixture SCRUM-61 gọi chính adapter này với một Consumer mic thật qua mediasoup trên loopback và dùng nguồn âm thanh tổng hợp.
 
 Đối chiếu [thiết kế M3-T8.1](../proposals/m3-media.md) và [vòng đời cuộc gọi](../product/live-session.md). CallController sở hữu AudioGraph theo đời cuộc gọi. Adapter nhận media truyền `audioTrack` của Consumer vào `MediaSnapshotRuntime.attachConsumer` sau khi đối chiếu binding theo luồng hiện có. AudioGraph mượn track; adapter giữ quyền đóng Consumer. Khi render video, giữ phần tử video ở trạng thái muted như RoomShell hiện tại.
