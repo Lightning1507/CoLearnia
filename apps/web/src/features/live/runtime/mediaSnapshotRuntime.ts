@@ -19,8 +19,14 @@ import type { ConsumerBinding, MediaSnapshot, MediaSnapshotPayload } from './med
 import { OwnMediaResources } from './ownMediaResources';
 import { applyMediaDelta, parseMediaDelta } from './mediaDelta';
 import type { MediaDelta } from './mediaDelta';
-import { emptyCameraSnapshot } from './cameraProjection';
-import type { CameraSnapshot } from './cameraProjection';
+import { cameraStatus, emptyCameraSnapshot } from './cameraProjection';
+import { emptyParticipantMediaSnapshot } from './participantMedia';
+import type {
+  ParticipantMediaSnapshot,
+  ParticipantMediaState,
+  SpeakingState,
+} from './participantMedia';
+import type { CameraView, CameraSnapshot } from './cameraProjection';
 
 type Descriptor = Pick<
   MediaSourcesSnapshot,
@@ -110,11 +116,24 @@ export class MediaSnapshotRuntime {
   #cameraListeners = new Set<() => void>();
   #preview: { source: MediaSourceDescriptor; track: MediaStreamTrack } | undefined;
   #signalingAvailable = true;
+  #micPreview: { source: MediaSourceDescriptor; track: MediaStreamTrack } | undefined;
+  #participantSnapshot: ParticipantMediaSnapshot = emptyParticipantMediaSnapshot;
+  #participantListeners = new Set<() => void>();
+  #cameraPlaying = new Map<string, MediaStreamTrack>();
+  #meters = new Map<
+    string,
+    {
+      source: MediaSourceDescriptor;
+      track: MediaStreamTrack;
+      release: () => void;
+      state: SpeakingState;
+    }
+  >();
 
   constructor(
     private readonly identity: CallIdentity,
     private readonly signal: AbortSignal,
-    private readonly audio?: Pick<AudioGraph, 'attach'>,
+    private readonly audio?: Pick<AudioGraph, 'attach'> & Partial<Pick<AudioGraph, 'observeMic'>>,
   ) {
     signal.addEventListener('abort', () => this.updateContext(null), { once: true });
   }
@@ -122,6 +141,53 @@ export class MediaSnapshotRuntime {
   getSnapshot = () => this.#snapshot;
 
   getCameraSnapshot = () => this.#cameraSnapshot;
+  getParticipantMediaSnapshot = () => this.#participantSnapshot;
+  subscribeParticipantMedia = (listener: () => void) => {
+    this.#participantListeners.add(listener);
+    return () => {
+      this.#participantListeners.delete(listener);
+    };
+  };
+
+  // The tile reports playback only for its exact borrowed source/track. A late
+  // DOM callback cannot change the label of a replacement camera.
+  setCameraPlayback = (camera: CameraView, playing: boolean) => {
+    const current = this.#cameraSnapshot.cameras.find(
+      (view) =>
+        sameSourceBinding(view.source, camera.source) &&
+        view.source.sourceRevision === camera.source.sourceRevision &&
+        view.track === camera.track,
+    );
+    if (!current?.track || !this.#cameraSnapshot.synchronized) return;
+    const previous = this.#cameraPlaying.get(camera.source.sourceId);
+    if (playing && previous !== current.track)
+      this.#cameraPlaying.set(camera.source.sourceId, current.track);
+    else if (!playing && previous === current.track)
+      this.#cameraPlaying.delete(camera.source.sourceId);
+    else return;
+    this.#publishParticipants();
+  };
+
+  // Association is not a grant. Meter admission still requires a synchronized
+  // server snapshot confirming this exact MIC source and generation.
+  bindMicPreview(source: MediaSourceDescriptor, track: MediaStreamTrack) {
+    if (
+      this.signal.aborted ||
+      !this.#context ||
+      source.sourceKind !== 'MIC' ||
+      source.ownerParticipantId !== this.identity.participantId ||
+      track.kind !== 'audio'
+    )
+      return () => {};
+    const preview = { source, track };
+    this.#micPreview = preview;
+    this.#publishCameras();
+    return () => {
+      if (this.#micPreview !== preview) return;
+      this.#micPreview = undefined;
+      this.#publishCameras();
+    };
+  }
 
   // Borrowed remote SCREEN track. A ready ACK alone never reveals a paused source.
   getScreenTrack() {
@@ -166,6 +232,8 @@ export class MediaSnapshotRuntime {
       this.#publishCameras();
     };
   }
+
+  refreshLocalMedia = () => this.#publishCameras();
 
   setSignalingAvailable(available: boolean) {
     this.#signalingAvailable = available;
@@ -278,6 +346,7 @@ export class MediaSnapshotRuntime {
     if (this.#context) this.#latestContext = this.#context;
     if (scopeChanged) {
       this.#preview = undefined;
+      this.#micPreview = undefined;
       this.#snapshot = undefined;
       this.#history.clear();
       this.#historyBytes = 0;
@@ -882,6 +951,138 @@ export class MediaSnapshotRuntime {
         };
       });
     this.#cameraSnapshot = { synchronized, cameras };
+    for (const [id, track] of this.#cameraPlaying)
+      if (
+        !synchronized ||
+        !cameras.some((view) => view.source.sourceId === id && view.track === track)
+      )
+        this.#cameraPlaying.delete(id);
+    this.#syncMeters();
+    this.#publishParticipants();
     for (const listener of this.#cameraListeners) listener();
+  }
+
+  #sources() {
+    const sources = new Map(
+      this.#snapshot?.payload.sources.map((source) => [source.sourceId, source]),
+    );
+    for (const { source } of this.#snapshot?.payload.ownProducers ?? [])
+      sources.set(source.sourceId, source);
+    return [...sources.values()].filter(
+      (source) => (this.#closedSources.get(source.sourceId) ?? 0) < source.sourceGeneration,
+    );
+  }
+
+  #micTrack(source: MediaSourceDescriptor) {
+    if (source.ownerParticipantId === this.identity.participantId) {
+      const preview = this.#micPreview;
+      return preview && sameSourceBinding(source, preview.source) ? preview.track : undefined;
+    }
+    const local = this.#consumers.get(source.sourceId);
+    return local &&
+      sameSourceBinding(source, local.binding) &&
+      local.binding.ready &&
+      !local.binding.paused
+      ? local.handle.audioTrack
+      : undefined;
+  }
+
+  #syncMeters() {
+    const eligible = new Map<string, { source: MediaSourceDescriptor; track: MediaStreamTrack }>();
+    if (this.#cameraSnapshot.synchronized && this.audio?.observeMic) {
+      for (const source of this.#sources()) {
+        // MAIN is the only currently integrated audio consumer. Never inspect a
+        // private/cross-scope track just because metadata is visible in a picker.
+        if (
+          this.#context?.scope.type !== 'MAIN' ||
+          source.scope.type !== 'MAIN' ||
+          source.sourceKind !== 'MIC' ||
+          source.publicationState !== 'PUBLISHING'
+        )
+          continue;
+        const track = this.#micTrack(source);
+        if (track?.readyState === 'live') eligible.set(source.sourceId, { source, track });
+      }
+    }
+    for (const [id, meter] of this.#meters) {
+      const next = eligible.get(id);
+      if (
+        next &&
+        next.track === meter.track &&
+        sameSourceBinding(next.source, meter.source) &&
+        next.source.sourceRevision === meter.source.sourceRevision
+      )
+        continue;
+      this.#meters.delete(id);
+      meter.release();
+    }
+    for (const [id, { source, track }] of eligible) {
+      if (this.#meters.has(id)) continue;
+      const meter = { source, track, release: () => {}, state: 'unavailable' as SpeakingState };
+      this.#meters.set(id, meter);
+      try {
+        meter.release = this.audio!.observeMic!(track, (state) => {
+          if (this.#meters.get(id) !== meter) return;
+          meter.state = state;
+          this.#publishParticipants();
+        });
+      } catch {
+        // An unavailable analyser must not close an otherwise valid call.
+        this.#meters.delete(id);
+      }
+    }
+  }
+
+  #publishParticipants() {
+    const participants: Record<string, ParticipantMediaState> = {};
+    const synchronized = this.#cameraSnapshot.synchronized;
+    if (synchronized)
+      for (const source of this.#sources()) {
+        if (source.sourceKind !== 'MIC' && source.sourceKind !== 'CAMERA') continue;
+        const id = source.ownerParticipantId;
+        const previous = participants[id] ?? {
+          microphone: 'off',
+          camera: 'Camera tắt',
+          speaking: 'unavailable',
+        };
+        if (source.sourceKind === 'CAMERA') {
+          const view = this.#cameraSnapshot.cameras.find((camera) =>
+            sameSourceBinding(camera.source, source),
+          );
+          participants[id] = {
+            ...previous,
+            camera: cameraStatus(
+              view,
+              true,
+              Boolean(view?.track && this.#cameraPlaying.get(source.sourceId) === view.track),
+            ),
+          };
+        } else {
+          const track = this.#micTrack(source);
+          const state = source.publicationState;
+          const microphone =
+            state === 'PAUSED'
+              ? 'paused'
+              : state === 'SWITCHING'
+                ? 'switching'
+                : track && track.readyState === 'live' && track.enabled && !track.muted
+                  ? 'on'
+                  : 'waiting';
+          participants[id] = {
+            ...previous,
+            microphone,
+            speaking:
+              microphone === 'on'
+                ? (this.#meters.get(source.sourceId)?.state ?? 'unavailable')
+                : 'unavailable',
+          };
+        }
+      }
+    this.#participantSnapshot = {
+      ...(this.#context ? { context: this.#context } : {}),
+      synchronized,
+      participants,
+    };
+    for (const listener of this.#participantListeners) listener();
   }
 }

@@ -13,6 +13,7 @@ import { UNSAFE_DataRouterContext, useLocation, useNavigate } from 'react-router
 import type { CallControllerOwner } from './runtime/callController';
 import { MainCall } from './runtime/mainCall';
 import { LobbyDeviceCheck } from './lobby/LobbyDeviceCheck';
+import { ParticipantRoster } from './room/ParticipantRoster';
 import { RoomShell } from './room/RoomShell';
 import { ScreenShareControls } from './share/ScreenShareControls';
 import { DeviceMediaControls } from './room/DeviceMediaControls';
@@ -397,6 +398,7 @@ function MainCallHost({
               person.displayName,
             ]) ?? [],
           )}
+          participantProjection={state.projection ?? undefined}
           localParticipantId={state.handle.identity.participantId}
           stageMedia={state.stream ? { call: state.handle, stream: state.stream } : undefined}
           {...(state.shareLabel ? { shareLabel: state.shareLabel } : {})}
@@ -447,14 +449,7 @@ function MainCallHost({
                     panel === 'chat' ? (
                       <p>Chat cuộc họp chưa khả dụng.</p>
                     ) : (
-                      <ul className="main-call-roster">
-                        {state.projection?.participants.map((person) => (
-                          <li key={person.participantId}>
-                            {person.displayName}
-                            {person.role === 'HOST' ? ' · Host' : ''}
-                          </li>
-                        ))}
-                      </ul>
+                      <ParticipantRoster projection={state.projection} />
                     ),
                   onBackToStage: closePanel,
                 }
