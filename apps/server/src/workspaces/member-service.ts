@@ -146,7 +146,10 @@ export function createMemberService(options: {
   }
   async function drive(row: Row): Promise<MemberOperation> {
     const op = row.memberOperation!;
-    if (op.state === 'SETTLED') return outcome(row, false);
+    if (op.state === 'SETTLED') {
+      await revocations.retireMembership(op.operationId);
+      return outcome(row, false);
+    }
     // Access was revoked before a later incarnation was admitted. Residual byte
     // cleanup belongs to the old adapter generation, never recapture this member.
     if (op.state === 'COMMITTED' && row.incarnation !== op.incarnation) {
@@ -163,6 +166,7 @@ export function createMemberService(options: {
         { $set: { 'memberOperation.state': 'SETTLED' } },
         { writeConcern: { w: 'majority' }, maxTimeMS },
       );
+      await revocations.retireMembership(op.operationId);
       return outcome(row, false);
     }
     const running = inFlight.get(op.operationId);
@@ -248,6 +252,8 @@ export function createMemberService(options: {
         .maxTimeMS(maxTimeMS)
         .lean();
       if (!current) throw new MemberError('CONFLICT');
+      if (current.memberOperation?.state === 'SETTLED')
+        await revocations.retireMembership(op.operationId);
       return outcome(current, result.cleanupPending);
     })();
     inFlight.set(op.operationId, task);
@@ -264,7 +270,20 @@ export function createMemberService(options: {
       // Bounded pages and bounded service concurrency. Admission reads durable denies
       // independently, so one unavailable cleanup provider cannot grant access on restart.
       const deadline = Date.now() + 5000;
-      await revocations.retryNextMembershipCleanup();
+      const retried = await revocations.retryNextMembershipCleanup();
+      if (retried && !retried.result.cleanupPending) {
+        // SETTLED is persisted before retiring the captured record. If a newer
+        // receipt replaced it, its committed outcome already survives in DB.
+        await Membership.updateOne(
+          {
+            'memberOperation.operationId': retried.operationId,
+            'memberOperation.state': 'COMMITTED',
+          },
+          { $set: { 'memberOperation.state': 'SETTLED' } },
+          { writeConcern: { w: 'majority' }, maxTimeMS },
+        );
+        await revocations.retireMembership(retried.operationId);
+      }
       if (Date.now() >= deadline || stopped) return;
       for (let page = 0; page < 1 && !stopped; page++) {
         const rows = await Membership.find({
@@ -450,6 +469,10 @@ export function createMemberService(options: {
             target.revision === Number.MAX_SAFE_INTEGER
           )
             throw new MemberError('CONFLICT');
+          // Reject before accepting a durable deny when this runtime has no
+          // cleanup path. Previously accepted intents still recover after binding.
+          if (!role && !revocations.isCleanupReady())
+            throw new MemberError('DEPENDENCY_UNAVAILABLE');
           const operation: Operation = {
             operationId,
             fingerprint: digest,

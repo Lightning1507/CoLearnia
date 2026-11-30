@@ -14,7 +14,11 @@ import { databaseQueryOptions, isDatabaseUnavailableError } from '../lib/databas
 import type { Database, DatabaseDeadline } from '../lib/database.js';
 import type { CoordinationContext, OperationCoordinator } from '../lib/operation-coordinator.js';
 import { channelIndexRequirements, channelModels } from './channel-models.js';
-import { workspaceIndexRequirements, workspaceModels } from './workspace-models.js';
+import {
+  workspaceIndexRequirements,
+  workspaceModels,
+  hasPendingMembershipRemoval,
+} from './workspace-models.js';
 import { allowsWorkspaceAction, channelPermissions, hasWorkspaceAccess } from './access-policy.js';
 import type { ChannelAccessState, WorkspaceAction } from './access-policy.js';
 import type { ResolveChannelAccess } from './ports.js';
@@ -124,7 +128,7 @@ export function createWorkspaceAccessService(
           }
         : null,
       membership:
-        member && member.memberOperation?.state !== 'PENDING'
+        member && !hasPendingMembershipRemoval(member)
           ? {
               id: member._id.toHexString(),
               workspaceId: member.workspaceId.toHexString(),

@@ -18,7 +18,7 @@ import type { AccessRevocationBarrier } from './access-revocation.js';
 import { channelModels } from './channel-models.js';
 import type { CreateChannelConversation } from './ports.js';
 import { auditModel } from './workspace-audit.js';
-import { workspaceModels } from './workspace-models.js';
+import { workspaceModels, hasPendingMembershipRemoval } from './workspace-models.js';
 
 export class ChannelCreationError extends Error {
   constructor(
@@ -141,17 +141,18 @@ export function createChannelCreator(options: {
             workspace: workspace
               ? { id: workspaceId, ownerId: workspace.ownerId.toHexString(), deleted: false }
               : null,
-            membership: member
-              ? {
-                  id: member._id.toHexString(),
-                  workspaceId,
-                  userId: actor.userId,
-                  role: member.role,
-                  status: member.status,
-                  incarnation: member.incarnation,
-                  revision: member.revision,
-                }
-              : null,
+            membership:
+              member && !hasPendingMembershipRemoval(member)
+                ? {
+                    id: member._id.toHexString(),
+                    workspaceId,
+                    userId: actor.userId,
+                    role: member.role,
+                    status: member.status,
+                    incarnation: member.incarnation,
+                    revision: member.revision,
+                  }
+                : null,
           };
           if (!hasWorkspaceAccess(state, actor.userId)) throw new ChannelCreationError('NOT_FOUND');
           if (

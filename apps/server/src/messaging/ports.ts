@@ -80,6 +80,14 @@ export type MessagingRevocationTarget =
     };
 
 export interface MessagingRevocationPort {
+  // Trusted owner calls only after durable business commit and all cleanup tasks
+  // have settled. Exact fence identity; unresolved or newer resources must survive.
+  // Legacy providers without retirement retain their record and fail closed at capacity.
+  release?(input: {
+    revocationId: string;
+    target: MessagingRevocationTarget;
+    throughResourceGeneration: number;
+  }): boolean;
   // Synchronous registration fence/watermark, called under M1/M4 shared coordination
   // after deny is installed. Same ID/target must return the same watermark on retry.
   fence(input: { revocationId: string; target: MessagingRevocationTarget }): {

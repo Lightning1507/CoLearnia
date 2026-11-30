@@ -135,6 +135,8 @@ Sau khi chặn quyền, M1/M4 gọi `fence` để M2 ghi nhận mốc công vi�
 
 Nếu gọi lại cùng mã và cùng phạm vi, phải nhận lại mốc cũ. Không dùng lại một mã cho phạm vi khác. Lần dọn cũ không được dừng kết nối hoặc công việc mới được mở hợp lệ sau một lần cấp quyền mới.
 
+SCRUM-102 thêm `MessagingRevocationPort.release` nội bộ cho owner đã lưu kết quả membership bền vững và xác nhận mọi cleanup/task cũ kết thúc. Release kiểm đúng revocationId/target/watermark, từ chối khi còn tài nguyên thuộc mốc cũ và giữ nguyên thế hệ mới. TEXT sync xóa fence, send-ledger wrapper xóa watermark sau xác nhận này; release không cấp quyền. Replay receipt SETTLED ở member service không gọi fence/revoke lại. Provider cũ chưa có release giữ record fail closed; không xóa deny unresolved theo TTL để tránh đầy bộ nhớ. Xem [vòng đời membership/retirement](workspace-members.md).
+
 Kết quả `completed` nghĩa là phần dừng tài nguyên M2 đã hoàn tất theo điều kiện trên. Kết quả `blocked` kèm `retryRequired: true`, hoặc lỗi khi gọi, nghĩa là chưa hoàn tất: giữ chặn và xử lý lại có giới hạn. Không tự cấp lại quyền để che lỗi. Chỉ bên quản lý quyền, sau khi xác minh dữ liệu và thực hiện đúng luồng cấp quyền mới, mới có thể cho phép truy cập trở lại.
 
 ### 5.3. Ví dụ: thêm lại không làm công việc cũ sống lại

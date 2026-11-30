@@ -41,6 +41,13 @@ export const workspaceIndexRequirements: readonly IndexRequirement[] = [
   },
 ];
 
+// Persisted denial is shared by transactional creation and normal ACL reads.
+export function hasPendingMembershipRemoval(member: {
+  memberOperation?: { state: string } | null;
+}) {
+  return member.memberOperation?.state === 'PENDING';
+}
+
 const reference = { type: Schema.Types.ObjectId, required: true } as const;
 const integer = (minimum: number) => ({
   type: Number,

@@ -153,3 +153,34 @@ it('fences immediately and repeated cleanup never closes a newer resource or pee
   expect(sync.entries().map((entry) => entry.id)).toEqual([peer.id, replacement.id]);
   sync.stop();
 });
+
+it('retires only a drained exact fence and leaves later resources untouched', async () => {
+  const sync = registry();
+  const entry = sync.open(input(), 0);
+  const target = {
+    kind: 'WORKSPACE' as const,
+    workspaceId: access.workspaceId,
+    userId: actor.userId,
+  };
+  const revocationId = randomUUID();
+  const fence = sync.revocation.fence({ revocationId, target });
+  const command = { revocationId, target, ...fence };
+  expect(sync.revocation.release!(command)).toBe(false);
+  await sync.revocation.revoke({
+    ...command,
+    deadlineMs: performance.now() + 1000,
+    signal: new AbortController().signal,
+  });
+  expect(
+    sync.revocation.release!({
+      ...command,
+      throughResourceGeneration: fence.throughResourceGeneration + 1,
+    }),
+  ).toBe(false);
+  const newer = sync.open(input(), 0);
+  expect(sync.revocation.release!(command)).toBe(true);
+  expect(sync.current(newer, actor, access)).toBeUndefined();
+  sync.close(newer, 'ACCESS_REVOKED');
+  expect(entry.pending).toBe(true);
+  sync.stop();
+});

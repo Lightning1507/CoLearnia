@@ -28,6 +28,12 @@ Rollback code/schema không tự động: khi đã có memberOperation pending/c
 
 Trong lượt triển khai agent **chưa chạy apply trên DB local của người dùng hoặc staging**, chỉ provision database test UUID do test sở hữu trong container test riêng cổng 27027.
 
+## Điều kiện runtime cho kick
+
+Cần bind cả adapter TEXT và LIVE vào shared access revocation coordinator trước nhận REMOVE mới. Cấu hình mặc định chưa bật TEXT sync/MAIN có thể vẫn đọc thành viên và đổi role nhưng kick trả 503 DEPENDENCY_UNAVAILABLE trước khi ghi intent. Không bật provider giả hoặc bỏ guard để demo; operator cấu hình runtime theo runbook MAIN/TEXT, kiểm provider thật rồi retry yêu cầu chưa được chấp nhận. Intent PENDING đã nhận từ build cũ giữ deny, recovery tiếp tục khi provider được bind.
+
+Member cleanup đã SETTLED giải phóng coordinator slot +TEXT fence/send watermark đúng operation. Provider tùy biến cần hỗ trợ release; unresolved cleanup giữ slot, không xóa DB receipt/intent hoặc map để giải phóng capacity. Test giới hạn một entry chạy nhiều lượt kick/rejoin tuần tự và auth revoke kế tiếp; ca lỗi giữ deny/slot.
+
 ## Kiểm API/UI
 
 Đăng nhập → chọn Workspace → mở panel **Thành viên** tại shell. OWNER cấp/gỡ Admin, OWNER/ADMIN loại đúng đối tượng; member chỉ xem. Kiểm Hủy/Escape, role thay đổi khi dialog mở, stale revision, mất ACK → kiểm kết quả. Completed có cleanupPending chỉ thông báo dọn phụ, không giữ nút xử lý vô hạn. Quyền server phải từ chối ngay dù UI tab cũ chưa refresh.

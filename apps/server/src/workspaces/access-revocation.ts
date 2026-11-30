@@ -95,6 +95,7 @@ type RecordEntry = {
   cleanupPending: boolean;
   writeAttempted: boolean;
   committed: boolean;
+  retirementReady?: true;
   replacementWrite?: 'running' | 'unknown' | 'committed' | 'reconciled' | 'not_committed';
   active?: Promise<AccessCleanupResult>;
 };
@@ -522,6 +523,49 @@ export function createAccessRevocationCoordinator(options: {
     return structuredClone(outcome);
   }
   return {
+    isCleanupReady() {
+      return Boolean(cleanupAdapters);
+    },
+    // The business owner has durably retained the completed outcome. Never retire
+    // an unresolved deny, late task, auth replacement or legacy provider fence.
+    async retireMembership(operationId: string) {
+      const record = records.get(operationId.toLowerCase());
+      if (!record) return true;
+      if (
+        record.event.kind !== 'WORKSPACE_MEMBERSHIP' ||
+        !record.persistence.commitAfterMandatoryRevocation
+      )
+        return false;
+      record.retirementReady = true;
+      return options.coordinator
+        .run(scope(record), () => {
+          if (
+            record.event.kind !== 'WORKSPACE_MEMBERSHIP' ||
+            !record.persistence.commitAfterMandatoryRevocation ||
+            !record.committed ||
+            record.active ||
+            !record.liveDone ||
+            record.livePending ||
+            record.cleanupPending ||
+            record.legs.some((leg) => !leg.done || leg.pending) ||
+            !cleanupAdapters?.messaging.release
+          )
+            return false;
+          for (const leg of record.legs) {
+            if (
+              !cleanupAdapters.messaging.release({
+                revocationId: leg.revocationId,
+                target: structuredClone(leg.target),
+                throughResourceGeneration: leg.generation!,
+              })
+            )
+              return false;
+          }
+          records.delete(record.event.operationId);
+          return true;
+        })
+        .catch(() => false); // Retain the captured operation for bounded background retry.
+    },
     isMessagingCleanupBound(port: MessagingRevocationPort) {
       return cleanupAdapters?.messaging === port;
     },
@@ -619,7 +663,7 @@ export function createAccessRevocationCoordinator(options: {
         (record) =>
           record.event.kind === 'WORKSPACE_MEMBERSHIP' &&
           record.committed &&
-          (record.cleanupPending || record.livePending),
+          (record.cleanupPending || record.livePending || record.retirementReady),
       );
       if (!pending.length) return;
       const previous = pending.findIndex(
@@ -627,11 +671,12 @@ export function createAccessRevocationCoordinator(options: {
       );
       const record = pending[(previous + 1) % pending.length]!;
       lastMembershipCleanup = record.event.operationId;
-      await runRevocation({
+      const result = await runRevocation({
         event: record.event,
         userId: record.userId,
         persistence: record.persistence,
       });
+      return { operationId: record.event.operationId, result };
     },
     metrics() {
       return {

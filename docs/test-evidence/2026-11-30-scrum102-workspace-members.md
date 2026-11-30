@@ -57,6 +57,27 @@ Bổ sung sau review: 17 unit/DOM regression và 4 DB regression. `pnpm check` c
 
 Log local: `/tmp/colearnia-scrum102-fixes-check-final.log`, `/tmp/colearnia-scrum102-fixes-database-final.log`. `pnpm media:smoke` native worker/Router Opus/VP8 đạt; lượt sandbox đầu bị EPERM IPC của tsx đã chạy lại có quyền phù hợp. Browser inventory vẫn báo unavailable; native Chrome timeout, không xác nhận layout/thiết bị/TURN. Container test tạm đã dừng/xóa. `git diff --check` đạt.
 
+## Xử lý review M2/M4 trên PR #168 — 30/11/2026
+
+Nguồn góp ý: M2 [durable deny](https://github.com/Lightning1507/CoLearnia/pull/168#discussion_r4735779389), [slot/fence](https://github.com/Lightning1507/CoLearnia/pull/168#discussion_r4735779398); M4 [admission thiếu adapter](https://github.com/Lightning1507/CoLearnia/pull/168#discussion_r4735784922).
+
+- Tạo kênh TEXT/LIVE dùng chung predicate durable PENDING với ACL đọc; fresh coordinator chưa có RAM fence vẫn từ chối ADMIN bị kick trước khi ghi channel/conversation.
+- Retirement nội bộ chỉ giải phóng membership record và đúng TEXT fence/send watermark sau durable completion và mọi cleanup/task kết thúc. Giữ unresolved, auth, provider thiếu release và thế hệ mới; retirement lỗi được retry bounded.
+- REMOVE mới thiếu adapter TEXT/LIVE trả DEPENDENCY_UNAVAILABLE trước khi ghi intent; list/role vẫn dùng được, intent cũ giữ deny và recover khi bind provider.
+- Thêm 4 unit regression, 3 DB regression; mở rộng ca DB send-ledger kiểm release đúng watermark, stale revoke bị blocked và pending send thế hệ mới vẫn commit. Mongo test giới hạn một slot/fence chạy bốn kick/rejoin tuần tự, replay không tạo fence lại và auth revoke kế tiếp thành công. Test lỗi adapter dùng fault có kiểm soát, không phải provider thật bị outage.
+
+Kết quả thực chạy:
+
+Hai suite DB member/send-ledger kiểm lại trên source cuối đạt 27 test. `pnpm media:smoke` đạt native worker/Router Opus/VP8; không thay bằng chứng thiết bị/TURN. Container test đã dừng và tự xóa sau kiểm. Harness kiểm lại sau cập nhật tài liệu đạt 55 tests, 153 source/link pins.
+
+| Kiểm                                              | Kết quả                                                                                                    |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `pnpm check`                                      | Exit 0; 92 files, 1172 unit tests; format/lint/typecheck/build, harness 55 tests +153 source/link pins đạt |
+| `COLEARNIA_DB_TEST_PORT=27027 pnpm test:database` | Exit 0; 369 pass, 17 skip theo điều kiện hiện có; 29 files (27 pass, 2 skip)                               |
+| `git diff --check`                                | Đạt                                                                                                        |
+
+Lượt check đầu trong sandbox bị listen EPERM trên loopback; đã chạy lại với quyền mở cổng local, giữ nguyên test/guard. Build vẫn cảnh báo chunk web >500 kB. Log local: `/tmp/colearnia-pr168-review-check-final.log`, `/tmp/colearnia-pr168-review-full-db.log`. Mongo chỉ dùng container disposable `colearnia-scrum102-review-fixes`, không volume, DB UUID test tại 27027; không provision DB ứng dụng/staging. Không bổ sung bằng chứng browser, thiết bị/TURN hoặc file/board/group provider thật. M2 cần giữ `release` khi mở rộng wrapper revocation, M4 kiểm lại admission và cleanup contract; kết quả local không thay reviewer approval/CI của commit mới.
+
 ## Sửa CI main-entry sau PR #168
 
 Full CI database phát hiện fixture `main-entry.integration.ts` tạo index nhưng chưa áp validator Membership mới nên readiness đúng thiết kế vẫn 503. Fixture nay áp validator canonical với strict/error chỉ trên DB test được sở hữu, trước khi spawn entry thật; kiểm thêm GET members qua chính process đó cho cả send=false/true. Không sửa readiness production, tăng timeout, bỏ assertion hoặc tự provision trong startup.

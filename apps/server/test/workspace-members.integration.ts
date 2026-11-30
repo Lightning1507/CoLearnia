@@ -10,6 +10,8 @@ import {
 import { createWorkspaceAccessService } from '../src/workspaces/access-service.js';
 import { createAccessRevocationCoordinator } from '../src/workspaces/access-revocation.js';
 import { createOperationCoordinator } from '../src/lib/operation-coordinator.js';
+import { createTextSyncRegistry } from '../src/messaging/text-sync.js';
+import { createChannelCreator } from '../src/workspaces/create-channel.js';
 import { createMemberService } from '../src/workspaces/member-service.js';
 import { testReplicaUri } from './replica-uri.js';
 import type { MemberMutation } from '@colearnia/contracts';
@@ -58,7 +60,7 @@ async function user() {
     auth: { userId: user.id, authSessionId: auth.id, expiresAt: expiresAt.toISOString() },
   };
 }
-function runtime() {
+function runtime(options: { unbound?: boolean; bounded?: boolean } = {}) {
   const coordinator = createOperationCoordinator();
   let cleanup = true;
   const messaging = {
@@ -77,7 +79,19 @@ function runtime() {
       cleanupPending: !cleanup,
     })),
   };
-  const revocations = createAccessRevocationCoordinator({ coordinator, messaging, live });
+  const sync = options.bounded
+    ? createTextSyncRegistry('test-only-secret', {
+        subscriptions: 2,
+        perUser: 2,
+        leaseMs: 1000,
+        revocationRecords: 1,
+      })
+    : undefined;
+  const revocations = createAccessRevocationCoordinator({
+    coordinator,
+    ...(options.unbound ? {} : { messaging: sync?.revocation ?? messaging, live }),
+    ...(options.bounded ? { maxOperations: 1 } : {}),
+  });
   const access = createWorkspaceAccessService(
     db,
     coordinator,
@@ -95,6 +109,7 @@ function runtime() {
   });
   return {
     service,
+    coordinator,
     access,
     revocations,
     messaging,
@@ -104,7 +119,7 @@ function runtime() {
     },
   };
 }
-async function fixture() {
+async function fixture(rt = runtime()) {
   const owner = await user(),
     admin = await user(),
     member = await user();
@@ -120,7 +135,6 @@ async function fixture() {
       role,
       joinedAt: new Date(),
     });
-  const rt = runtime();
   await rt.service.start();
   async function input(userId = member.user.id): Promise<MemberMutation> {
     const target = await Membership.findOne({ workspaceId: workspace._id, userId }).lean();
@@ -543,4 +557,99 @@ it('reconciles captured residual cleanup even after a new role operation replace
     }),
   });
   expect((await f.access.openWorkspace(f.member.auth, f.workspace.id)).id).toBe(f.workspace.id);
+});
+
+it('fresh channel creator denies a PENDING admin before recovery installs any RAM fence', async () => {
+  const f = await fixture();
+  f.setCleanup(false);
+  const input = await f.input(f.admin.user.id);
+  expect(
+    (await f.service.mutate(f.owner.auth, f.workspace.id, f.admin.user.id, input)).status,
+  ).toBe('pending');
+  const fresh = runtime();
+  const createConversation = vi.fn();
+  const create = createChannelCreator({
+    database: db,
+    coordinator: fresh.coordinator,
+    barrier: fresh.revocations.barrier,
+    indexesReady: () => true,
+    createConversation,
+  });
+  for (const type of ['TEXT', 'LIVE']) {
+    await expect(
+      create(
+        { name: 'Denied', type, accessMode: 'WORKSPACE', requestId: randomUUID() },
+        f.workspace.id,
+        f.admin.auth,
+      ),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  }
+  expect(createConversation).not.toHaveBeenCalled();
+  expect(fresh.revocations.metrics().operations).toBe(0);
+});
+
+it('missing cleanup adapters reject kick before intent, while role changes remain available', async () => {
+  const f = await fixture(runtime({ unbound: true }));
+  const input = await f.input();
+  await expect(
+    f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input),
+  ).rejects.toMatchObject({ code: 'DEPENDENCY_UNAVAILABLE' });
+  expect(f.revocations.metrics().operations).toBe(0);
+  await f.service.recover();
+  const row = await Membership.findById(input.expectedMembershipId).lean();
+  expect(row).toMatchObject({ status: 'ACTIVE', revision: input.expectedRevision });
+  expect(row?.memberOperation).toBeUndefined();
+  expect((await f.access.openWorkspace(f.member.auth, f.workspace.id)).id).toBe(f.workspace.id);
+  expect(
+    (
+      await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, {
+        ...input,
+        role: 'ADMIN',
+      })
+    ).status,
+  ).toBe('completed');
+});
+
+it('durably settled kicks release real TEXT fences and coordinator slots beyond a one-entry budget', async () => {
+  const f = await fixture(runtime({ bounded: true }));
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const input = await f.input();
+    const result = await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input);
+    expect(result).toMatchObject({ status: 'completed', cleanupPending: false });
+    expect((await Membership.findById(input.expectedMembershipId))?.memberOperation?.state).toBe(
+      'SETTLED',
+    );
+    expect(f.revocations.metrics().operations).toBe(0);
+    await expect(f.access.openWorkspace(f.member.auth, f.workspace.id)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    // Test-owned rejoin simulates the next incarnation under the same serialized flow.
+    await Membership.updateOne(
+      { _id: input.expectedMembershipId },
+      {
+        $set: { status: 'ACTIVE', removedAt: null },
+        $inc: { incarnation: 1, revision: 1 },
+      },
+    );
+    expect((await f.access.openWorkspace(f.member.auth, f.workspace.id)).id).toBe(f.workspace.id);
+    expect(await f.service.mutate(f.owner.auth, f.workspace.id, f.member.user.id, input)).toEqual(
+      result,
+    );
+    expect(f.revocations.metrics().operations).toBe(0);
+  }
+  const result = await f.revocations.revoke({
+    userId: f.member.user.id,
+    event: {
+      kind: 'AUTH_SESSION',
+      operationId: randomUUID(),
+      revision: 0,
+      authSessionId: f.member.auth.authSessionId,
+    },
+    persistence: {
+      prepareHeld: async () => ({ authSessionIds: [] }),
+      commitHeld: async () => 'committed',
+      reconcileHeld: async () => 'committed',
+    },
+  });
+  expect(result).toMatchObject({ permissionRevoked: true, cleanupPending: false });
 });

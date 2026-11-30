@@ -66,6 +66,7 @@ function setup(
     reconcileHeld: vi.fn(async () => 'not_committed' as const),
   };
   const messaging = {
+    release: vi.fn(() => true),
     fence: vi.fn((_input: Parameters<MessagingRevocationPort['fence']>[0]) => ({
       throughResourceGeneration: 42,
     })),
@@ -905,4 +906,61 @@ it('preserves existing AUTH_SESSION commit ordering unless durable residual reco
   expect(f.persistence.commitHeld).not.toHaveBeenCalled();
   expect((await f.revoke(command)).permissionRevoked).toBe(true);
   expect(f.persistence.commitHeld).toHaveBeenCalledOnce();
+});
+
+it('retirement retains unresolved cleanup and only frees opt-in membership after every task settles', async () => {
+  const f = setup({ maxOperations: 1 });
+  f.persistence.commitAfterMandatoryRevocation = true;
+  const command = event();
+  f.live.revoke.mockResolvedValueOnce({
+    operationId: command.operationId,
+    permissionRevoked: true,
+    pendingInvalidated: true,
+    cleanupPending: true,
+  });
+  expect(await f.revoke(command)).toMatchObject({ permissionRevoked: true, cleanupPending: true });
+  expect(await f.control.retireMembership(command.operationId)).toBe(false);
+  expect(f.messaging.release).not.toHaveBeenCalled();
+  expect(await f.current()).toBe(false);
+  await expect(f.revoke(event('AUTH_SESSION'))).rejects.toMatchObject({ code: 'SERVER_BUSY' });
+  expect(await f.control.retryCleanup(command.operationId)).toMatchObject({
+    cleanupPending: false,
+  });
+  expect(await f.control.retireMembership(command.operationId)).toBe(true);
+  expect(f.messaging.release).toHaveBeenCalledWith(
+    expect.objectContaining({
+      revocationId: command.operationId,
+      throughResourceGeneration: 42,
+    }),
+  );
+  expect(f.control.metrics().operations).toBe(0);
+  expect(await f.revoke(event('AUTH_SESSION'))).toMatchObject({ permissionRevoked: true });
+});
+
+it('never retires auth or a membership whose durable owner did not opt in', async () => {
+  const f = setup();
+  for (const command of [event(), event('AUTH_SESSION')]) {
+    await f.revoke(command);
+    expect(await f.control.retireMembership(command.operationId)).toBe(false);
+  }
+  expect(f.messaging.release).not.toHaveBeenCalled();
+  expect(f.control.metrics().operations).toBe(2);
+});
+
+it('keeps failed fence retirement eligible for bounded retry after the durable owner has settled', async () => {
+  const f = setup({ maxOperations: 1 });
+  f.persistence.commitAfterMandatoryRevocation = true;
+  const command = event();
+  await f.revoke(command);
+  f.messaging.release.mockImplementationOnce(() => {
+    throw new Error('retirement unavailable');
+  });
+  expect(await f.control.retireMembership(command.operationId)).toBe(false);
+  expect(f.control.metrics().operations).toBe(1);
+  expect(await f.control.retryNextMembershipCleanup()).toMatchObject({
+    operationId: command.operationId,
+    result: { cleanupPending: false },
+  });
+  expect(await f.control.retireMembership(command.operationId)).toBe(true);
+  expect(f.control.metrics().operations).toBe(0);
 });
