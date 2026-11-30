@@ -201,13 +201,18 @@ function MeetingTile({
   onPlayback?: ((camera: CameraView, playing: boolean) => void) | undefined;
 }) {
   const [playing, setPlaying] = useState(false);
-  const reportPlaying = useCallback(
-    (value: boolean) => {
-      setPlaying(value);
-      if (camera) onPlayback?.(camera, value);
-    },
-    [camera, onPlayback],
-  );
+  // Camera snapshots rebuild view objects for unrelated source deltas. Keep
+  // the DOM video callback stable for this track-bound tile lifetime while
+  // reporting frames against the latest source revision and reporter.
+  const playback = useRef({ camera, onPlayback });
+  useLayoutEffect(() => {
+    playback.current = { camera, onPlayback };
+  }, [camera, onPlayback]);
+  const reportPlaying = useCallback((value: boolean) => {
+    setPlaying(value);
+    const current = playback.current;
+    if (current.camera) current.onPlayback?.(current.camera, value);
+  }, []);
   const videoVisible = Boolean(track && playing && (!local || track.enabled));
   return (
     <article

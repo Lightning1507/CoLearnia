@@ -38,3 +38,11 @@ Từ root chạy `pnpm --filter @colearnia/web dev`, mở `http://127.0.0.1:5173
 Người dùng yêu cầu chỉ hiển thị viền khi đang nói. Đã bỏ icon/nhãn mic-camera và chữ Đang nói mới thêm; giữ bố cục tên/host và cameraStatus có sẵn. Tile/roster chỉ thêm outline cho speaking, aria-label cung cấp tên người đang nói cho công cụ trợ năng. State/meter và cleanup không đổi. Kết quả browser fixture mô tả ở trên thuộc bản có badge trước điều chỉnh; không coi là bằng chứng browser cho giao diện chỉ viền mới.
 
 Sau điều chỉnh chỉ viền: eslint gần thay đổi, web typecheck và 51 test gần thay đổi đạt. Chạy lại pnpm check toàn bộ cùng patch trong checkout sạch đạt exit 0: harness 54 pass/1 skip, 92 test files/1.207 test pass, format/lint/typecheck/build đạt. Media runtime không đổi sau lượt media:smoke đã đạt ở trên.
+
+## Review: camera bị rebind bởi delta người khác
+
+Đã tái hiện bằng DOM regression với runtime thật: camera A đang phát, các delta PUBLISHING/PAUSED của mic B dựng lại CameraView của A; callback đổi identity làm effect video thay srcObject. Test trước sửa fail ở so sánh identity của srcObject. Sửa MeetingTile giữ callback ổn định và đọc camera/reporter hiện hành qua ref cập nhật bằng layout effect. Sau sửa 52 test gần thay đổi đạt; srcObject, video element, play/frame subscription của A giữ nguyên qua delta B, reporter dùng đúng CameraView mới. Đây là kiểm jsdom, chưa chứng minh camera vật lý không chớp. Kết quả pnpm check 1.207 test phía trên thuộc bản trước sửa này.
+
+## Review: phân biệt ghim với speaking
+
+Viền pinned đổi sang --meeting-line và bỏ inset shadow màu accent; giữ layout/nút ghim hiện hành, outline accent chỉ dành cho speaking. Thêm nút đổi theme ở browser fixture để đối soát. Browser local in-app đã kiểm theme light/dark: ghim An im lặng + Bình nói, An ghim nói rồi im lặng; pinned giữ border trung tính (light rgb(217,224,232), dark rgb(67,83,105)), không shadow/outline khi silent. Speaking có outline accent, hết speaking mất outline mà không mất pin. Đây là kiểm components/CSS thật với audio tổng hợp, không phải camera/mic vật lý. Hai DOM regression và eslint gần thay đổi đạt; git diff --check đạt.

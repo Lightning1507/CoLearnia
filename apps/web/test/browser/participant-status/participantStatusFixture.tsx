@@ -103,18 +103,20 @@ async function start() {
 export function App() {
   const [started, setStarted] = useState(false);
   const [panel, setPanel] = useState(true);
+  const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const state = useSyncExternalStore(source.subscribe, source.getParticipantMediaSnapshot);
   const levels = (a: number, b: number) => {
     gains[0]!.gain.value = a;
     gains[1]!.gain.value = b;
   };
   return (
-    <main className="live-v11 meeting-v11" style={{ padding: 24 }}>
+    <main className="live-v11 meeting-v11" data-workspace-theme={theme} style={{ padding: 24 }}>
       <h1>SCRUM-142 · Mic/camera và người đang nói</h1>
       <p>
         Fixture: snapshot/roster giả lập 5 người; Web Audio thật, nguồn âm tổng hợp. Không phải cuộc
         gọi hai tài khoản hoặc nghiệm thu media server.
       </p>
+      <button onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>Đổi theme</button>
       {!started ? (
         <button onClick={() => void start().then(() => setStarted(true))}>Bắt đầu fixture</button>
       ) : (

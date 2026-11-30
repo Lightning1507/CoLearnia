@@ -409,8 +409,7 @@
 .meeting-tile[data-pinned='true'] {
   grid-column: 1;
   grid-row: 1 / span 3;
-  border-color: var(--meeting-accent);
-  box-shadow: inset 0 0 0 1px var(--meeting-accent);
+  border-color: var(--meeting-line);
 }
 .meeting-tiles[data-has-pin='true'] {
   grid-template-columns: minmax(0, 2.4fr) minmax(130px, 1fr);
