@@ -985,3 +985,35 @@ it('queues a clean committed membership until the durable owner confirms settlem
   expect(await f.control.retireMembership(command.operationId)).toBe(true);
   expect(f.control.metrics().operations).toBe(0);
 });
+
+it('keeps membership cleanup and retirement blocked until the merged upload fence drains', async () => {
+  const f = setup({ maxOperations: 1, cleanupTimeoutMs: 10 });
+  f.persistence.commitAfterMandatoryRevocation = true;
+  const drain = deferred<void>();
+  const uploadFence = vi.fn(() => drain.promise);
+  f.control.bindUploadFence(uploadFence);
+  const command = event();
+  try {
+    expect(await f.revoke(command)).toMatchObject({
+      permissionRevoked: false,
+      pendingInvalidated: false,
+      cleanupPending: true,
+    });
+    expect(uploadFence).toHaveBeenCalledOnce();
+    expect(f.messaging.revoke).not.toHaveBeenCalled();
+    expect(f.persistence.commitHeld).not.toHaveBeenCalled();
+    expect(await f.control.retireMembership(command.operationId)).toBe(false);
+    expect(f.control.metrics().operations).toBe(1);
+  } finally {
+    drain.resolve();
+  }
+  expect(await f.revoke(command)).toMatchObject({
+    permissionRevoked: true,
+    pendingInvalidated: true,
+    cleanupPending: false,
+  });
+  expect(uploadFence).toHaveBeenCalledOnce();
+  expect(f.persistence.commitHeld).toHaveBeenCalledOnce();
+  expect(await f.control.retireMembership(command.operationId)).toBe(true);
+  expect(f.control.metrics().operations).toBe(0);
+});

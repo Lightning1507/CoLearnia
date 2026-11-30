@@ -4,6 +4,7 @@ import { createApp } from './app.js';
 import { createAuthRouter } from './auth/auth-routes.js';
 import { createHttpAuth } from './auth/http-auth.js';
 import { createLogin } from './auth/login.js';
+import { createUploadRuntime } from './files/upload-runtime.js';
 import { authIndexRequirements } from './auth/models.js';
 import { createSessionReader } from './auth/read-session.js';
 import { createRegistration } from './auth/registration.js';
@@ -197,6 +198,18 @@ const memberRecovery = setInterval(() => {
   if (members && workspaceIndexesReady && !stopping)
     void members.recover().catch(() => logger.warn('Member reconciliation remains pending.'));
 }, 15_000).unref();
+const attachmentUpload =
+  httpAuth &&
+  createUploadRuntime({
+    httpAuth,
+    database,
+    coordinator: operationCoordinator,
+    access: workspaceAccess,
+    authReady: () => authIndexesReady && workspaceIndexesReady && !stopping,
+    poolSize: config.MONGO_MAX_POOL_SIZE,
+    env: process.env,
+  });
+if (attachmentUpload) accessRevocations.bindUploadFence(attachmentUpload.fence);
 const workspaceRouter = httpAuth
   ? createWorkspaceRouter(
       httpAuth,
@@ -227,6 +240,7 @@ const httpServer = createServer(
     mediaRouter,
     textRouter,
     liveChannelRouter,
+    attachmentUpload,
   ),
 );
 const io = createRealtime(
@@ -393,6 +407,7 @@ async function start() {
       );
     }
   }
+  await attachmentUpload?.start();
 }
 
 async function shutdown() {
@@ -405,6 +420,7 @@ async function shutdown() {
   connections.stop();
   mainRuntime?.close();
   media?.close();
+  await attachmentUpload?.stop();
   await new Promise<void>((resolve) => io.close(() => resolve()));
   await database.close();
   logger.info(

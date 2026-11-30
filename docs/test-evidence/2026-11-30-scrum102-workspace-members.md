@@ -92,6 +92,12 @@ Hợp nhất main chứa DISCUSSION, ACTIVITY draft và audio mix vào nhánh SC
 
 `pnpm check` đạt 96 files/1250 tests, harness 55 tests/155 source-link pins, format/lint/typecheck/build đạt; native media smoke Opus/VP8 đạt. Full database/runtime đạt 376 test, 17 skip theo điều kiện hiện có (31 files: 29 pass, 2 skip). Build còn warning chunk web >500 kB, không thay ngưỡng. Không có thêm bằng chứng browser/TURN; không provision DB ứng dụng/staging. Log local `/tmp/colearnia-pr168-merge-main-check.log`, `/tmp/colearnia-pr168-merge-main-db.log`, `/tmp/colearnia-pr168-merge-main-media.log`.
 
+## Main tiếp tục nhận PR #167 trong lúc resolve
+
+Sau commit đồng bộ `002d41b`, main tiến lên `b8a258b` với upload riêng tư. Hợp nhất tiếp main mới, resolve hai file `main.ts` và mục lục contract bằng cách giữ cả member service/recovery và upload runtime/fence/start/stop. Export file-upload cùng workspace-members/DISCUSSION/ACTIVITY được giữ đầy đủ. Dùng `pnpm install --frozen-lockfile` theo lockfile mới; không đổi phiên bản dependency để xử lý conflict.
+
+Thêm regression phối hợp: khi upload fence còn chờ writer drain, messaging revoke/persistence commit chưa chạy, membership record chưa được retire; sau drain mới commit rồi retire trong budget một slot, không gọi upload fence lần hai. Bộ access-revocation đạt 66 tests. Đây là unit với drain giả có kiểm soát; không thay bằng chứng R2/public HTTPS. Full `pnpm check` trên base mới đạt 97 files/1255 tests, harness 55 tests/156 source-link pins; native media smoke đạt. Lượt full DB chạy song song gặp 4 lỗi ACTIVITY fixture (socket disconnect/timeout/SERVER_BUSY), 382 pass/18 skip; không ghi là pass. Ca ACTIVITY kiểm riêng đạt; lượt full DB chạy riêng đang đối soát, log `/tmp/colearnia-pr168-merge-upload-db-final.log`. Không sửa timeout/assertion/guard để làm xanh.
+
 ## Sửa CI main-entry sau PR #168
 
 Full CI database phát hiện fixture `main-entry.integration.ts` tạo index nhưng chưa áp validator Membership mới nên readiness đúng thiết kế vẫn 503. Fixture nay áp validator canonical với strict/error chỉ trên DB test được sở hữu, trước khi spawn entry thật; kiểm thêm GET members qua chính process đó cho cả send=false/true. Không sửa readiness production, tăng timeout, bỏ assertion hoặc tự provision trong startup.

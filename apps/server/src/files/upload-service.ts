@@ -1,0 +1,550 @@
+import { randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { unlink } from 'node:fs/promises';
+import type { IncomingMessage } from 'node:http';
+import { join } from 'node:path';
+import { Types } from 'mongoose';
+import { stagedAttachmentSchema } from '@colearnia/contracts';
+import type { AuthenticatedContext } from '@colearnia/contracts';
+import type { Database } from '../lib/database.js';
+import type { CoordinationContext, OperationCoordinator } from '../lib/operation-coordinator.js';
+import { conversationModel } from '../messaging/conversation.js';
+import type { MessagingRevocationTarget } from '../messaging/ports.js';
+import type { createR2Storage } from '../object-storage/r2-storage.js';
+import type { createWorkspaceAccessService } from '../workspaces/access-service.js';
+import { channelModels } from '../workspaces/channel-models.js';
+import type { UploadBudget } from './upload-config.js';
+import { checkUploadClaim, inspectUpload, spoolUpload } from './upload-content.js';
+import { UploadError } from './upload-error.js';
+import type { AttachmentUploadDocument } from './upload-model.js';
+
+type Route = { actor: AuthenticatedContext; channelId: string; uploadId: string };
+type UploadInput = {
+  byteSize: number;
+  sha256: string;
+  request: IncomingMessage;
+  signal: AbortSignal;
+};
+type Slot = {
+  actor: AuthenticatedContext;
+  channelId: string;
+  workspaceId?: string;
+  bytes: number;
+  controller: AbortController;
+  done: Promise<void>;
+  fileId?: Types.ObjectId;
+};
+type Document = AttachmentUploadDocument;
+type Storage = Pick<ReturnType<typeof createR2Storage>, 'put' | 'delete'>;
+const uploadLifetimeMs = 15 * 60_000;
+const workspaceQuota = 500 * 1024 * 1024;
+const cleanupBatchSize = 8;
+const objectId = (value: string) => new Types.ObjectId(value);
+
+function checkIntentDate(id: string) {
+  const createdAt = Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16);
+  if (createdAt > Date.now() + 60_000 || createdAt + uploadLifetimeMs <= Date.now())
+    throw new UploadError('CONFLICT', 'Mã upload đã hết hạn hoặc đồng hồ lệch.');
+  return new Date(createdAt + uploadLifetimeMs);
+}
+
+function matchesTarget(slot: Slot, target: MessagingRevocationTarget): boolean {
+  const { actor, workspaceId, channelId } = slot;
+  switch (target.kind) {
+    case 'AUTH_SESSION':
+      return target.authSessionId === actor.authSessionId && target.userId === actor.userId;
+    case 'USER':
+      return target.userId === actor.userId;
+    case 'WORKSPACE':
+      return (
+        target.workspaceId === workspaceId && (!target.userId || target.userId === actor.userId)
+      );
+    case 'CHANNEL':
+      return (
+        target.workspaceId === workspaceId &&
+        target.channelId === channelId &&
+        (!target.userId || target.userId === actor.userId)
+      );
+    case 'RUNTIME':
+      return false;
+  }
+}
+
+export function createUploadService(options: {
+  database: Database;
+  access: Pick<ReturnType<typeof createWorkspaceAccessService>, 'resolveChannelAccessHeld'>;
+  coordinator: OperationCoordinator;
+  storage: Storage;
+  bucket: string;
+  budget: UploadBudget;
+  ready: () => boolean;
+  reportCleanupFailure: () => void;
+  reportScratchFailure: () => void;
+}) {
+  const { access, database, coordinator, storage, bucket, budget } = options;
+  const { Channel } = channelModels(database.connection);
+  const Conversation = conversationModel(database.connection);
+  const active = new Set<Slot>();
+  let stopped = false;
+  let sweeping: Promise<void> | undefined;
+  let cleanupCursor: { cleanupAfter: Date; _id: Types.ObjectId } | undefined;
+  const dbOptions = { timeoutMS: budget.queryMs };
+  const concern = { ...dbOptions, writeConcern: { w: 'majority' as const } };
+  const files = () => {
+    if (!database.isConnected() || !database.connection.db)
+      throw new UploadError('DEPENDENCY_UNAVAILABLE');
+    return database.connection.db.collection<Document>('files');
+  };
+  const filePath = (id: Types.ObjectId) => join(budget.scratchRoot, `upload-${id.toHexString()}`);
+
+  async function inScope<T>(
+    slot: Slot,
+    signal: AbortSignal,
+    work: (scope: Pick<Document, 'authorization' | 'scope' | 'workspaceId'>) => Promise<T>,
+  ) {
+    if (!slot.workspaceId) {
+      const channel = await Channel.findOne({ _id: slot.channelId, deletedAt: null })
+        .select('workspaceId')
+        .setOptions(dbOptions)
+        .lean();
+      if (!channel) throw new UploadError('NOT_FOUND');
+      slot.workspaceId = channel.workspaceId.toHexString();
+      if (
+        [...active].filter((item) => item.workspaceId === slot.workspaceId).length >
+        budget.perWorkspaceInFlight
+      )
+        throw new UploadError('SERVER_BUSY');
+    }
+    const workspaceId = slot.workspaceId;
+    return coordinator.run(
+      { userId: slot.actor.userId, workspaceId },
+      async (held) => {
+        signal.throwIfAborted();
+        if (Date.parse(slot.actor.expiresAt) <= Date.now()) throw new UploadError('AUTH_REQUIRED');
+        const current = await access.resolveChannelAccessHeld(
+          {
+            identity: slot.actor,
+            channelId: slot.channelId,
+            workspaceId,
+          },
+          held,
+          () => budget.queryMs,
+        );
+        if (current.channelType !== 'TEXT') throw new UploadError('NOT_FOUND');
+        if (!current.canReadContent) throw new UploadError('FORBIDDEN');
+        const conversation = await Conversation.findOne({
+          kind: 'CHANNEL',
+          workspaceId,
+          'scope.channelId': slot.channelId,
+          closedAt: null,
+        })
+          .select('_id')
+          .setOptions(dbOptions)
+          .lean();
+        if (!conversation) throw new UploadError('NOT_FOUND');
+        signal.throwIfAborted();
+        return work({
+          workspaceId: objectId(workspaceId),
+          scope: { conversationId: conversation._id, channelId: objectId(slot.channelId) },
+          authorization: {
+            memberships: [
+              {
+                membershipId: objectId(current.membershipId),
+                incarnation: current.membershipIncarnation,
+                revision: current.membershipRevision,
+              },
+            ],
+            channel: { channelId: objectId(slot.channelId), revision: current.channelRevision },
+          },
+        });
+      },
+      { noWait: true, signal },
+    );
+  }
+
+  function lookup(route: Route) {
+    return files().findOne(
+      {
+        uploaderId: objectId(route.actor.userId),
+        uploadId: route.uploadId,
+        purpose: 'ATTACHMENT',
+      },
+      dbOptions,
+    );
+  }
+
+  function checkScope(
+    row: Document,
+    scope: Pick<Document, 'authorization' | 'scope' | 'workspaceId'>,
+    actor: AuthenticatedContext,
+  ) {
+    if (
+      !row.workspaceId.equals(scope.workspaceId) ||
+      !row.scope.channelId.equals(scope.scope.channelId) ||
+      !row.scope.conversationId.equals(scope.scope.conversationId)
+    )
+      throw new UploadError('NOT_FOUND');
+    const [before] = row.authorization.memberships;
+    const [now] = scope.authorization.memberships;
+    if (
+      !row.authSessionId.equals(actor.authSessionId) ||
+      !before.membershipId.equals(now.membershipId) ||
+      before.incarnation !== now.incarnation ||
+      before.revision !== now.revision ||
+      row.authorization.channel.revision !== scope.authorization.channel.revision
+    )
+      throw new UploadError('CONFLICT', 'Quyền hoặc phiên upload đã thay đổi.');
+  }
+
+  function receipt(row: Document) {
+    if (!row.expiresAt || row.binding !== null || row.state === 'READY')
+      throw new UploadError('CONFLICT');
+    const expiresAt = row.expiresAt.toISOString();
+    if (
+      row.state === 'DELETE_PENDING' ||
+      row.expiresAt.getTime() <= Date.now() ||
+      (!row.byteSize && ![...active].some((slot) => slot.fileId?.equals(row._id)))
+    )
+      return { uploadId: row.uploadId, state: 'CLEANUP_PENDING' as const, expiresAt };
+    if (row.byteSize === null)
+      return { uploadId: row.uploadId, state: 'UPLOADING' as const, expiresAt };
+    if (row.objectState !== 'STORED') throw new UploadError('DEPENDENCY_UNAVAILABLE');
+    return stagedAttachmentSchema.parse({
+      uploadId: row.uploadId,
+      fileId: row._id.toHexString(),
+      state: 'STAGED',
+      expiresAt,
+      originalName: row.originalName,
+      mimeType: row.mimeType,
+      byteSize: row.byteSize,
+      dimensions: row.dimensions,
+    });
+  }
+
+  async function admit<T>(
+    route: Route,
+    bytes: number,
+    client: AbortSignal,
+    work: (slot: Slot, signal: AbortSignal) => Promise<T>,
+  ) {
+    if (stopped || !options.ready() || !database.isConnected())
+      throw new UploadError('DEPENDENCY_UNAVAILABLE');
+    if (
+      active.size >= budget.processInFlight ||
+      [...active].reduce((sum, item) => sum + item.bytes, bytes) > budget.processBytes ||
+      [...active].filter((item) => item.actor.userId === route.actor.userId).length >= 2
+    )
+      throw new UploadError('SERVER_BUSY');
+    let complete!: () => void;
+    const done = new Promise<void>((resolve) => {
+      complete = resolve;
+    });
+    const controller = new AbortController();
+    const slot: Slot = {
+      actor: route.actor,
+      channelId: objectId(route.channelId).toHexString(),
+      bytes,
+      controller,
+      done,
+    };
+    const sessionMs = Date.parse(route.actor.expiresAt) - Date.now();
+    if (sessionMs <= 0) throw new UploadError('AUTH_REQUIRED');
+    const signal = AbortSignal.any([
+      client,
+      controller.signal,
+      AbortSignal.timeout(Math.min(budget.executionMs, sessionMs)),
+    ]);
+    active.add(slot);
+    try {
+      return await work(slot, signal);
+    } finally {
+      active.delete(slot);
+      complete();
+    }
+  }
+
+  function status(route: Route, signal: AbortSignal) {
+    return admit(route, 0, signal, (slot, deadline) =>
+      inScope(slot, deadline, async (scope) => {
+        const row = await lookup(route);
+        if (!row) throw new UploadError('NOT_FOUND');
+        checkScope(row, scope, route.actor);
+        return receipt(row);
+      }),
+    );
+  }
+
+  function upload(route: Route, input: UploadInput, requestBytes: number) {
+    return admit(route, requestBytes, input.signal, async (slot, signal) => {
+      const reserved = await inScope(slot, signal, async (scope) => {
+        const prior = await lookup(route);
+        if (prior) {
+          checkScope(prior, scope, route.actor);
+          if (prior.expectedBytes !== input.byteSize || prior.expectedSha256 !== input.sha256)
+            throw new UploadError('CONFLICT', 'Mã upload đã dùng cho nội dung khác.');
+          return { receipt: receipt(prior) } as const;
+        }
+        const expiresAt = checkIntentDate(route.uploadId);
+        const usage = await files()
+          .aggregate<{ total: number }>(
+            [
+              { $match: { workspaceId: scope.workspaceId } },
+              {
+                $group: {
+                  _id: null,
+                  total: {
+                    $sum: {
+                      $max: [{ $ifNull: ['$byteSize', 0] }, { $ifNull: ['$reservedBytes', 0] }],
+                    },
+                  },
+                },
+              },
+            ],
+            dbOptions,
+          )
+          .next();
+        if ((usage?.total ?? 0) + input.byteSize > workspaceQuota)
+          throw new UploadError('CONFLICT', 'Workspace không còn đủ quota tệp.');
+        signal.throwIfAborted();
+        const row: Document = {
+          ...scope,
+          _id: new Types.ObjectId(),
+          uploaderId: objectId(route.actor.userId),
+          authSessionId: objectId(route.actor.authSessionId),
+          uploadId: route.uploadId,
+          purpose: 'ATTACHMENT',
+          state: 'STAGED',
+          objectState: 'NONE',
+          storageBucket: bucket,
+          storageKey: `chat-uploads/${randomUUID()}`,
+          reservedBytes: input.byteSize,
+          expectedBytes: input.byteSize,
+          expectedSha256: input.sha256,
+          originalName: null,
+          byteSize: null,
+          mimeType: null,
+          dimensions: null,
+          binding: null,
+          expiresAt,
+          cleanupAfter: expiresAt,
+          createdAt: new Date(),
+        };
+        await files().insertOne(row, concern);
+        slot.fileId = row._id;
+        return { row } as const;
+      });
+      if ('receipt' in reserved) return reserved.receipt;
+      const { row } = reserved;
+      const path = filePath(row._id);
+      const unfinished = { _id: row._id, state: 'STAGED' as const, binding: null, byteSize: null };
+      let dispatched = false;
+      try {
+        const claim = await spoolUpload(input.request, path, input.byteSize, input.sha256, signal);
+        const metadata = await inspectUpload(path, input.byteSize, budget.imagePixels, signal);
+        checkUploadClaim(claim, metadata.mimeType);
+        await inScope(slot, signal, async (scope) => {
+          checkScope(row, scope, route.actor);
+          checkIntentDate(row.uploadId);
+          const write = await files().updateOne(
+            { ...unfinished, objectState: 'NONE' },
+            { $set: { objectState: 'WRITING' } },
+            concern,
+          );
+          if (write.matchedCount !== 1) throw new UploadError('CONFLICT');
+        });
+        signal.throwIfAborted();
+        if (!options.ready()) throw new UploadError('DEPENDENCY_UNAVAILABLE');
+        dispatched = true;
+        await storage.put(row.storageKey, createReadStream(path), input.byteSize, signal);
+        const stored = await files().updateOne(
+          { ...unfinished, objectState: 'WRITING' },
+          { $set: { objectState: 'STORED' } },
+          concern,
+        );
+        if (stored.matchedCount !== 1) throw new UploadError('CONFLICT');
+        return await inScope(slot, signal, async (scope) => {
+          checkScope(row, scope, route.actor);
+          checkIntentDate(row.uploadId);
+          const finalized = await files().findOneAndUpdate(
+            { ...unfinished, objectState: 'STORED' },
+            {
+              $set: {
+                ...metadata,
+                originalName: claim.originalName,
+                byteSize: input.byteSize,
+                reservedBytes: 0,
+              },
+            },
+            { ...concern, returnDocument: 'after' },
+          );
+          if (!finalized) throw new UploadError('CONFLICT');
+          return receipt(finalized);
+        });
+      } catch (error) {
+        // Do not invalidate a STAGED result if Mongo applied the final write but lost the ACK.
+        await files()
+          .updateOne(
+            unfinished,
+            { $set: { state: 'DELETE_PENDING', ...(!dispatched && { objectState: 'NONE' }) } },
+            concern,
+          )
+          .catch(options.reportCleanupFailure);
+        throw error;
+      } finally {
+        await unlink(path).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') options.reportScratchFailure();
+        });
+      }
+    });
+  }
+
+  async function sweepOnce() {
+    const now = new Date();
+    const findBatch = (after?: typeof cleanupCursor) =>
+      files()
+        .find(
+          {
+            purpose: 'ATTACHMENT',
+            storageBucket: bucket,
+            binding: null,
+            state: { $in: ['STAGED', 'DELETE_PENDING'] },
+            objectState: { $in: ['NONE', 'STORED'] },
+            cleanupAfter: { $lte: now },
+            ...(after && {
+              $or: [
+                { cleanupAfter: { $gt: after.cleanupAfter } },
+                { cleanupAfter: after.cleanupAfter, _id: { $gt: after._id } },
+              ],
+            }),
+          },
+          { ...dbOptions, limit: cleanupBatchSize, sort: { cleanupAfter: 1, _id: 1 } },
+        )
+        .toArray();
+    let rows = await findBatch(cleanupCursor);
+    if (cleanupCursor && rows.length === 0) {
+      cleanupCursor = undefined;
+      rows = await findBatch();
+    }
+    for (const row of rows) {
+      if (stopped || !options.ready()) return;
+      // Advance past attempted or skipped rows, including failures that still hold quota.
+      if (row.cleanupAfter) cleanupCursor = { cleanupAfter: row.cleanupAfter, _id: row._id };
+      if ([...active].some((slot) => slot.fileId?.equals(row._id))) continue;
+      try {
+        const removable = await coordinator.run(
+          { workspaceId: row.workspaceId.toHexString() },
+          async () => {
+            return (
+              (
+                await files().updateOne(
+                  {
+                    _id: row._id,
+                    state: row.state,
+                    binding: null,
+                    objectState: row.objectState,
+                    expiresAt: { $lte: now },
+                  },
+                  { $set: { state: 'DELETE_PENDING' } },
+                  concern,
+                )
+              ).matchedCount === 1
+            );
+          },
+          { noWait: true },
+        );
+        if (!removable) continue;
+        if (row.objectState === 'STORED') await storage.delete(row.storageKey);
+        await unlink(filePath(row._id)).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+        await files().deleteOne({ _id: row._id, state: 'DELETE_PENDING', binding: null }, concern);
+      } catch {
+        options.reportCleanupFailure();
+      }
+    }
+    if (rows.length < cleanupBatchSize) cleanupCursor = undefined;
+  }
+
+  async function findStagedAttachmentHeld(
+    input: {
+      actor: AuthenticatedContext;
+      workspaceId: string;
+      channelId: string;
+      conversationId: string;
+      fileId: string;
+    },
+    held: CoordinationContext,
+  ) {
+    if (!options.ready() || stopped) throw new UploadError('DEPENDENCY_UNAVAILABLE');
+    held.assertHeld({ userId: input.actor.userId, workspaceId: input.workspaceId });
+    const accessNow = await access.resolveChannelAccessHeld(
+      {
+        identity: input.actor,
+        workspaceId: input.workspaceId,
+        channelId: input.channelId,
+      },
+      held,
+      () => budget.queryMs,
+    );
+    if (accessNow.channelType !== 'TEXT' || !accessNow.canReadContent)
+      throw new UploadError('FORBIDDEN');
+    if (
+      !(await Conversation.exists({
+        _id: input.conversationId,
+        kind: 'CHANNEL',
+        workspaceId: input.workspaceId,
+        'scope.channelId': input.channelId,
+        closedAt: null,
+      }).setOptions(dbOptions))
+    )
+      throw new UploadError('NOT_FOUND', 'Không tìm thấy hội thoại còn hiệu lực.');
+    const row = await files().findOne(
+      {
+        _id: objectId(input.fileId),
+        workspaceId: objectId(input.workspaceId),
+        uploaderId: objectId(input.actor.userId),
+        authSessionId: objectId(input.actor.authSessionId),
+        'scope.channelId': objectId(input.channelId),
+        'scope.conversationId': objectId(input.conversationId),
+        'authorization.memberships.0.membershipId': objectId(accessNow.membershipId),
+        'authorization.memberships.0.incarnation': accessNow.membershipIncarnation,
+        'authorization.memberships.0.revision': accessNow.membershipRevision,
+        'authorization.channel.revision': accessNow.channelRevision,
+        purpose: 'ATTACHMENT',
+        storageBucket: bucket,
+        state: 'STAGED',
+        objectState: 'STORED',
+        reservedBytes: 0,
+        binding: null,
+        byteSize: { $gt: 0 },
+        expiresAt: { $gt: new Date() },
+      },
+      dbOptions,
+    );
+    if (!row) throw new UploadError('NOT_FOUND', 'Tệp tạm không còn dùng được trong hội thoại.');
+    return stagedAttachmentSchema.parse(receipt(row));
+  }
+
+  return {
+    status,
+    upload,
+    findStagedAttachmentHeld,
+    fence(target: MessagingRevocationTarget) {
+      const matches = [...active].filter((slot) => matchesTarget(slot, target));
+      for (const slot of matches) slot.controller.abort(new UploadError('FORBIDDEN'));
+      return Promise.all(matches.map((slot) => slot.done)).then(() => {});
+    },
+    sweep() {
+      sweeping ??= sweepOnce().finally(() => {
+        sweeping = undefined;
+      });
+      return sweeping;
+    },
+    async stop() {
+      stopped = true;
+      for (const slot of active) slot.controller.abort(new UploadError('DEPENDENCY_UNAVAILABLE'));
+      await Promise.all([...active].map((slot) => slot.done));
+      await sweeping?.catch(() => {});
+    },
+  };
+}

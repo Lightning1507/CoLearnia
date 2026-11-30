@@ -149,3 +149,23 @@ Máy làm việc không có Docker Engine để chạy stack. Kiểm HTTPS từ 
 Sau góp ý review về đổi IP container, kiểm trên Nginx 1.28.3 trong WSL với chứng chỉ thử, DNS giả và hai backend thử. Khi bản ghi DNS đổi từ IP cũ sang IP mới và backend cũ dừng, API trả 200 và yêu cầu nâng cấp WebSocket qua đường dẫn Socket.IO trả 101 từ backend mới mà không reload Nginx. Cả hai giữ nguyên đường dẫn và tham số truy vấn. Ca đổi IP bằng Docker thật thực hiện trên staging theo mục trên.
 
 Tham khảo cách [Compose kiểm biến bắt buộc](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/) và [Nginx chuyển tiếp WebSocket](https://nginx.org/en/docs/http/websocket.html).
+
+## Upload tệp đính kèm S2-M2-01
+
+Xem [contract upload](../contracts/attachment-upload.md). Rollout mặc định tắt. M2/M1 review định dạng, phương án scratch có trần, bộ thông số và kết quả tải trước khi M4 bật trên bản tích hợp.
+
+1. Từ source của bản deploy, chạy `pnpm --filter @colearnia/contracts build`, rồi `pnpm file:preflight --manifest` để lấy validator và index. Provision qua migration đã review. Với `files` đã tồn tại, ghép fragment validator qua `$and` và giữ validator của miền khác. Dùng `validationLevel: strict` và `validationAction: error`. Kiểm document hiện có và duplicate trước khi thêm unique index. Không tự tạo index khi server khởi động.
+2. Đặt `ATTACHMENT_UPLOAD_ENABLED=true` chỉ trên môi trường đã duyệt. `ATTACHMENT_UPLOAD_BUDGET_JSON` cần đủ `processInFlight`, `perWorkspaceInFlight`, `processBytes`, `imagePixels`, `executionMs`, `queryMs` và `scratchRoot`. Không có ngân sách mặc định. `scratchRoot` là đường dẫn tuyệt đối của thư mục chuyên dụng, ghi được bởi user `node`, mode `0700` trên Linux. Cấp dung lượng cho tối đa `processInFlight × 10 MiB` scratch và đo bộ nhớ decode theo pixel. Không dùng chung thư mục này với process khác. Không chứa dữ liệu lâu dài.
+3. Server nhận các biến `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_TIMEOUT_MS` và `R2_PRIVACY_API_TOKEN` từ bí mật của môi trường. Token S3 giới hạn read/write vào đúng bucket. Token privacy chỉ cần đọc cấu hình managed và custom domain. Bucket thử tách riêng và không có đường public qua domain, Worker hoặc proxy khác. Kiểm chính sách hết hạn riêng cho prefix synthetic `attachment-preflight/` để dọn probe nếu phản hồi xóa bị mất. Không áp lifecycle tùy tiện vào `chat-uploads/`.
+4. Chạy `pnpm file:preflight` với cấu hình test, từ checkout có dev dependencies. Lệnh kiểm index/validator, quyền truy cập bucket và thử đối chiếu put/read/delete synthetic. Runtime cũng chạy preflight và kiểm lại privacy định kỳ. Kiểm `/health/uploads` ở **mạng nội bộ của API**, trả 200 khi upload sẵn sàng hoặc 503 khi đóng admission. Route health này không publish qua Nginx.
+5. Kiểm bản API image thực load được Busboy, File-type và Sharp. Mount lại cấu hình Nginx của đúng revision. Location upload giới hạn `10304k` (10 MiB + 64 KiB) trong khi mặc định server vẫn `12m`. Location riêng tắt request buffering và dùng HTTP/1.1 để truyền stream vào API. Kiểm public HTTPS với cookie/CSRF và tệp synthetic, ca vừa đủ/quá giới hạn, ngắt kết nối, quyền sai, và GET đối soát bản PUT đã thành công. Ghi SHA/image, kết quả kho và cấu hình hiệu lực đã lược bí mật.
+
+Ví dụ cấu hình cho môi trường test cô lập, cần review riêng trước khi áp dụng cho staging:
+
+```dotenv
+ATTACHMENT_UPLOAD_BUDGET_JSON={"processInFlight":2,"perWorkspaceInFlight":1,"processBytes":21102592,"imagePixels":4000000,"executionMs":30000,"queryMs":2000,"scratchRoot":"/app/storage/attachment-upload-scratch"}
+```
+
+Khi rollback, đóng admission và giữ nguyên metadata. Hàng `WRITING` không có xác nhận kết quả giữ quota. M2 đối soát key trong kho riêng theo upload ID, xác minh writer trước đã kết thúc và object đã dọn, rồi mới áp migration sửa dữ liệu được review. Không xóa metadata để giải phóng quota khi byte vẫn còn hoặc kết quả PutObject chưa rõ.
+
+Chạy DB và fault test với `pnpm exec vitest run --config vitest.database.config.ts apps/server/test/attachment-upload.integration.ts` sau khi build contracts. Chỉ khi đã cấp bucket test riêng thì đặt thêm `COLEARNIA_UPLOAD_TEST_BUCKET` trùng tên bucket test trong cấu hình R2 để chạy ca R2 thật. Ca đó kiểm privacy trước khi ghi, dùng dữ liệu synthetic và chạy dọn qua service.
