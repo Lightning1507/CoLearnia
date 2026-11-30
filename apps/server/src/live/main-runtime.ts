@@ -1,7 +1,11 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
-import type { AuthenticatedContext } from '@colearnia/contracts';
+import type {
+  AuthenticatedContext,
+  SessionCleanupRequest,
+  SessionCleanupResult,
+} from '@colearnia/contracts';
 import {
   liveContextRequestSchema,
   requestIdSchema,
@@ -24,6 +28,7 @@ import { attachMainReconnectSocket } from './session-manager/main-reconnect-sign
 import { attachSessionEndSocket } from './session-manager/session-end-signaling.js';
 import { attachScreenShareSocket } from './session-manager/screen-share-signaling.js';
 import { attachDiscussionSocket } from './session-manager/discussion-signaling.js';
+import { attachHostTransferSocket } from './session-manager/host-transfer-signaling.js';
 import { attachActivityDraftSocket } from './session-manager/activity-draft-signaling.js';
 import { createTransportSignaling } from './media/transport-signaling.js';
 import { createPausedReadySignaling } from './media/paused-ready-signaling.js';
@@ -107,7 +112,21 @@ export function createMainRuntime(options: {
   });
   const sync = createMediaSourceSync({ withContext, transports, media: sources });
   const cleanup = {
-    media: { revoke: transports.cleanup },
+    media: {
+      revoke(request: SessionCleanupRequest): SessionCleanupResult {
+        const result = transports.cleanup(request);
+        const rolePending = sources.cleanupHostRole(request);
+        if (!result.outcome.permissionRevoked) return result;
+        return {
+          ...result,
+          outcome: {
+            permissionRevoked: true,
+            pendingInvalidated: true,
+            cleanupPending: result.outcome.cleanupPending || rolePending,
+          },
+        };
+      },
+    },
     messaging: createMainArtifactGuard(options.database, 'messaging'),
     board: createMainArtifactGuard(options.database, 'board'),
   };
@@ -117,7 +136,7 @@ export function createMainRuntime(options: {
     repository,
     leaveParticipant: repository.leave,
     publishProjection(socketId, event) {
-      sockets.get(socketId)?.emit('session.changed', event);
+      sockets.get(socketId)?.emit(event.event, event);
     },
     projectionFailed(socketId) {
       options.report('DEPENDENCY_UNAVAILABLE');
@@ -189,6 +208,7 @@ export function createMainRuntime(options: {
           event === 'session.ended' ||
           event === 'session.end.ack' ||
           event === 'session.leave.ack' ||
+          event === 'host.transfer.ack' ||
           event === 'screen.release.ack' ||
           event === 'media.producer.close.ack' ||
           event === 'media.consumer.close.ack' ||
@@ -256,7 +276,7 @@ export function createMainRuntime(options: {
             )
               // A queued policy projection can be superseded by another group
               // transition before delivery. Drop it without disconnecting a peer.
-              return event === 'session.changed' ? 'discard' : false;
+              return event === 'session.changed' || event === 'host.changed' ? 'discard' : false;
             send();
             return true;
           });
@@ -284,6 +304,7 @@ export function createMainRuntime(options: {
       attachSessionEndSocket(registry, socket, readAuth);
       attachScreenShareSocket(registry, socket, readAuth);
       attachDiscussionSocket(registry, socket, readAuth, ready);
+      attachHostTransferSocket(registry, socket, readAuth, ready);
       attachActivityDraftSocket(registry, socket, readAuth, ready);
       transports.attach(socket);
       sources.attach(socket);

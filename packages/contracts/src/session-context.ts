@@ -76,6 +76,11 @@ const cleanupFields = {
 };
 
 const participantCleanupTargetSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('HOST_ROLE'),
+    participantId: sessionParticipantIdSchema,
+    policyRevision: revisionSchema,
+  }),
   z.strictObject({ type: z.literal('PARTICIPANT'), participantId: sessionParticipantIdSchema }),
   z.strictObject({
     type: z.literal('PARTICIPANT_SCOPE'),
@@ -95,6 +100,7 @@ const scopeCleanupIdentitySchema = z.strictObject({
   target: z.strictObject({ type: z.literal('SCOPE'), scope: sessionScopeRefSchema }),
 });
 const cleanupReasonSchema = z.enum([
+  'HOST_CHANGED',
   'ACCESS_REVOKED',
   'SCOPE_CHANGED',
   'SESSION_ENDED',

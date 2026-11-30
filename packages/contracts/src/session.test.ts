@@ -24,12 +24,36 @@ const hostTransfer = {
 };
 
 describe('session commands', () => {
+  it('reports pending host transfer without granting the target role', () => {
+    const pending = {
+      requestId,
+      data: {
+        status: 'pending',
+        result: {
+          hostParticipantId: null,
+          policyRevision: 1,
+          cleanupPending: true,
+        },
+      },
+    };
+    expect(hostTransferAckSchema.parse(pending)).toEqual(pending);
+    expect(
+      hostTransferAckSchema.safeParse({
+        ...pending,
+        data: { ...pending.data, result: { ...pending.data.result, cleanupPending: false } },
+      }).success,
+    ).toBe(false);
+  });
   it('parses a MAIN host transfer and its completed ack', () => {
     expect(hostTransferInputSchema.parse(hostTransfer)).toEqual(hostTransfer);
     const ack = {
       data: {
         status: 'completed',
-        result: { hostParticipantId: targetParticipantId, policyRevision: 1 },
+        result: {
+          hostParticipantId: targetParticipantId,
+          policyRevision: 1,
+          cleanupPending: false,
+        },
       },
       requestId,
     };

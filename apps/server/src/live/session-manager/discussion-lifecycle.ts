@@ -185,7 +185,7 @@ export function createDiscussionLifecycle(options: {
   function closeGroup(record: Record, group: PolicyGroup, gate: Gate) {
     if (group.state !== 'OPEN') fail('CONFLICT');
     const peers = members(record.room, group.groupId) as PolicyParticipant[];
-    if (peers.some((p) => tokens.has(p))) fail('CONFLICT');
+    if (peers.some((p) => tokens.has(p) || p.hostTransferPending)) fail('CONFLICT');
     setGroup(record.room, group, 'CLOSING');
     record.closing.push(group.groupId);
     for (const p of peers) move(record, p, { type: 'MAIN' }, gate);
@@ -216,6 +216,7 @@ export function createDiscussionLifecycle(options: {
     if (
       !options.isCurrent(room, actor, gate) ||
       actor.blocked ||
+      actor.hostTransferPending ||
       actor.scopeTransitionPending ||
       tokens.has(actor)
     )

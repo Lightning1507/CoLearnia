@@ -312,6 +312,7 @@ export function createShareLeaseRegistry(sessionId: string, epoch: string) {
       const affected: ShareLease[] = [];
       for (const [key, slot] of slots) {
         const target = request.target;
+        if (target.type === 'HOST_ROLE') return [];
         const owner = slot.owner;
         const matches =
           target.type === 'SCOPE'

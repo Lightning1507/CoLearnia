@@ -157,9 +157,11 @@ export function createSessionRepository(database: Database) {
       });
     },
 
-    async changeHost(raw: z.infer<typeof hostInput>) {
+    async changeHost(raw: z.infer<typeof hostInput>, assertCurrent: () => void = () => {}) {
       const input = hostInput.parse(raw);
+      assertCurrent();
       return database.transaction(async (session) => {
+        assertCurrent();
         if (
           input.hostUserId &&
           !(await SessionParticipant.exists({
@@ -169,9 +171,10 @@ export function createSessionRepository(database: Database) {
           }).session(session))
         )
           throw new SessionMetadataConflictError();
-        return {
-          revision: await cas(input, ['ACTIVE'], session, { hostUserId: input.hostUserId }),
-        };
+        assertCurrent();
+        const revision = await cas(input, ['ACTIVE'], session, { hostUserId: input.hostUserId });
+        assertCurrent();
+        return { revision };
       });
     },
 

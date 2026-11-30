@@ -1,5 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 export { discussionCommandAckSchema, sessionEligibilityAckSchema } from '@colearnia/contracts';
+export { hostTransferAckSchema } from '@colearnia/contracts';
+export {
+  mediaProducerCreateAckSchema,
+  mediaConsumerCreateAckSchema,
+  mediaConsumerReadyAckSchema,
+} from '@colearnia/contracts';
+export { Types } from 'mongoose';
 export { activityDraftAckSchema } from '@colearnia/contracts';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';

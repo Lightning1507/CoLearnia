@@ -66,6 +66,88 @@ function setup() {
   return { input, proof, repository };
 }
 describe('metadata write read-back', () => {
+  it('confirms a host change after lost ACK only with the exact host, revision and timestamp', async () => {
+    const f = setup();
+    const target = new Types.ObjectId();
+    const changeHost = vi.fn<NonNullable<SessionMutationRepository['changeHost']>>(async () => {
+      throw new Error('Lost ACK');
+    });
+    Object.assign(f.proof.version!, { revision: 1, hostUserId: target });
+    const write = createSessionMetadataWrite(
+      { ...f.repository, changeHost },
+      {
+        kind: 'changeHost',
+        input: {
+          sessionId: f.input.sessionId,
+          epoch: f.input.epoch,
+          expectedRevision: 0,
+          hostUserId: target,
+          at: f.input.at,
+        },
+      },
+    );
+    expect(await write.run()).toEqual({ revision: 1 });
+    expect(await write.run()).toEqual({ revision: 1 });
+    expect(changeHost).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['host', 'revision', 'timestamp'] as const)(
+    'does not replay an ambiguous host write with mismatched %s',
+    async (field) => {
+      const f = setup(),
+        target = new Types.ObjectId();
+      const changeHost = vi.fn<NonNullable<SessionMutationRepository['changeHost']>>(async () => {
+        throw new Error('Lost ACK');
+      });
+      Object.assign(f.proof.version!, { revision: 1, hostUserId: target });
+      if (field === 'host') f.proof.version!.hostUserId = f.input.hostUserId;
+      if (field === 'revision') f.proof.version!.revision = 2;
+      if (field === 'timestamp') f.proof.version!.updatedAt = new Date(f.input.at.getTime() + 1);
+      const write = createSessionMetadataWrite(
+        { ...f.repository, changeHost },
+        {
+          kind: 'changeHost',
+          input: {
+            sessionId: f.input.sessionId,
+            epoch: f.input.epoch,
+            expectedRevision: 0,
+            hostUserId: target,
+            at: f.input.at,
+          },
+        },
+      );
+      await expect(write.run()).rejects.toThrow('unconfirmed');
+      await expect(write.run()).rejects.toThrow('unconfirmed');
+      expect(changeHost).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('retries a rolled-back host write only after an unchanged revision is proven', async () => {
+    const f = setup();
+    const changeHost = vi
+      .fn<NonNullable<SessionMutationRepository['changeHost']>>()
+      .mockRejectedValueOnce(new Error('Rollback'))
+      .mockResolvedValueOnce({ revision: 1 });
+    const write = createSessionMetadataWrite(
+      { ...f.repository, changeHost },
+      {
+        kind: 'changeHost',
+        input: {
+          sessionId: f.input.sessionId,
+          epoch: f.input.epoch,
+          expectedRevision: 0,
+          hostUserId: new Types.ObjectId(),
+          at: f.input.at,
+        },
+      },
+    );
+    await expect(write.run()).rejects.toThrow('has not committed');
+    const results = await Promise.all([write.run(), write.run()]);
+    expect(results).toEqual([{ revision: 1 }, { revision: 1 }]);
+    expect(changeHost).toHaveBeenCalledTimes(2);
+    expect(changeHost.mock.calls[1]![0]).toEqual(changeHost.mock.calls[0]![0]);
+  });
+
   it('retries a leave only after proving the same revision and active participation', async () => {
     const f = setup();
     const leave = vi
