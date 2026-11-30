@@ -77,6 +77,7 @@ type Leg = {
   generation?: number;
   done: boolean;
   pending?: Promise<boolean>;
+  uploadDrain?: Promise<void>;
 };
 type RecordEntry = {
   event: AccessRevocation;
@@ -117,6 +118,7 @@ export function createAccessRevocationCoordinator(options: {
   maxInFlightAdapterTasks?: number;
   cleanupTimeoutMs?: number;
 }) {
+  let fenceUploads: ((target: MessagingRevocationTarget) => Promise<void>) | undefined;
   if (Boolean(options.messaging) !== Boolean(options.live))
     throw new TypeError('Messaging and LIVE cleanup must be supplied together');
   let cleanupAdapters: AccessCleanupAdapters | undefined =
@@ -313,6 +315,10 @@ export function createAccessRevocationCoordinator(options: {
         // Install BEFORE fence, including when a synchronous adapter fence throws.
         record.installed = true;
       }
+      // Stop active file writers as soon as the deny is installed, even if LIVE is offline.
+      for (const leg of record.legs) {
+        if (fenceUploads && !leg.uploadDrain) leg.uploadDrain = fenceUploads(leg.target);
+      }
       if (!adapters) return;
       for (const leg of record.legs) {
         if (leg.generation !== undefined) continue;
@@ -337,6 +343,7 @@ export function createAccessRevocationCoordinator(options: {
       if (leg.done) return;
       if (!leg.pending) {
         const pending = launch(async () => {
+          await leg.uploadDrain;
           const reply = await adapters.messaging.revoke({
             revocationId: leg.revocationId,
             target: structuredClone(leg.target),
@@ -516,6 +523,10 @@ export function createAccessRevocationCoordinator(options: {
     barrier,
     isSessionDenied(auth: AuthenticatedContext) {
       return [...records.values()].some((record) => matches(record, auth));
+    },
+    bindUploadFence(fence: NonNullable<typeof fenceUploads>) {
+      if (fenceUploads) throw new Error('Upload fence already bound');
+      fenceUploads = fence;
     },
     bindCleanupAdapters(adapters: AccessCleanupAdapters) {
       if (cleanupAdapters) throw new Error('Cleanup adapters are already bound');
