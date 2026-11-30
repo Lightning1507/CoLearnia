@@ -38,6 +38,7 @@ type Document = AttachmentUploadDocument;
 type Storage = Pick<ReturnType<typeof createR2Storage>, 'put' | 'delete'>;
 const uploadLifetimeMs = 15 * 60_000;
 const workspaceQuota = 500 * 1024 * 1024;
+const cleanupBatchSize = 8;
 const objectId = (value: string) => new Types.ObjectId(value);
 
 function checkIntentDate(id: string) {
@@ -86,6 +87,7 @@ export function createUploadService(options: {
   const active = new Set<Slot>();
   let stopped = false;
   let sweeping: Promise<void> | undefined;
+  let cleanupCursor: { cleanupAfter: Date; _id: Types.ObjectId } | undefined;
   const dbOptions = { timeoutMS: budget.queryMs };
   const concern = { ...dbOptions, writeConcern: { w: 'majority' as const } };
   const files = () => {
@@ -238,7 +240,13 @@ export function createUploadService(options: {
       complete = resolve;
     });
     const controller = new AbortController();
-    const slot: Slot = { actor: route.actor, channelId: route.channelId, bytes, controller, done };
+    const slot: Slot = {
+      actor: route.actor,
+      channelId: objectId(route.channelId).toHexString(),
+      bytes,
+      controller,
+      done,
+    };
     const sessionMs = Date.parse(route.actor.expiresAt) - Date.now();
     if (sessionMs <= 0) throw new UploadError('AUTH_REQUIRED');
     const signal = AbortSignal.any([
@@ -392,21 +400,35 @@ export function createUploadService(options: {
 
   async function sweepOnce() {
     const now = new Date();
-    const rows = await files()
-      .find(
-        {
-          purpose: 'ATTACHMENT',
-          storageBucket: bucket,
-          binding: null,
-          state: { $in: ['STAGED', 'DELETE_PENDING'] },
-          objectState: { $in: ['NONE', 'STORED'] },
-          cleanupAfter: { $lte: now },
-        },
-        { ...dbOptions, limit: 8, sort: { cleanupAfter: 1, _id: 1 } },
-      )
-      .toArray();
+    const findBatch = (after?: typeof cleanupCursor) =>
+      files()
+        .find(
+          {
+            purpose: 'ATTACHMENT',
+            storageBucket: bucket,
+            binding: null,
+            state: { $in: ['STAGED', 'DELETE_PENDING'] },
+            objectState: { $in: ['NONE', 'STORED'] },
+            cleanupAfter: { $lte: now },
+            ...(after && {
+              $or: [
+                { cleanupAfter: { $gt: after.cleanupAfter } },
+                { cleanupAfter: after.cleanupAfter, _id: { $gt: after._id } },
+              ],
+            }),
+          },
+          { ...dbOptions, limit: cleanupBatchSize, sort: { cleanupAfter: 1, _id: 1 } },
+        )
+        .toArray();
+    let rows = await findBatch(cleanupCursor);
+    if (cleanupCursor && rows.length === 0) {
+      cleanupCursor = undefined;
+      rows = await findBatch();
+    }
     for (const row of rows) {
       if (stopped || !options.ready()) return;
+      // Advance past attempted or skipped rows, including failures that still hold quota.
+      if (row.cleanupAfter) cleanupCursor = { cleanupAfter: row.cleanupAfter, _id: row._id };
       if ([...active].some((slot) => slot.fileId?.equals(row._id))) continue;
       try {
         const removable = await coordinator.run(
@@ -440,6 +462,7 @@ export function createUploadService(options: {
         options.reportCleanupFailure();
       }
     }
+    if (rows.length < cleanupBatchSize) cleanupCursor = undefined;
   }
 
   async function findStagedAttachmentHeld(

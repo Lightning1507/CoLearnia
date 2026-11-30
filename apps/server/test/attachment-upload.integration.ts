@@ -73,7 +73,7 @@ async function fixture(
   );
   const remove = vi.fn(async () => {});
   const ready = vi.fn(() => true);
-  const service = createUploadService({
+  const serviceOptions: Parameters<typeof createUploadService>[0] = {
     coordinator: f.coordinator,
     access: createWorkspaceAccessService(
       database,
@@ -97,7 +97,8 @@ async function fixture(
     ready,
     reportCleanupFailure: vi.fn(),
     reportScratchFailure: vi.fn(),
-  });
+  };
+  const service = createUploadService(serviceOptions);
   f.revocations.bindUploadFence(service.fence);
   registerDisposer(async () => {
     await service.stop();
@@ -133,10 +134,17 @@ async function fixture(
   const { Channel } = channelModels(database.connection);
   const general = await Channel.findOne({ workspaceId, name: 'general', type: 'TEXT' }).orFail();
   const files = database.connection.db!.collection<AttachmentUploadDocument>('files');
-  const path = (id: string) => `/api/v1/channels/${general.id}/uploads/${id}`;
-  function upload(id: string, body: Buffer, filename: string, contentType: string) {
+  const path = (id: string, channelId = general.id) =>
+    `/api/v1/channels/${channelId}/uploads/${id}`;
+  function upload(
+    id: string,
+    body: Buffer,
+    filename: string,
+    contentType: string,
+    channelId?: string,
+  ) {
     return api
-      .put(path(id))
+      .put(path(id, channelId))
       .set('Origin', origin)
       .set('Cookie', f.host.cookie)
       .set('X-CSRF-Token', f.host.data.csrfToken)
@@ -158,6 +166,12 @@ async function fixture(
     files,
     scratchRoot,
     service,
+    async restartSweeper() {
+      await service.stop();
+      const restarted = createUploadService(serviceOptions);
+      registerDisposer(restarted.stop);
+      return restarted;
+    },
   };
 }
 
@@ -234,52 +248,90 @@ it('rejects spoofed and damaged images, pixels over budget, and unconfigured adm
   await f.upload(uploadId(), Buffer.from('text'), 'doc.txt', 'text/plain').expect(503);
 });
 
-it('rejects overload, aborts a writer on revoke and retains uncertain R2 bytes in quota', async () => {
-  let reached!: () => void;
-  const started = new Promise<void>((resolve) => {
-    reached = resolve;
-  });
-  const put = vi.fn<Parameters<typeof createUploadService>[0]['storage']['put']>(
-    async (_key, stream, _size, signal) => {
-      for await (const chunk of stream) {
-        if (!Buffer.isBuffer(chunk) || !chunk.length) continue;
-        reached();
-        await new Promise<void>((_resolve, reject) => {
-          if (signal?.aborted) reject(signal.reason);
-          else signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+it.each([
+  ['lowercase', (id: string) => id],
+  ['uppercase', (id: string) => id.toUpperCase()],
+  ['mixed-case', (id: string) => id.replace(/[a-f]/, (digit) => digit.toUpperCase())],
+])(
+  'aborts and drains a writer using a %s channel ID while retaining uncertain R2 bytes',
+  async (form, formatId) => {
+    let markStarted!: (signal: AbortSignal | undefined) => void;
+    let releaseWriter!: () => void;
+    const started = new Promise<AbortSignal | undefined>((resolve) => {
+      markStarted = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      releaseWriter = resolve;
+    });
+    const put = vi.fn<Parameters<typeof createUploadService>[0]['storage']['put']>(
+      async (_key, stream, _size, signal) => {
+        for await (const chunk of stream) expect(chunk).toBeDefined();
+        markStarted(signal);
+        await release;
+        signal?.throwIfAborted();
+      },
+    );
+    const f = await fixture({ put, delete: async () => {} });
+    const id = uploadId();
+    const data = Buffer.from('quota retained after a possibly committed put');
+    const channelId = formatId(f.general.id);
+    if (form !== 'lowercase') expect(channelId).not.toBe(f.general.id);
+    if (form === 'mixed-case') expect(channelId).not.toBe(f.general.id.toUpperCase());
+    const pending = f
+      .upload(id, data, 'doc.txt', 'text/plain', channelId)
+      .then((response) => response);
+    const revokeChannel = (targetChannelId: string) =>
+      f.revocations.revoke({
+        event: {
+          kind: 'CHANNEL_DELETED',
+          operationId: randomUUID(),
+          revision: 1,
+          workspaceId: f.workspaceId,
+          channelId: targetChannelId,
+        },
+        userId: f.host.auth.userId,
+        persistence: {
+          prepareHeld: async () => ({ authSessionIds: [] }),
+          commitHeld: async () => 'committed',
+          reconcileHeld: async () => 'not_committed',
+        },
+      });
+    try {
+      await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+      const signal = await started;
+      if (!signal) throw new Error('Upload adapter did not receive a cancellation signal');
+      await f.upload(uploadId(), data, 'second.txt', 'text/plain').expect(503);
+      await revokeChannel(new Types.ObjectId().toHexString());
+      expect(signal.aborted).toBe(false);
+
+      const revocation = revokeChannel(f.general.id);
+      const drained = vi.fn();
+      void revocation.then(drained, drained);
+      try {
+        await vi.waitFor(() => expect(signal.aborted).toBe(true));
+        expect(drained).not.toHaveBeenCalled();
+      } finally {
+        releaseWriter();
+        await expect(revocation).resolves.toMatchObject({
+          permissionRevoked: true,
+          pendingInvalidated: true,
+          cleanupPending: false,
         });
       }
-    },
-  );
-  const f = await fixture({ put, delete: async () => {} });
-  const id = uploadId();
-  const data = Buffer.from('quota retained after a possibly committed put');
-  const pending = f.upload(id, data, 'doc.txt', 'text/plain').then((response) => response);
-  await started;
-  await f.upload(uploadId(), data, 'second.txt', 'text/plain').expect(503);
-  await f.revocations.revoke({
-    event: {
-      kind: 'CHANNEL_DELETED',
-      operationId: randomUUID(),
-      revision: 1,
-      workspaceId: f.workspaceId,
-      channelId: f.general.id,
-    },
-    userId: f.host.auth.userId,
-    persistence: {
-      prepareHeld: async () => ({ authSessionIds: [] }),
-      commitHeld: async () => 'committed',
-      reconcileHeld: async () => 'not_committed',
-    },
-  });
-  expect((await pending).status).toBe(403);
-  expect(await f.files.findOne({ uploadId: id })).toMatchObject({
-    state: 'DELETE_PENDING',
-    objectState: 'WRITING',
-    reservedBytes: data.length,
-  });
-  expect(await readdir(f.scratchRoot)).toEqual([]);
-});
+    } finally {
+      releaseWriter();
+      await pending;
+    }
+    expect((await pending).status).toBe(403);
+    expect(await f.files.findOne({ uploadId: id })).toMatchObject({
+      state: 'DELETE_PENDING',
+      objectState: 'WRITING',
+      byteSize: null,
+      reservedBytes: data.length,
+    });
+    expect(await readdir(f.scratchRoot)).toEqual([]);
+  },
+);
 
 it('refuses reserve when earlier stored or pending bytes fill Workspace quota', async () => {
   const f = await fixture();
@@ -310,6 +362,75 @@ it('releases quota only after confirmed R2 deletion and retains retryable cleanu
   });
   await f.service.sweep();
   expect(await f.files.findOne({ uploadId: id })).toBeNull();
+});
+
+it('visits later expired uploads across Workspaces and retries earlier failures after restart', async () => {
+  const blockedKeys = new Set<string>();
+  const remove = vi.fn(async (key: string) => {
+    if (blockedKeys.has(key)) throw new Error('synthetic per-object deletion failure');
+  });
+  const storage: Parameters<typeof createUploadService>[0]['storage'] = {
+    put: async (_key, stream, size) => {
+      let consumed = 0;
+      for await (const chunk of stream) consumed += (chunk as Buffer).length;
+      expect(consumed).toBe(size);
+    },
+    delete: remove,
+  };
+  const bucket = 'fixture-cleanup-rotation';
+  const f = await fixture(storage, bucket);
+  const other = await f.http
+    .post('/api/v1/workspaces')
+    .set('Origin', origin)
+    .set('Cookie', f.host.cookie)
+    .set('X-CSRF-Token', f.host.data.csrfToken)
+    .send({ requestId: randomUUID(), name: 'Later cleanup Workspace' })
+    .expect(201);
+  const { Channel } = channelModels(database.connection);
+  const otherChannel = await Channel.findOne({
+    workspaceId: other.body.data.id,
+    name: 'general',
+    type: 'TEXT',
+  }).orFail();
+  const body = Buffer.from('expired attachment');
+  const cleanupAfter = new Date(0);
+  const blockedIds: string[] = [];
+  for (let index = 0; index < 8; index++) {
+    const id = uploadId();
+    await f.upload(id, body, 'doc.txt', 'text/plain').expect(200);
+    const row = await f.files.findOne({ uploadId: id });
+    blockedKeys.add(row!.storageKey);
+    blockedIds.push(id);
+  }
+  const later = uploadId();
+  await f.upload(later, body, 'doc.txt', 'text/plain', otherChannel.id).expect(200);
+  await f.files.updateMany(
+    { storageBucket: bucket },
+    { $set: { expiresAt: cleanupAfter, cleanupAfter } },
+  );
+
+  await f.service.sweep();
+  expect(remove.mock.calls.map(([key]) => key)).toEqual([...blockedKeys]);
+  const restarted = await f.restartSweeper();
+  remove.mockClear();
+
+  await restarted.sweep();
+  expect(remove.mock.calls.map(([key]) => key)).toEqual([...blockedKeys]);
+  await restarted.sweep();
+  expect(await f.files.findOne({ uploadId: later })).toBeNull();
+  const retained = await f.files.find({ uploadId: { $in: blockedIds } }).toArray();
+  expect(retained).toHaveLength(8);
+  for (const row of retained) {
+    expect(row).toMatchObject({
+      state: 'DELETE_PENDING',
+      objectState: 'STORED',
+      byteSize: body.length,
+    });
+  }
+
+  blockedKeys.clear();
+  await restarted.sweep();
+  expect(await f.files.countDocuments({ storageBucket: bucket })).toBe(0);
 });
 
 it('checks exact size, authentication, CSRF and PRIVATE grant before the writer', async () => {
