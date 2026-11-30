@@ -1,3 +1,17 @@
+export type SpeakingState = 'speaking' | 'silent' | 'unavailable';
+type MicMeter = {
+  track: MediaStreamTrack;
+  node: MediaStreamAudioSourceNode;
+  analyser: AnalyserNode;
+  samples: Float32Array<ArrayBuffer>;
+  listeners: Set<(state: SpeakingState) => void>;
+  state: SpeakingState;
+  attack: number;
+  release: number;
+  onEnded: () => void;
+  onAvailability: () => void;
+};
+
 type AudioOutput = {
   track: MediaStreamTrack;
   node: MediaStreamAudioSourceNode;
@@ -12,6 +26,8 @@ export class AudioGraph {
   #limiter: DynamicsCompressorNode | undefined;
   #outputGain: GainNode | undefined;
   #outputs = new Map<string, AudioOutput>();
+  #meters = new Map<string, MicMeter>();
+  #meterTimer: ReturnType<typeof setInterval> | undefined;
   #blocked = false;
   #closed = false;
   #resumeError: string | null = null;
@@ -31,6 +47,12 @@ export class AudioGraph {
       contextState: this.#context?.state ?? 'not-created',
       blocked: this.#blocked,
       remoteAudioTracks: this.#outputs.size,
+      micMeters: this.#meters.size,
+      meterListeners: [...this.#meters.values()].reduce(
+        (sum, meter) => sum + meter.listeners.size,
+        0,
+      ),
+      meterTimerActive: this.#meterTimer !== undefined,
       resumeError: this.#resumeError,
       gain: this.#outputGain?.gain.value ?? null,
       reductionDb: this.#limiter?.reduction ?? null,
@@ -57,7 +79,7 @@ export class AudioGraph {
       playback.srcObject = stream;
       let node: MediaStreamAudioSourceNode;
       try {
-        node = context.createMediaStreamSource(stream);
+        node = this.#meters.get(track.id)?.node ?? context.createMediaStreamSource(stream);
       } catch (error) {
         playback.srcObject = null;
         throw error;
@@ -79,6 +101,66 @@ export class AudioGraph {
       released = true;
       if (this.#outputs.get(track.id) !== attached) return;
       if (--attached.references === 0) this.#remove(track.id);
+    };
+  }
+
+  // Borrow an already authorized MIC. The owner chooses MIC, scope and source
+  // generation; the graph never captures a track or publishes activity metadata.
+  observeMic(track: MediaStreamTrack, listener: (state: SpeakingState) => void): () => void {
+    if (this.#closed || track.kind !== 'audio' || track.readyState !== 'live') {
+      listener('unavailable');
+      return () => {};
+    }
+    let meter = this.#meters.get(track.id);
+    if (!meter) {
+      const context = this.#getContext();
+      const output = this.#outputs.get(track.id);
+      const node = output?.node ?? context.createMediaStreamSource(new MediaStream([track]));
+      let analyser: AnalyserNode | undefined;
+      try {
+        analyser = context.createAnalyser();
+        analyser.fftSize = 512;
+        node.connect(analyser);
+      } catch {
+        analyser?.disconnect();
+        if (!output) node.disconnect();
+        listener('unavailable');
+        return () => {};
+      }
+      const onEnded = () => this.#removeMeter(track.id);
+      const onAvailability = () => this.#invalidateMeters();
+      meter = {
+        track,
+        node,
+        analyser,
+        samples: new Float32Array(analyser.fftSize),
+        listeners: new Set(),
+        state: 'unavailable',
+        attack: 0,
+        release: 0,
+        onEnded,
+        onAvailability,
+      };
+      this.#meters.set(track.id, meter);
+      track.addEventListener('ended', onEnded, { once: true });
+      track.addEventListener('mute', onAvailability);
+      track.addEventListener('unmute', onAvailability);
+      // Local sources terminate at the analyser: never connect to the limiter,
+      // speaker destination or another media element. Remote nodes are reused.
+    }
+    const subscribed = (state: SpeakingState) => listener(state);
+    meter.listeners.add(subscribed);
+    subscribed(meter.state);
+    this.#meterTimer ??= setInterval(this.#sampleMeters, 100);
+    this.#updateBlocked();
+    const observed = meter;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      observed.listeners.delete(subscribed);
+      if (this.#meters.get(track.id) === observed && observed.listeners.size === 0)
+        this.#removeMeter(track.id);
     };
   }
 
@@ -105,6 +187,7 @@ export class AudioGraph {
     const context = this.#context;
     this.#context = undefined;
     for (const id of this.#outputs.keys()) this.#remove(id);
+    for (const id of this.#meters.keys()) this.#removeMeter(id);
     this.#limiter?.disconnect();
     this.#limiter = undefined;
     this.#outputGain?.disconnect();
@@ -142,17 +225,100 @@ export class AudioGraph {
     if (!output) return;
     this.#outputs.delete(id);
     output.track.removeEventListener('ended', output.onEnded);
-    output.node.disconnect();
+    if (this.#meters.get(id)?.node === output.node) output.node.disconnect(this.#limiter!);
+    else output.node.disconnect();
     output.playback.pause();
     output.playback.srcObject = null;
     if (this.#outputs.size === 0) this.#resumeError = null;
     this.#updateBlocked();
   }
 
+  #setMeter(meter: MicMeter, state: SpeakingState) {
+    if (meter.state === state) return;
+    meter.state = state;
+    for (const listener of meter.listeners) listener(state);
+  }
+
+  #meterAvailable(meter: MicMeter) {
+    return (
+      !this.#closed &&
+      this.#context?.state === 'running' &&
+      (typeof document === 'undefined' || !document.hidden) &&
+      meter.track.readyState === 'live' &&
+      meter.track.enabled &&
+      !meter.track.muted
+    );
+  }
+
+  #invalidateMeters() {
+    for (const meter of this.#meters.values())
+      if (!this.#meterAvailable(meter)) {
+        meter.attack = meter.release = 0;
+        this.#setMeter(meter, 'unavailable');
+      }
+  }
+
+  #sampleMeters = () => {
+    for (const meter of this.#meters.values()) {
+      if (!this.#meterAvailable(meter)) {
+        meter.attack = meter.release = 0;
+        this.#setMeter(meter, 'unavailable');
+        continue;
+      }
+      try {
+        meter.analyser.getFloatTimeDomainData(meter.samples);
+      } catch {
+        meter.attack = meter.release = 0;
+        this.#setMeter(meter, 'unavailable');
+        continue;
+      }
+      const rms = Math.sqrt(
+        meter.samples.reduce((sum, sample) => sum + sample * sample, 0) / meter.samples.length,
+      );
+      if (!Number.isFinite(rms)) {
+        this.#setMeter(meter, 'unavailable');
+        continue;
+      }
+      // Two high samples to enter, three quiet samples to leave. Separate
+      // thresholds avoid flicker; a silent enabled microphone remains silent.
+      if (meter.state === 'speaking') {
+        meter.release = rms < 0.015 ? meter.release + 1 : 0;
+        if (meter.release >= 3) {
+          meter.attack = 0;
+          this.#setMeter(meter, 'silent');
+        }
+      } else {
+        meter.attack = rms >= 0.025 ? meter.attack + 1 : 0;
+        this.#setMeter(meter, meter.attack >= 2 ? 'speaking' : 'silent');
+        meter.release = 0;
+      }
+    }
+  };
+
+  #removeMeter(id: string) {
+    const meter = this.#meters.get(id);
+    if (!meter) return;
+    this.#meters.delete(id);
+    meter.track.removeEventListener('ended', meter.onEnded);
+    meter.track.removeEventListener('mute', meter.onAvailability);
+    meter.track.removeEventListener('unmute', meter.onAvailability);
+    meter.node.disconnect(meter.analyser);
+    meter.analyser.disconnect();
+    if (this.#outputs.get(id)?.node !== meter.node) meter.node.disconnect();
+    this.#setMeter(meter, 'unavailable');
+    meter.listeners.clear();
+    if (this.#meters.size === 0) {
+      clearInterval(this.#meterTimer);
+      this.#meterTimer = undefined;
+    }
+    this.#updateBlocked();
+  }
+
   #updateBlocked = () => {
+    this.#invalidateMeters();
     const blocked =
       !this.#closed &&
-      this.#outputs.size > 0 &&
+      (this.#outputs.size > 0 || this.#meters.size > 0) &&
       (this.#context?.state !== 'running' || this.#resumeError !== null);
     if (blocked === this.#blocked) return;
     this.#blocked = blocked;

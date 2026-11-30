@@ -1,6 +1,7 @@
 import type { LiveContext } from '@colearnia/contracts';
 import { AudioGraph } from '../../audio';
 import { MediaSnapshotRuntime } from './mediaSnapshotRuntime';
+import { emptyParticipantMediaSnapshot } from './participantMedia';
 import { emptyCameraSnapshot } from './cameraProjection';
 
 export type CallIdentity = Readonly<
@@ -36,6 +37,7 @@ class CallController {
     this.audio = new AudioGraph(onAudioChange);
     this.mediaSnapshots = new MediaSnapshotRuntime(this.identity, this.#abort.signal, this.audio);
     this.mediaSnapshots.subscribeCameras(onAudioChange);
+    this.mediaSnapshots.subscribeParticipantMedia(onAudioChange);
   }
 
   async initialize(initialize: InitializeRuntime) {
@@ -89,6 +91,12 @@ export class CallControllerOwner {
 
   getCameraSnapshot = () =>
     this.#current?.controller.mediaSnapshots.getCameraSnapshot() ?? emptyCameraSnapshot;
+
+  getParticipantMediaSnapshot = () =>
+    this.#current?.controller.mediaSnapshots.getParticipantMediaSnapshot() ??
+    emptyParticipantMediaSnapshot;
+  setCameraPlayback: MediaSnapshotRuntime['setCameraPlayback'] = (camera, playing) =>
+    this.#current?.controller.mediaSnapshots.setCameraPlayback(camera, playing);
 
   getAudioBlocked = () => this.#current?.controller.audio.blocked ?? false;
   getAudioDiagnostics = () => this.#current?.controller.audio.getDiagnostics() ?? null;

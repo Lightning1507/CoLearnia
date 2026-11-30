@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MediaSnapshotRuntime } from './mediaSnapshotRuntime';
 import { CallControllerOwner } from './callController';
+import { participantMediaState } from './participantMedia';
 import { cameraStatus } from './cameraProjection';
 import { CameraTiles, MeetingTiles } from '../room/CameraTiles';
 import type { ConsumerBinding } from './mediaSnapshot';
@@ -696,4 +697,42 @@ describe('SCRUM-78 authoritative camera projection', () => {
     expect(html).not.toContain('<video');
     expect(html).not.toContain('Camera đang phát');
   });
+});
+
+it('shares camera playback labels with roster and rejects a late replacement DOM callback', async () => {
+  const { media, track, handle } = setup();
+  const original = await applySnapshot(media);
+  media.attachConsumer(original, { ...binding, ready: true, paused: false }, handle);
+  const first = current(media);
+  const label = () =>
+    participantMediaState(media.getParticipantMediaSnapshot(), camera.ownerParticipantId).camera;
+  expect(label()).toBe('Đang chờ hình ảnh');
+  media.setCameraPlayback(first, true);
+  expect(label()).toBe('Đang nhận hình ảnh');
+  media.setCameraPlayback(first, false);
+  expect(label()).toBe('Đang chờ hình ảnh');
+  const next = {
+    ...camera,
+    producerId: 'new-camera',
+    sourceGeneration: camera.sourceGeneration + 1,
+  };
+  const latest = await applySnapshot(media, [next]);
+  const newTrack = { ...track, id: 'new-track' } as MediaStreamTrack;
+  media.attachConsumer(
+    latest,
+    {
+      ...binding,
+      producerId: next.producerId,
+      sourceGeneration: next.sourceGeneration,
+      ready: true,
+      paused: false,
+    },
+    { ...handle, videoTrack: newTrack },
+  );
+  media.setCameraPlayback(current(media), true);
+  expect(label()).toBe('Đang nhận hình ảnh');
+  media.setCameraPlayback(first, false);
+  expect(label()).toBe('Đang nhận hình ảnh');
+  await applySnapshot(media, [{ ...next, publicationState: 'SWITCHING' }]);
+  expect(label()).toBe('Đang chuyển camera');
 });
