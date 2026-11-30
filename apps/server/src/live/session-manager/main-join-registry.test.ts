@@ -246,6 +246,20 @@ async function discussionFixture(
 }
 
 describe('official host transfer through MAIN registry', () => {
+  it('expires completed host transfer replay at lookup without waiting for sweep', async () => {
+    const f = await discussionFixture();
+    const input = {
+      ...(await f.command(f.host)),
+      payload: { targetParticipantId: f.joined.ack.data.result.participantId },
+    };
+    const result = await f.registry.transferHost(f.host, input);
+    expect(result).toMatchObject({ data: { status: 'completed' } });
+    f.advance(60_001);
+    await expect(f.registry.transferHost(f.host, input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(f.repository.changeHost).toHaveBeenCalledTimes(1);
+  });
   it('reserves the old host scope while cleanup is pending instead of losing the transfer to a join race', async () => {
     const f = await discussionFixture();
     const initial = await f.registry.eligibility(f.host, {
@@ -440,6 +454,71 @@ describe('official host transfer through MAIN registry', () => {
 });
 
 describe('DISCUSSION review regressions', () => {
+  it('prepares a host-only ACTIVITY draft from participants across scopes without changing policy', async () => {
+    const f = await discussionFixture();
+    await f.registry.discussion(f.member, 'join', {
+      ...(await f.command()),
+      payload: { groupId: f.groupId },
+    });
+    const command = await f.command(f.host);
+    const input = {
+      ...command,
+      payload: {
+        draftId: null,
+        expectedDraftRevision: null,
+        durationMinutes: 120,
+        assignment: {
+          mode: 'RANDOM',
+          participantIds: [f.joined.ack.data.result.participantId],
+          groupCount: 1,
+        },
+      },
+    };
+    const created = await f.registry.saveActivityDraft(f.host, input);
+    expect(created.data.result.draft).toMatchObject({
+      stale: false,
+      groups: [{ participantIds: [f.joined.ack.data.result.participantId] }],
+    });
+    expect(created.data.result.policyRevision).toBe(command.expectedPolicyRevision);
+    const { expectedPolicyRevision: _revision, ...context } = command;
+    void _revision;
+    expect(await f.registry.getActivityDraft(f.host, { ...context, payload: {} })).toMatchObject({
+      data: { result: { draft: { stale: false } } },
+    });
+    await expect(
+      f.registry.getActivityDraft(f.member, {
+        ...context,
+        callGeneration: f.context.callGeneration,
+        payload: {},
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      f.registry.saveActivityDraft(f.member, {
+        ...input,
+        callGeneration: f.context.callGeneration,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(await f.registry.eligibility(f.host, { ...context, payload: {} })).toMatchObject({
+      data: {
+        result: {
+          participants: expect.arrayContaining([
+            expect.objectContaining({
+              participantId: f.joined.ack.data.result.participantId,
+              scope: { type: 'GROUP', groupId: f.groupId },
+            }),
+          ]),
+        },
+      },
+    });
+    const send = vi.fn();
+    expect(await f.registry.deliverActivityDraft(f.host, context, created, send)).toBe(true);
+    expect(send).toHaveBeenCalledOnce();
+    await f.registry.disconnect(f.member.socketId);
+    const stale = await f.registry.getActivityDraft(f.host, { ...context, payload: {} });
+    expect(stale.data.result.draft!.stale).toBe(true);
+    expect(await f.registry.deliverActivityDraft(f.host, context, created, vi.fn())).toBe(false);
+  });
+
   it('retries B leave behind eight deferred A leaves without changing cleanup identity', async () => {
     const leaveParticipant = vi.fn(async (input: { expectedRevision: number }) => ({
       revision: input.expectedRevision + 1,

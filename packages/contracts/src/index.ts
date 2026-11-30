@@ -17,3 +17,4 @@ export * from './media-paused-ready.js';
 export * from './system.js';
 export * from './session-metadata.js';
 export * from './session-discussion.js';
+export * from './activity-draft.js';

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SessionCleanupRequest, SessionCleanupResult } from '@colearnia/contracts';
 import type { PolicyParticipant, SessionPolicyState } from '../policy/session-policy.js';
 import { createHostTransfer } from './host-transfer.js';
+import { resolveSessionPolicyContext } from '../policy/session-policy.js';
 
 const id = (n: number) => n.toString(16).padStart(24, '0');
 const ack = (r: SessionCleanupRequest): SessionCleanupResult => {
@@ -136,6 +137,73 @@ function fixture() {
 }
 
 describe('official host transfer', () => {
+  it.each([false, true])(
+    'restores an independently assigned helping host only after GROUP cleanup; delayed=%s',
+    async (delayed) => {
+      const f = fixture(),
+        held = deferred<SessionCleanupResult>();
+      const groupId = f.group('ACTIVITY', f.host, [f.host.participantId, f.other.participantId]);
+      f.other.scope = { type: 'GROUP', groupId };
+      f.room.state.helpingGroupId = groupId;
+      const context = () =>
+        resolveSessionPolicyContext({
+          session: f.room.state,
+          request: {
+            auth: f.host.auth,
+            sessionId: f.room.state.sessionId,
+            epoch: f.room.state.epoch,
+            callGeneration: f.host.callGeneration,
+          },
+          access: f.host.currentAccess,
+          nowMs: Date.now(),
+        });
+      expect(context().ok).toBe(true);
+      const round = f.room.state.round;
+      f.board.mockImplementationOnce(() => held.promise);
+      const op = f.engine.accept(f.room, f.host, f.command(), f.gate);
+      const task = f.engine.finish(op);
+      await vi.waitFor(() => expect(f.board).toHaveBeenCalled());
+      f.target.connected = false;
+      if (delayed)
+        f.board.mockImplementationOnce(async (r) => ({
+          ...ack(r),
+          outcome: {
+            permissionRevoked: false,
+            pendingInvalidated: false,
+            cleanupPending: true,
+            errorCode: 'DEPENDENCY_UNAVAILABLE',
+            retryable: false,
+          },
+        }));
+      held.resolve(ack(f.board.mock.calls[0]![0]));
+      expect(await task).toMatchObject({ data: { status: 'pending' } });
+      expect(f.room.state.hostParticipantId).toBeNull();
+      expect(f.save).not.toHaveBeenCalled();
+      if (delayed) {
+        expect(await f.engine.finish(op)).toMatchObject({ data: { status: 'pending' } });
+        expect(f.room.state.hostParticipantId).toBeNull();
+        expect(f.save).not.toHaveBeenCalled();
+      }
+      await f.engine.finish(op);
+      expect(f.room.state.hostParticipantId).toBe(f.host.participantId);
+      expect(context()).toMatchObject({
+        ok: true,
+        context: { role: 'HOST', scope: { type: 'MAIN' } },
+      });
+      expect(f.room.state.helpingGroupId).toBeNull();
+      expect(
+        f.media.mock.calls.some(
+          ([r]) =>
+            r.target.type === 'PARTICIPANT_SCOPE' &&
+            r.target.participantId === f.host.participantId &&
+            r.target.scope.type === 'GROUP' &&
+            r.target.scope.groupId === groupId,
+        ),
+      ).toBe(true);
+      expect(f.other.scope).toEqual({ type: 'GROUP', groupId });
+      expect(f.room.state.round).toBe(round);
+    },
+  );
   it.each(['member', 'self', 'stale', 'pending target'] as const)(
     'rejects %s before revoking any role',
     (reason) => {

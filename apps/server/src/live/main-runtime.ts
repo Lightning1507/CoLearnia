@@ -29,6 +29,7 @@ import { attachSessionEndSocket } from './session-manager/session-end-signaling.
 import { attachScreenShareSocket } from './session-manager/screen-share-signaling.js';
 import { attachDiscussionSocket } from './session-manager/discussion-signaling.js';
 import { attachHostTransferSocket } from './session-manager/host-transfer-signaling.js';
+import { attachActivityDraftSocket } from './session-manager/activity-draft-signaling.js';
 import { createTransportSignaling } from './media/transport-signaling.js';
 import { createPausedReadySignaling } from './media/paused-ready-signaling.js';
 import { createMediaSourceSync } from './media/media-source-sync.js';
@@ -219,6 +220,32 @@ export function createMainRuntime(options: {
           return true;
         }
         if (event.endsWith('.ack')) input = envelope.request;
+        if (event === 'activity.draft.save.ack' || event === 'activity.draft.get.ack') {
+          const context =
+            input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+          const parsed = liveContextRequestSchema.safeParse({
+            auth: rawSocket.data.auth,
+            sessionId: context.sessionId,
+            epoch: context.epoch,
+            callGeneration: context.callGeneration,
+          });
+          if (!parsed.success) return 'discard';
+          try {
+            const delivered = await registry.deliverActivityDraft(
+              {
+                auth: rawSocket.data.auth,
+                socketId: rawSocket.id,
+                isConnected: () => rawSocket.connected,
+              },
+              parsed.data,
+              response,
+              send,
+            );
+            return delivered ? true : 'discard';
+          } catch {
+            return 'discard';
+          }
+        }
         const candidate =
           input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
         const parsed = liveContextRequestSchema.safeParse({
@@ -278,6 +305,7 @@ export function createMainRuntime(options: {
       attachScreenShareSocket(registry, socket, readAuth);
       attachDiscussionSocket(registry, socket, readAuth, ready);
       attachHostTransferSocket(registry, socket, readAuth, ready);
+      attachActivityDraftSocket(registry, socket, readAuth, ready);
       transports.attach(socket);
       sources.attach(socket);
       projections.set(socket.id, sync.attach(socket));

@@ -22,6 +22,8 @@ import {
   sessionEligibilityInputSchema,
   sessionEligibilityAckSchema,
   hostTransferInputSchema,
+  activityDraftSaveInputSchema,
+  activityDraftGetInputSchema,
 } from '@colearnia/contracts';
 import type {
   AuthenticatedContext,
@@ -64,6 +66,7 @@ import { outsideCoordination } from '../../lib/operation-coordinator.js';
 import { createDiscussionLifecycle } from './discussion-lifecycle.js';
 import type { DiscussionAction } from './discussion-lifecycle.js';
 import { createHostTransfer } from './host-transfer.js';
+import { createActivityDrafts } from './activity-draft.js';
 
 type Target = { workspaceId: string; channelId: string };
 type Authority = { auth: AuthenticatedContext; access: ChannelAccessStamp; displayName: string };
@@ -900,7 +903,10 @@ export function createMainJoinRegistry(options: {
           for (const value of owners)
             if (ownerships.get(value.participant.auth.userId) === value)
               ownerships.delete(value.participant.auth.userId);
-          if (rooms.get(destination.channelId) === currentRoom) rooms.delete(destination.channelId);
+          if (rooms.get(destination.channelId) === currentRoom) {
+            activityDrafts.forget(currentRoom);
+            rooms.delete(destination.channelId);
+          }
           for (const owner of owners) {
             const notice = sessionEndedEventSchema.parse({
               event: 'session.ended',
@@ -1032,6 +1038,29 @@ export function createMainJoinRegistry(options: {
           held,
           participant.access,
         ),
+    };
+  }
+  const activityDrafts = createActivityDrafts({ now: clock, fail });
+  function activityGate(held: CoordinationContext, room: Room) {
+    return {
+      assertHeld: () => held.assertHeld({ workspaceId: room.state.workspaceId }),
+      current: (p: PolicyParticipant) => {
+        const owner = ownerships.get(p.auth.userId);
+        return (
+          !closed &&
+          owner?.room === room &&
+          owner.participant === p &&
+          !owner.reconnect &&
+          !owner.transfer &&
+          owner.binding.isConnected() &&
+          Date.parse(p.auth.expiresAt) > clock() &&
+          currentFence(
+            { auth: p.auth, access: p.access, displayName: p.displayName },
+            held,
+            p.access,
+          )
+        );
+      },
     };
   }
   const discussion = createDiscussionLifecycle({
@@ -1233,6 +1262,44 @@ export function createMainJoinRegistry(options: {
         true,
       );
       return hostTransfers.finish(record);
+    },
+    async saveActivityDraft(rawBinding: Binding, raw: unknown) {
+      const input = activityDraftSaveInputSchema.parse(raw);
+      return discussionActor(rawBinding, input, (owner, held) => {
+        const gate = activityGate(held, owner.room);
+        const result = activityDrafts.save(owner.room, owner.participant, input, gate);
+        activityDrafts.bindDelivery(owner.room, owner.participant, result, gate);
+        return result;
+      });
+    },
+    async getActivityDraft(rawBinding: Binding, raw: unknown) {
+      const input = activityDraftGetInputSchema.parse(raw);
+      return discussionActor(rawBinding, input, (owner, held) => {
+        const gate = activityGate(held, owner.room);
+        const result = activityDrafts.read(owner.room, owner.participant, input.requestId, gate);
+        activityDrafts.bindDelivery(owner.room, owner.participant, result, gate);
+        return result;
+      });
+    },
+    async deliverActivityDraft(
+      rawBinding: Binding,
+      input: { sessionId: string; epoch: string; callGeneration: number },
+      response: unknown,
+      send: () => void,
+    ) {
+      return discussionActor(rawBinding, input, (owner, held) => {
+        if (
+          !activityDrafts.mayDeliver(
+            owner.room,
+            owner.participant,
+            response,
+            activityGate(held, owner.room),
+          )
+        )
+          return false;
+        send();
+        return true;
+      });
     },
     async discussion(rawBinding: Binding, action: DiscussionAction, raw: unknown) {
       const input =
@@ -2859,6 +2926,7 @@ export function createMainJoinRegistry(options: {
     // Shutdown only: do not reuse this as leave, revoke, takeover or metadata recovery.
     close() {
       hostTransfers.close();
+      activityDrafts.close();
       discussion.close();
       closed = true;
       for (const room of rooms.values()) room.router.close();

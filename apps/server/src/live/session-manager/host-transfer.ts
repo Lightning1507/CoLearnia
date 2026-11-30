@@ -142,12 +142,12 @@ export function createHostTransfer(options: {
       input.requestId,
     ]);
     const command = JSON.stringify(input);
+    prune();
     const prior = records.get(key);
     if (prior) {
       if (prior.command !== command) fail('CONFLICT');
       return prior;
     }
-    prune();
     if (records.size >= 128) fail('SERVER_BUSY');
     if (active.has(room)) fail('CONFLICT');
     if (!options.cleanup) fail('DEPENDENCY_UNAVAILABLE');
@@ -329,6 +329,15 @@ export function createHostTransfer(options: {
                 : op.actor.participant
               : null;
           const selected = desired();
+          // Restoring the old role must not leave a host in GROUP without help.
+          // Independent membership is valid as a member, but not as a host scope.
+          // Rehome only this actor and confirm its old scope cleanup first.
+          if (selected === op.actor.participant && selected.scope.type === 'GROUP') {
+            op.actor = capture(op, selected, true, gate);
+            op.clean = false;
+            bump(op.room);
+            return reply(op);
+          }
           // Reconcile an already-spent write before compensating a stale target.
           if (op.write && op.write.participant !== selected) {
             if (op.write.operation.inspect().started) await op.write.operation.run(base);

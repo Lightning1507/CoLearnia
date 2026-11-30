@@ -49,11 +49,15 @@ Lỗi chính: AUTH_REQUIRED; FORBIDDEN khi sai host/target mất quyền; CONFLI
 
 Thao tác không đổi Workspace role. Host cũ đã bàn giao rời bằng `session.leave`; người còn giữ host dùng `session.end` với END/HOST_LEAVE để kết thúc toàn phiên. Logout/revoke/disconnect vẫn đi qua lifecycle riêng.
 
+Khi target mất quyền/kết nối và operation hoàn lại role cho host cũ còn hợp lệ, host cũ đang GROUP phải thu scope nhóm đó và về MAIN trước khi nhận lại role. Quy tắc này áp dụng cả khi người đó có membership ACTIVITY độc lập: membership cho phép ở nhóm với role member, nhưng không thay quyền help của host. Không tự mở lại lượt help cũ, không di chuyển người khác hoặc đổi round/deadline. Cleanup chưa xác nhận thì operation giữ pending và chưa cấp lại host.
+
 ## DB, retry và maintenance
 
 Captured metadata write được dùng lại khi mất ACK. Read-back phải khớp session/epoch, revision sau CAS, hostUserId, trạng thái ACTIVE và timestamp; revision khác hoặc đọc không xác nhận được giữ pending, không ghi lại mù. Chỉ khi đọc xác nhận revision chưa đổi mới cho phép retry write cũ. Nếu target trở nên không hợp lệ sau một write đã gửi, phải đối soát write đó trước khi bù metadata; không dùng callback cũ để cấp quyền cho target đã mất kết nối.
 
 Operation đang chờ cleanup/DB được sweep tiếp dù socket mất. Record dọn xong giữ replay 60 giây; tối đa 128 record. Mỗi sweep xử lý tối đa 8 record và giới hạn thời gian cleanup theo budget chung; gate BUSY/TIMEOUT hoãn riêng Workspace, không giữ gate để chờ adapter. Các lỗi khác không được coi là thành công. Khi phiên đã kết thúc, cleanup còn lại tiếp tục nhưng không ghi host hoặc mở lại quyền.
+
+Record đã hoàn tất và dọn sạch được kiểm hết hạn ngay khi lookup command, không chờ sweep. Sau cửa sổ replay, request cũ được kiểm như command mới theo host/revision hiện hành, không trả mãi ACK đã giữ và không cấp lại role cũ.
 
 ## Bàn giao consumer
 

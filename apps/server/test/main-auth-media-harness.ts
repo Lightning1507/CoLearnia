@@ -7,6 +7,7 @@ export {
   mediaConsumerReadyAckSchema,
 } from '@colearnia/contracts';
 export { Types } from 'mongoose';
+export { activityDraftAckSchema } from '@colearnia/contracts';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { io as connectSocket } from 'socket.io-client';
