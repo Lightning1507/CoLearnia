@@ -9,7 +9,8 @@ type AudioOutput = {
 // The call owns this graph. Consumers own their tracks and the graph borrows them.
 export class AudioGraph {
   #context: AudioContext | undefined;
-  #mix: GainNode | undefined;
+  #limiter: DynamicsCompressorNode | undefined;
+  #outputGain: GainNode | undefined;
   #outputs = new Map<string, AudioOutput>();
   #blocked = false;
   #closed = false;
@@ -31,7 +32,8 @@ export class AudioGraph {
       blocked: this.#blocked,
       remoteAudioTracks: this.#outputs.size,
       resumeError: this.#resumeError,
-      gain: this.#mix?.gain.value ?? null,
+      gain: this.#outputGain?.gain.value ?? null,
+      reductionDb: this.#limiter?.reduction ?? null,
       tracks: [...this.#outputs.values()].map(({ track }) => ({
         enabled: track.enabled,
         muted: track.muted,
@@ -60,14 +62,11 @@ export class AudioGraph {
         playback.srcObject = null;
         throw error;
       }
-      const mix = this.#mix!;
       const onEnded = () => this.#remove(track.id);
       track.addEventListener('ended', onEnded, { once: true });
       output = { track, node, playback, onEnded, references: 0 };
       this.#outputs.set(track.id, output);
-      // Reserve headroom before adding another signal to the sum.
-      mix.gain.value = 1 / this.#outputs.size;
-      node.connect(mix);
+      node.connect(this.#limiter!);
       this.#startPlayback(output);
     }
 
@@ -106,8 +105,10 @@ export class AudioGraph {
     const context = this.#context;
     this.#context = undefined;
     for (const id of this.#outputs.keys()) this.#remove(id);
-    this.#mix?.disconnect();
-    this.#mix = undefined;
+    this.#limiter?.disconnect();
+    this.#limiter = undefined;
+    this.#outputGain?.disconnect();
+    this.#outputGain = undefined;
     if (context) {
       context.removeEventListener('statechange', this.#updateBlocked);
       if (context.state !== 'closed') void context.close().catch(() => {});
@@ -116,10 +117,22 @@ export class AudioGraph {
 
   #getContext() {
     if (!this.#context) {
-      this.#context = this.createContext();
-      this.#mix = this.#context.createGain();
-      this.#mix.connect(this.#context.destination);
-      this.#context.addEventListener('statechange', this.#updateBlocked);
+      const context = this.createContext();
+      const limiter = context.createDynamicsCompressor();
+      // Apply headroom to the summed signal. Silent tracks do not change the gain.
+      limiter.threshold.value = -6;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 20;
+      limiter.attack.value = 0.001;
+      limiter.release.value = 0.12;
+      const outputGain = context.createGain();
+      // Offset the browser compressor's makeup gain and leave peak margin.
+      outputGain.gain.value = 0.7;
+      limiter.connect(outputGain).connect(context.destination);
+      this.#limiter = limiter;
+      this.#outputGain = outputGain;
+      this.#context = context;
+      context.addEventListener('statechange', this.#updateBlocked);
     }
     return this.#context;
   }
@@ -133,7 +146,6 @@ export class AudioGraph {
     output.playback.pause();
     output.playback.srcObject = null;
     if (this.#outputs.size === 0) this.#resumeError = null;
-    if (this.#mix) this.#mix.gain.value = 1 / Math.max(1, this.#outputs.size);
     this.#updateBlocked();
   }
 

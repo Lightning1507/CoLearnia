@@ -8,12 +8,23 @@ function audioFixture() {
     readyState: 'live',
   });
   const node = { connect: vi.fn(), disconnect: vi.fn() };
-  const mix = { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+  const outputGain = { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+  const limiter = {
+    threshold: { value: 0 },
+    knee: { value: 0 },
+    ratio: { value: 1 },
+    attack: { value: 0 },
+    release: { value: 0 },
+    reduction: 0,
+    connect: vi.fn(() => outputGain),
+    disconnect: vi.fn(),
+  };
   const context = Object.assign(new EventTarget(), {
     state: 'suspended',
     destination: {},
     createMediaStreamSource: vi.fn(() => node),
-    createGain: vi.fn(() => mix),
+    createDynamicsCompressor: vi.fn(() => limiter),
+    createGain: vi.fn(() => outputGain),
     resume: vi.fn(async () => {
       context.state = 'running';
       context.dispatchEvent(new Event('statechange'));
@@ -42,7 +53,7 @@ function audioFixture() {
     },
   );
   const attach = () => graph.attach(track as unknown as MediaStreamTrack);
-  return { track, node, mix, context, graph, attach, notify, playbacks };
+  return { track, node, limiter, outputGain, context, graph, attach, notify, playbacks };
 }
 
 describe('MAIN AudioGraph', () => {
@@ -74,14 +85,14 @@ describe('MAIN AudioGraph', () => {
   it('primes remote decoding silently and releases the media element on last detach', () => {
     vi.stubGlobal('MediaStream', class {});
     try {
-      const { attach, graph, playbacks, node, mix } = audioFixture();
+      const { attach, graph, playbacks, node, limiter } = audioFixture();
       const detach = attach();
       const second = attach();
       expect(playbacks).toHaveLength(1);
       expect(playbacks[0]!.muted).toBe(true);
       expect(playbacks[0]!.play).toHaveBeenCalledOnce();
       expect(playbacks[0]!.srcObject).not.toBeNull();
-      expect(node.connect).toHaveBeenCalledExactlyOnceWith(mix);
+      expect(node.connect).toHaveBeenCalledExactlyOnceWith(limiter);
       detach();
       expect(playbacks[0]!.pause).not.toHaveBeenCalled();
       second();
@@ -122,13 +133,13 @@ describe('MAIN AudioGraph', () => {
   it('shares one audible route and disconnects after the last detach', () => {
     vi.stubGlobal('MediaStream', class {});
     try {
-      const { node, mix, context, graph, attach } = audioFixture();
+      const { node, limiter, outputGain, context, graph, attach } = audioFixture();
       const first = attach();
       const second = attach();
       expect(graph.blocked).toBe(true);
-      expect(node.connect).toHaveBeenCalledExactlyOnceWith(mix);
-      expect(mix.connect).toHaveBeenCalledExactlyOnceWith(context.destination);
-      expect(mix.gain.value).toBe(1);
+      expect(node.connect).toHaveBeenCalledExactlyOnceWith(limiter);
+      expect(limiter.connect).toHaveBeenCalledExactlyOnceWith(outputGain);
+      expect(outputGain.connect).toHaveBeenCalledExactlyOnceWith(context.destination);
       first();
       first();
       expect(node.disconnect).not.toHaveBeenCalled();
@@ -137,26 +148,40 @@ describe('MAIN AudioGraph', () => {
       expect(graph.blocked).toBe(false);
       graph.dispose();
       expect(context.close).toHaveBeenCalledOnce();
-      expect(mix.disconnect).toHaveBeenCalledOnce();
+      expect(limiter.disconnect).toHaveBeenCalledOnce();
+      expect(outputGain.disconnect).toHaveBeenCalledOnce();
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it('reserves headroom for each distinct track and restores it on removal', () => {
+  it('keeps one limiter and a stable output gain across source changes', () => {
     vi.stubGlobal('MediaStream', class {});
     try {
-      const { mix, graph, attach } = audioFixture();
-      attach();
+      const { outputGain, limiter, context, node, graph, attach } = audioFixture();
+      const releaseMic = attach();
+      const initialGain = outputGain.gain.value;
       const other = Object.assign(new EventTarget(), {
         id: 'screen-audio',
         kind: 'audio',
         readyState: 'live',
       });
       const detach = graph.attach(other as unknown as MediaStreamTrack);
-      expect(mix.gain.value).toBe(0.5);
+      expect(node.connect).toHaveBeenCalledTimes(2);
+      expect(node.connect).toHaveBeenLastCalledWith(limiter);
+      expect(outputGain.gain.value).toBe(initialGain);
       detach();
-      expect(mix.gain.value).toBe(1);
+      const detachReplacement = graph.attach(
+        Object.assign(new EventTarget(), {
+          id: 'replacement',
+          kind: 'audio',
+          readyState: 'live',
+        }) as unknown as MediaStreamTrack,
+      );
+      expect(outputGain.gain.value).toBe(initialGain);
+      expect(context.createDynamicsCompressor).toHaveBeenCalledOnce();
+      releaseMic();
+      detachReplacement();
       graph.dispose();
     } finally {
       vi.unstubAllGlobals();
