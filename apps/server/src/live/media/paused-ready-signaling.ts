@@ -13,7 +13,11 @@ import {
   sameSessionScope,
   sessionControlBudget,
 } from '@colearnia/contracts';
-import type { LiveContext, MediaSourceDescriptor } from '@colearnia/contracts';
+import type {
+  LiveContext,
+  MediaSourceDescriptor,
+  SessionCleanupRequest,
+} from '@colearnia/contracts';
 import { randomUUID } from 'node:crypto';
 import type { types as MediaTypes } from 'mediasoup';
 import type { z } from 'zod';
@@ -862,6 +866,31 @@ export function createPausedReadySignaling({
   }
 
   return {
+    cleanupHostRole(request: SessionCleanupRequest): boolean {
+      if (request.target.type !== 'HOST_ROLE' || !('callGeneration' in request)) return false;
+      const target = request.target;
+      const pending = pendingMedia.invalidateHostRole(request);
+      for (const receiver of receivers.values()) {
+        const { source } = receiver;
+        if (
+          source.owner.sessionId !== request.sessionId ||
+          source.owner.epoch !== request.epoch ||
+          source.owner.participantId !== target.participantId ||
+          source.owner.callGeneration !== request.callGeneration ||
+          source.owner.policyRevision > target.policyRevision ||
+          source.owner.scope.type !== 'MAIN'
+        )
+          continue;
+        if (
+          receiver.owner.policyRevision <= target.policyRevision &&
+          receiver.owner.scope.type === 'GROUP' &&
+          receiver.owner.scope.mode === 'DISCUSSION' &&
+          (source.descriptor.sourceKind === 'MIC' || source.descriptor.sourceKind === 'CAMERA')
+        )
+          receiver.native.close();
+      }
+      return pending;
+    },
     subscribeDeviceSources(listener: (change: DeviceSourceChange) => void) {
       deviceSourceListeners.add(listener);
       return () => deviceSourceListeners.delete(listener);

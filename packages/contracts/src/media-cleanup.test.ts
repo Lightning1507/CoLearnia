@@ -19,6 +19,27 @@ const scopeChange = { ...identity, reason: 'SCOPE_CHANGED' } as const;
 const confirmed = { permissionRevoked: true, pendingInvalidated: true, cleanupPending: true };
 
 describe('SCRUM-56 media cleanup review fixtures', () => {
+  it('binds host-role cleanup to the old policy revision and generation', () => {
+    const request = {
+      ...identity,
+      reason: 'HOST_CHANGED',
+      target: {
+        type: 'HOST_ROLE',
+        participantId: identity.target.participantId,
+        policyRevision: 7,
+      },
+    };
+    expect(sessionCleanupRequestSchema.parse(request)).toEqual(request);
+    expect(
+      sessionCleanupRequestSchema.safeParse({
+        ...request,
+        target: {
+          ...request.target,
+          policyRevision: -1,
+        },
+      }).success,
+    ).toBe(false);
+  });
   it('echoes the old audience and confirms revocation with physical cleanup still pending', () => {
     expect(sessionCleanupRequestSchema.parse(scopeChange)).toEqual(scopeChange);
     const ack = { ...identity, outcome: confirmed };

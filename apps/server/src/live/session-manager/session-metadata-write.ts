@@ -1,10 +1,13 @@
 import type { createSessionRepository } from './session-repository.js';
 
 type Repository = ReturnType<typeof createSessionRepository>;
-type Kind = 'create' | 'join' | 'leave' | 'beginEnding' | 'completeEnding';
+type Kind = 'create' | 'join' | 'leave' | 'changeHost' | 'beginEnding' | 'completeEnding';
 type Intent = { [K in Kind]: { kind: K; input: Parameters<Repository[K]>[0] } }[Kind];
-export type SessionMutationRepository = Pick<Repository, Exclude<Kind, 'leave'> | 'readMutation'> &
-  Partial<Pick<Repository, 'leave'>>;
+export type SessionMutationRepository = Pick<
+  Repository,
+  Exclude<Kind, 'leave' | 'changeHost'> | 'readMutation'
+> &
+  Partial<Pick<Repository, 'leave' | 'changeHost'>>;
 type Result = { revision: number; participantId?: import('mongoose').Types.ObjectId };
 
 // One captured write, then read-only recovery. Absence or a later revision never
@@ -28,14 +31,15 @@ export function createSessionMetadataWrite(repository: SessionMutationRepository
     // A leave retry uses the identical CAS revision and timestamp. A positive
     // unchanged read allows another attempt; a later/ambiguous revision never does.
     if (
-      kind === 'leave' &&
+      (kind === 'leave' || kind === 'changeHost') &&
       version?.epoch === input.epoch &&
       version._id.equals(input.sessionId) &&
       version.status === 'ACTIVE' &&
       version.revision === intent.input.expectedRevision &&
-      proof.participant?.userId.equals(intent.input.userId) &&
-      proof.participant.sessionId.equals(input.sessionId) &&
-      proof.participant.leftAt === null
+      (kind === 'changeHost' ||
+        (proof.participant?.userId.equals(intent.input.userId) &&
+          proof.participant.sessionId.equals(input.sessionId) &&
+          proof.participant.leftAt === null))
     ) {
       started = false;
       throw new Error('Leave transaction has not committed');
@@ -43,6 +47,13 @@ export function createSessionMetadataWrite(repository: SessionMutationRepository
     const expectedRevision = kind === 'create' ? 0 : intent.input.expectedRevision + 1;
     const status =
       kind === 'beginEnding' ? 'ENDING' : kind === 'completeEnding' ? 'ENDED' : 'ACTIVE';
+    if (
+      kind === 'changeHost' &&
+      (intent.input.hostUserId === null
+        ? version?.hostUserId !== null
+        : !version?.hostUserId?.equals(intent.input.hostUserId))
+    )
+      throw new Error('Session host result is unconfirmed');
     if (
       kind === 'leave' &&
       (!proof.participant?.userId.equals(intent.input.userId) ||
@@ -93,6 +104,7 @@ export function createSessionMetadataWrite(repository: SessionMutationRepository
     return { revision: expectedRevision, ...(participantId ? { participantId } : {}) };
   }
   return {
+    inspect: () => ({ started, confirmed: !!confirmed }),
     async run(guard: () => void = () => {}): Promise<Result> {
       guard();
       if (confirmed) return confirmed;
@@ -116,6 +128,10 @@ export function createSessionMetadataWrite(repository: SessionMutationRepository
               case 'leave':
                 if (!repository.leave) throw new Error('Session leave repository unavailable');
                 result = await repository.leave(intent.input);
+                break;
+              case 'changeHost':
+                if (!repository.changeHost) throw new Error('Session host repository unavailable');
+                result = await repository.changeHost(intent.input, guard);
                 break;
               case 'beginEnding':
                 result = await repository.beginEnding(intent.input, guard);
