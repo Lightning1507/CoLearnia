@@ -24,6 +24,10 @@ import {
   hostTransferInputSchema,
   activityDraftSaveInputSchema,
   activityDraftGetInputSchema,
+  activityStartInputSchema,
+  activityCancelInputSchema,
+  activityMembershipInputSchema,
+  activityLifecycleAckSchema,
 } from '@colearnia/contracts';
 import type {
   AuthenticatedContext,
@@ -67,6 +71,8 @@ import { createDiscussionLifecycle } from './discussion-lifecycle.js';
 import type { DiscussionAction } from './discussion-lifecycle.js';
 import { createHostTransfer } from './host-transfer.js';
 import { createActivityDrafts } from './activity-draft.js';
+import { createActivityLifecycle } from './activity-lifecycle.js';
+import type { ActivityAction } from './activity-lifecycle.js';
 
 type Target = { workspaceId: string; channelId: string };
 type Authority = { auth: AuthenticatedContext; access: ChannelAccessStamp; displayName: string };
@@ -211,6 +217,8 @@ export function createMainJoinRegistry(options: {
   ): void;
   publishProjection?(socketId: string, event: SessionProjectionEvent): void;
   projectionFailed?(socketId: string): void;
+  projectionVersion?(socketId: string): 1 | 2;
+  reportMaintenanceFailure?(code: 'DEPENDENCY_UNAVAILABLE'): void;
   resolveAuthority(
     auth: AuthenticatedContext,
     target: Target,
@@ -482,7 +490,7 @@ export function createMainJoinRegistry(options: {
     for (const owner of ownerships.values()) {
       const record = owner.reconnect;
       if (owner.room !== room || !record || clock() < record.deadline) continue;
-      blockPeer(room, owner.participant, true);
+      blockPeer(room, owner.participant, { hostReturn: true, activityAssignment: true });
       owner.resumeTicket = '';
       delete owner.resumeReplay;
       const cleanup = record.handle?.inspect();
@@ -608,8 +616,12 @@ export function createMainJoinRegistry(options: {
       clearTimeout(timer);
     }
   }
-  function blockPeer(room: Room, participant: PolicyParticipant, preserveReturn = false) {
-    if (!preserveReturn && room.hostReturnAuthority?.auth.userId === participant.auth.userId) {
+  function blockPeer(
+    room: Room,
+    participant: PolicyParticipant,
+    preserve: { hostReturn?: boolean; activityAssignment?: boolean } = {},
+  ) {
+    if (!preserve.hostReturn && room.hostReturnAuthority?.auth.userId === participant.auth.userId) {
       room.hostReturnAuthority = null;
       room.hostReturnUserId = null;
     }
@@ -618,6 +630,8 @@ export function createMainJoinRegistry(options: {
       hostTransfers.isPreviousHost(room, participant)
     )
       loseHost(room, participant);
+    if (!preserve.activityAssignment) activities.invalidate(participant);
+    activities.detach(participant);
     hostTransfers.detach(participant);
     discussion.detach(room, participant);
     if (participant.blocked) return;
@@ -694,6 +708,9 @@ export function createMainJoinRegistry(options: {
       access: current.access,
       session: owner.room.state,
       nowMs: clock(),
+      ...(options.projectionVersion?.(owner.binding.socketId) === 2
+        ? { projectionVersion: 2 as const }
+        : {}),
     };
   }
   async function delivery(owner: Ownership, requestId: string, held: CoordinationContext) {
@@ -1056,6 +1073,8 @@ export function createMainJoinRegistry(options: {
   function activityGate(held: CoordinationContext, room: Room) {
     return {
       assertHeld: () => held.assertHeld({ workspaceId: room.state.workspaceId }),
+      continuous: (p: PolicyParticipant, access: ChannelAccessStamp) =>
+        currentFence({ auth: p.auth, access: p.access, displayName: p.displayName }, held, access),
       current: (p: PolicyParticipant) => {
         const owner = ownerships.get(p.auth.userId);
         return (
@@ -1308,6 +1327,31 @@ export function createMainJoinRegistry(options: {
     if (record) await hostTransfers.finish(record, maintenance);
     return !!record;
   }
+  const activities = createActivityLifecycle({
+    report: options.reportMaintenanceFailure,
+    drafts: activityDrafts,
+    cleanup: options.reconnectCleanup,
+    now: clock,
+    fail,
+    changed: (room) => scheduleProjection(room as Room),
+    run: (room, work, maintenance = false) =>
+      options.coordinator.run(
+        { workspaceId: room.state.workspaceId },
+        async (held) => {
+          await refreshPeers(room as Room, held);
+          fencePeers(room as Room, held);
+          return work(activityGate(held, room as Room));
+        },
+        maintenance ? { noWait: true } : {},
+      ),
+    beforeMove: (room, p, gate) => {
+      (room as Room).shareLeases.closeFor(
+        { session: room.state, nowMs: clock(), assertHeld: gate.assertHeld },
+        p.participantId,
+        p.callGeneration,
+      );
+    },
+  });
 
   async function discussionActor<T>(
     rawBinding: Binding,
@@ -1348,6 +1392,26 @@ export function createMainJoinRegistry(options: {
   }
 
   const registry = {
+    async activity(rawBinding: Binding, action: ActivityAction, raw: unknown) {
+      const input = (
+        action === 'start'
+          ? activityStartInputSchema
+          : action === 'cancel'
+            ? activityCancelInputSchema
+            : activityMembershipInputSchema
+      ).parse(raw);
+      const record = await discussionActor(rawBinding, input, (owner, held) =>
+        activities.accept(
+          owner.room,
+          owner.participant,
+          action,
+          input,
+          activityGate(held, owner.room),
+        ),
+      );
+      const result = await activities.finish(record);
+      return activityLifecycleAckSchema.parse({ ...result, requestId: input.requestId });
+    },
     async transferHost(rawBinding: Binding, raw: unknown) {
       if (!options.repository.changeHost) fail('DEPENDENCY_UNAVAILABLE');
       const input = hostTransferInputSchema.parse(raw);
@@ -1510,6 +1574,7 @@ export function createMainJoinRegistry(options: {
           hostTransfers.isPreviousHost(room, participant))
       )
         loseHost(room, participant);
+      activities.detach(participant);
       hostTransfers.detach(participant);
       discussion.detach(room, participant);
       if (
@@ -2328,6 +2393,7 @@ export function createMainJoinRegistry(options: {
           const previous = room.state;
           room.state = { ...previous, participants, policyRevision: previous.policyRevision + 1 };
           ownerships.set(auth.userId, owner);
+          activities.adopt(room, participant, activityGate(held, room));
           scheduleProjection(room);
           if (participant.participantId === room.hostParticipantId) room.hostReservation = null;
           // Snapshot/provider failures do not revoke the committed ownership. Retry the
@@ -2410,6 +2476,7 @@ export function createMainJoinRegistry(options: {
             matches(room.hostReturnAuthority.auth, room.hostReturnAuthority.access),
         )
         .map((room) => ({ room, anchor: room.hostReturnAuthority! }));
+      const originalAssignments = activities.captureRevocation(matches);
       const captured: {
         owner: Ownership;
         generation: number;
@@ -2440,6 +2507,7 @@ export function createMainJoinRegistry(options: {
           ...originalIntents.map((intent) => intent.room.state.workspaceId),
           ...originalReservations.map(({ room }) => room.state.workspaceId),
           ...originalReturns.map(({ room }) => room.state.workspaceId),
+          ...originalAssignments.map(({ room }) => room.state.workspaceId),
         ]),
       ].sort();
       let firstAttempt = true;
@@ -2462,6 +2530,8 @@ export function createMainJoinRegistry(options: {
                     room.hostReturnUserId = null;
                   }
                 }
+                for (const assignment of originalAssignments)
+                  if (assignment.room.state.workspaceId === workspaceId) assignment.invalidate();
                 for (const value of captured) {
                   if (value.owner.room.state.workspaceId !== workspaceId) continue;
                   // Retry the immutable old resource request even after its ownership
@@ -2508,6 +2578,7 @@ export function createMainJoinRegistry(options: {
                   const existing = captured.find((value) => value.owner === owner);
                   if (existing) continue;
                   hostTransfers.detach(participant);
+                  activities.detach(participant);
                   discussion.detach(room, participant);
                   participant.blocked = true;
                   if (room.state.hostParticipantId === participant.participantId)
@@ -2690,7 +2761,7 @@ export function createMainJoinRegistry(options: {
             if (oldRecord.completed) leaves.delete(oldKey);
           }
           if (leaves.size >= 128) fail('SERVER_BUSY');
-          blockPeer(room, owner.participant);
+          blockPeer(room, owner.participant, { activityAssignment: true });
           owner.participant.connected = false;
           owner.resumeTicket = '';
           room.shareLeases.closeFor(
@@ -3008,6 +3079,7 @@ export function createMainJoinRegistry(options: {
     async sweepExpired() {
       sweep();
       const deferredWorkspaces = await hostTransfers.sweep();
+      for (const workspace of await activities.sweep()) deferredWorkspaces.add(workspace);
       for (const workspace of await discussion.sweep()) deferredWorkspaces.add(workspace);
       // Bounded round-robin recovery also progresses leaves whose socket vanished.
       for (const [key, record] of [...leaves]
@@ -3128,6 +3200,7 @@ export function createMainJoinRegistry(options: {
     // Shutdown only: do not reuse this as leave, revoke, takeover or metadata recovery.
     close() {
       hostTransfers.close();
+      activities.close();
       activityDrafts.close();
       discussion.close();
       closed = true;

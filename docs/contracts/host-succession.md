@@ -13,6 +13,8 @@ Chọn ngẫu nhiên trong participant connected, auth/access còn hiệu lực,
 - Thu auth/access xóa đích liên quan, kể cả ownership của người đó đã được dọn. Cấp lại quyền không khôi phục đích cũ. Khi không còn đích hợp lệ, người được bầu tiếp theo trở thành đích mới.
 - Bàn giao chính thức đổi đích khi commit thành công; operation thất bại/chưa rõ kết quả không đổi đích. Đích chỉ sống trong runtime của cùng phiên; app restart/end không phục hồi vai trò.
 
+Hết reconnect grace giữ đích hoàn host và phân công ACTIVITY để kiểm lại khi join mới. Chủ động rời cuộc gọi xóa đích hoàn host của người rời, nhưng vẫn giữ phân công ACTIVITY của lượt còn hạn. Hai trạng thái được xử lý riêng; auth/access bị thu vẫn xóa cả hai theo phạm vi tương ứng.
+
 ## Deny, cleanup và grant
 
 Disconnect thu role và quyền kết nối cũ ngay, không chờ reconnect grace. MAIN registry dùng lifecycle chuyển host chung: invalidate quyền host cũ, bỏ help hiện hành, đóng Consumer/command phụ thuộc HOST_ROLE. Participant được chọn đang nhóm về MAIN; thu PARTICIPANT_SCOPE, đóng share cũ và pause MIC trước grant. Không đổi roster/location của người khác hoặc round/deadline; không tự bật thiết bị hay mở lại help.

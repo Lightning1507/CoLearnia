@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { createWorker } from 'mediasoup';
 export { discussionCommandAckSchema, sessionEligibilityAckSchema } from '@colearnia/contracts';
 export { hostTransferAckSchema } from '@colearnia/contracts';
 export {
@@ -8,6 +9,8 @@ export {
 } from '@colearnia/contracts';
 export { Types } from 'mongoose';
 export { activityDraftAckSchema } from '@colearnia/contracts';
+export { activityLifecycleAckSchema, sessionResyncAckSchema } from '@colearnia/contracts';
+export { sessionProjectionSchema, sessionSnapshotPartSchema } from '@colearnia/contracts';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { io as connectSocket } from 'socket.io-client';
@@ -295,7 +298,13 @@ export async function setup(
     ReturnType<Parameters<typeof createTransportSignaling>[0]['createTransport']>
   >[] = [];
   const cleanupRequests: SessionCleanupRequest[] = [];
+  let workerExited: Promise<void> = Promise.resolve();
   const media = await startLiveRuntime(config, {
+    createWorker: async () => {
+      const worker = await createWorker();
+      workerExited = new Promise<void>((resolve) => worker.once('subprocessclose', resolve));
+      return worker;
+    },
     closeAdmission() {},
     report() {},
     mountRegistry(runtime) {
@@ -440,6 +449,9 @@ export async function setup(
     registry.close();
     mainRuntime?.close();
     media.close();
+    // Worker.close sends shutdown asynchronously. Wait for the native child to
+    // release UDP/TCP before the next fixture reuses the fixed media test port.
+    await workerExited;
   });
   const credentials = new WeakMap<object, { email: string; password: string }>();
   async function accountFrom(response: Response) {
@@ -506,6 +518,7 @@ export async function setup(
     textCapabilities: {
       textSenderNames?: boolean;
       textPersistentSubscription?: boolean;
+      sessionProjectionVersion?: 2;
       textAttachments?: boolean;
     } = {},
   ) {

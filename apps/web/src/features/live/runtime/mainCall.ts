@@ -411,7 +411,7 @@ export class MainCall {
     const socket = io(origin, {
       transports: ['websocket'],
       withCredentials: true,
-      auth: { csrfToken: csrf },
+      auth: { csrfToken: csrf, sessionProjectionVersion: 2 },
       autoConnect: false,
       reconnection: false,
     });

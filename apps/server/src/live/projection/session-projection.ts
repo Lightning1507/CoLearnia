@@ -57,6 +57,10 @@ function capture(input: SessionPolicyInput, cursor: SessionProjectionCursor) {
   if (!result.ok) return result;
   if (!sessionProjectionCursorSchema.safeParse(cursor).success) return fail('VALIDATION_ERROR');
   const projection = sessionProjectionSchema.parse(result.projection);
+  if (input.projectionVersion !== 2) {
+    delete projection.round;
+    delete projection.serverTime;
+  }
   const next = cursorFor(projection, cursor.projectionSequence);
   if (!isSessionProjectionCurrent(next, cursor)) {
     return fail('CONFLICT');
