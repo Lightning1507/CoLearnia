@@ -146,6 +146,8 @@ class Resources:
     def close(self):
         self.done.set()
         self.thread.join(timeout=2)
+        if self.thread.is_alive():
+            raise RuntimeError("Resource sampler did not stop")
         self.metrics.update(
             cpuTreeSeconds=sum(row[0] - self.initial_cpu[key] for key, row in self.seen.items()),
             procReadBytes=sum(row[1] for row in self.seen.values()),
@@ -614,9 +616,7 @@ def run_case(name, args):
         if name == "cancel":
             capture.cut_input(fixture)
             capture.close()
-            result.update(status="expected-cancel", partialBytes=raw.stat().st_size)
-            raw.unlink()
-            result["partialRemoved"] = True
+            result.update(status="expected-cancel")
             return result
         result.update(capture.stop(fixture, 0.01 if name == "drain-timeout" else 12))
         late = fixture.call("add", name="cameraB", port=45020)
@@ -640,18 +640,63 @@ def run_case(name, args):
     except Exception as error:
         result.update(status="expected-error" if (name == "drain-timeout" and "Drain deadline" in str(error)) or (name == "disk-full" and "No space left" in str(error)) else "failed",
                       error=str(error))
-        if final.exists():
-            final.unlink()
     finally:
-        capture.close()
-        fixture.close()
-        if name in ("disk-full", "drain-timeout") and raw.exists():
-            result["partialBytes"] = raw.stat().st_size
-            raw.unlink()
-            result["partialRemoved"] = True
+        # Each owned resource must get its closer even if another closer fails.
+        # Keep the operation error; teardown errors are additional evidence.
+        cleanup_errors = []
+
+        def cleanup(resource, action):
+            try:
+                return action()
+            except Exception as error:
+                cleanup_errors.append({"resource": resource, "error": str(error)})
+                return None
+
+        cleanup("writer", capture.close)
+        result["writerClosed"] = bool(capture.closed)
+        writer_state = cleanup("writer-state", lambda: capture.pipeline.get_state(0)[1])
+        result["writerStopped"] = None if writer_state is None else writer_state == Gst.State.NULL
+        cleanup("fixture", fixture.close)
+        fixture_code = cleanup("fixture-state", fixture.process.poll)
+        result["fixtureStopped"] = fixture_code is not None
+        result["fixtureExitCode"] = fixture_code
+        metrics = cleanup("sampler", resources.close)
+        if metrics is not None:
+            result.update(metrics)
+
+        def partial_output():
+            files = {}
+            result["partialOutput"] = files
+
+            def inspect_file(label, path):
+                files[label] = {"state": "unknown", "bytes": None}
+                exists = path.exists()
+                files[label].update(state="retained" if exists else "absent",
+                                    bytes=path.stat().st_size if exists else 0)
+                if exists and result.get("status") != "measured":
+                    if result["writerStopped"] is True:
+                        path.unlink()
+                        files[label]["state"] = "removed"
+                    else:
+                        files[label]["reason"] = "writer-stop-unconfirmed"
+
+            for label, path in (("raw", raw), ("final", final)):
+                cleanup("partial-" + label, lambda: inspect_file(label, path))
+            if result.get("status") != "measured":
+                result["partialBytes"] = files["raw"]["bytes"]
+                result["partialRemoved"] = files["raw"]["state"] in ("removed", "absent")
+
+        # A close failure invalidates any candidate output, even after verification.
+        if cleanup_errors:
+            result.setdefault("error", cleanup_errors[0]["error"])
+            result["status"] = "failed"
+        cleanup("partial-output", partial_output)
         result.update(capture.stats)
-        result.update(resources.close(), timeline=timeline, elapsedSeconds=time.monotonic() - started,
-                      writerStopped=True, fixtureStopped=fixture.process.poll() is not None)
+        result.update(samplerStopped=not resources.thread.is_alive(), cleanupErrors=cleanup_errors,
+                      timeline=timeline, elapsedSeconds=time.monotonic() - started)
+        if cleanup_errors:
+            result.setdefault("error", cleanup_errors[0]["error"])
+            result["status"] = "failed"
     return result
 
 
@@ -676,6 +721,9 @@ def main():
         results.append(result)
         (args.output_dir / "results.json").write_text(json.dumps(results, indent=2) + "\n")
         emit(**result)
+        # Do not start another pipeline with an unconfirmed resource still alive.
+        if result["status"] == "failed":
+            break
     if any(result["status"] == "failed" for result in results):
         raise SystemExit(1)
 

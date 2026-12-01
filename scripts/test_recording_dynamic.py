@@ -2,10 +2,12 @@
 
 from array import array
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from types import SimpleNamespace
 
 spec = importlib.util.spec_from_file_location("dynamic_poc", Path(__file__).with_name("spike-recording-dynamic.py"))
 poc = importlib.util.module_from_spec(spec)
@@ -86,6 +88,113 @@ class AdmissionTests(unittest.TestCase):
         with patch.object(poc.shutil, "disk_usage", return_value=Mock(free=0)):
             with self.assertRaisesRegex(RuntimeError, "256 MiB"):
                 poc.inventory(Path(self.directory.name))
+
+
+class TeardownTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="scrum122-teardown-")
+        self.root = Path(self.directory.name)
+        self.capture = Mock(closed=False, stats={}, queues={})
+        self.capture.wait.side_effect = RuntimeError("Original capture failure")
+        self.capture.close.side_effect = RuntimeError("Writer did not reach NULL")
+        self.capture.pipeline.get_state.return_value = (None, poc.Gst.State.PLAYING, None)
+        self.fixture = Mock(version={"event": "ready"})
+        self.fixture.process.poll.return_value = 0
+        self.resources = Mock()
+        self.resources.close.return_value = {"samples": 1}
+        self.resources.thread.is_alive.return_value = False
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def fake_capture(self, output, _delay):
+        output.write_bytes(b"partial")
+        return self.capture
+
+    def run_case(self):
+        with patch.object(poc, "Fixture", return_value=self.fixture), \
+                patch.object(poc, "Capture", side_effect=self.fake_capture), \
+                patch.object(poc, "Resources", return_value=self.resources):
+            return poc.run_case("zero", SimpleNamespace(output_dir=self.root, rtp_fixture=Path("stub")))
+
+    def test_writer_failure_still_closes_fixture_and_sampler_and_preserves_original(self):
+        result = self.run_case()
+        self.fixture.close.assert_called_once()
+        self.resources.close.assert_called_once()
+        self.assertEqual(result["error"], "Original capture failure")
+        self.assertEqual(result["cleanupErrors"][0]["error"], "Writer did not reach NULL")
+        self.assertEqual(result["status"], "failed")
+        self.assertFalse(result["writerStopped"])
+        self.assertFalse(result["writerClosed"])
+        self.assertTrue(result["fixtureStopped"])
+        self.assertTrue(result["samplerStopped"])
+        self.assertEqual(result["partialOutput"]["raw"]["state"], "retained")
+        self.assertFalse(result["partialRemoved"])
+
+    def test_writer_null_does_not_claim_complete_close_and_allows_partial_removal(self):
+        self.capture.pipeline.get_state.return_value = (None, poc.Gst.State.NULL, None)
+        result = self.run_case()
+        self.assertTrue(result["writerStopped"])
+        self.assertFalse(result["writerClosed"])
+        self.assertTrue(result["partialRemoved"])
+        self.assertFalse((self.root / "zero" / "capture.mp4").exists())
+
+    def test_fixture_close_failure_does_not_skip_sampler(self):
+        self.fixture.close.side_effect = RuntimeError("Fixture close failure")
+        self.fixture.process.poll.return_value = None
+        result = self.run_case()
+        self.resources.close.assert_called_once()
+        self.assertFalse(result["fixtureStopped"])
+        self.assertEqual([row["resource"] for row in result["cleanupErrors"]], ["writer", "fixture"])
+        self.assertEqual(result["error"], "Original capture failure")
+
+    def test_sampler_failure_is_recorded_without_replacing_original(self):
+        self.resources.close.side_effect = RuntimeError("Sampler close failure")
+        self.resources.thread.is_alive.return_value = True
+        result = self.run_case()
+        self.assertFalse(result["samplerStopped"])
+        self.assertEqual(result["cleanupErrors"][-1]["resource"], "sampler")
+        self.assertEqual(result["error"], "Original capture failure")
+
+    def test_close_error_itself_fails_case_without_an_operation_error(self):
+        self.capture.wait.side_effect = None
+        self.capture.stop.return_value = {}
+        self.fixture.call.return_value = {"error": "INPUT_STOPPED"}
+        result = self.run_case()
+        self.assertEqual(result["error"], "Writer did not reach NULL")
+        self.assertEqual(result["status"], "failed")
+        self.fixture.close.assert_called_once()
+        self.resources.close.assert_called_once()
+
+    def test_main_persists_failed_teardown_before_nonzero_exit(self):
+        output = self.root / "run"
+        with patch.object(poc, "Fixture", return_value=self.fixture), \
+                patch.object(poc, "Capture", side_effect=self.fake_capture), \
+                patch.object(poc, "Resources", return_value=self.resources), \
+                patch.object(poc, "inventory", return_value={}), \
+                patch.object(poc, "emit"), \
+                patch("sys.argv", ["poc", "--output-dir", str(output), "--cases", "zero,baseline"]):
+            with self.assertRaises(SystemExit) as raised:
+                poc.main()
+        self.assertEqual(raised.exception.code, 1)
+        rows = json.loads((output / "results.json").read_text())
+        self.assertEqual(len(rows), 1)
+        self.assertFalse((output / "baseline").exists())
+        saved = rows[0]
+        self.assertEqual(saved["error"], "Original capture failure")
+        self.assertTrue(saved["fixtureStopped"])
+        self.assertTrue(saved["samplerStopped"])
+        self.assertFalse(saved["writerStopped"])
+
+    def test_partial_unlink_failure_still_reports_final_file_and_original_error(self):
+        self.capture.pipeline.get_state.return_value = (None, poc.Gst.State.NULL, None)
+        with patch.object(Path, "unlink", side_effect=PermissionError("Cannot remove partial")):
+            result = self.run_case()
+        self.assertEqual(result["error"], "Original capture failure")
+        self.assertEqual(result["partialOutput"]["raw"]["state"], "retained")
+        self.assertEqual(result["partialOutput"]["final"]["state"], "absent")
+        self.assertEqual(result["cleanupErrors"][-1]["resource"], "partial-raw")
+        self.assertFalse(result["partialRemoved"])
 
 
 if __name__ == "__main__":

@@ -37,3 +37,7 @@ PoC không chứng minh ghi 3 giờ, capacity, mạng/TURN/browser nguồn thậ
 ## Kiểm phát/tua artifact tổng hợp
 
 Sau lượt đo, chạy `node scripts/recording-poc-playback.mjs C:\Temp\colearnia-scrum122\full-01`, mở `http://127.0.0.1:5922`. Chọn clip đã đo, Mở clip → Phát → Tua gần cuối; bảng trạng thái ghi decoded frames, kích thước, duration và seeked/error. Server chỉ bind loopback và chỉ phục vụ các clip tổng hợp được whitelist trong results.json; không dùng nó làm API xem video có ACL hoặc phục vụ bản ghi người dùng. Âm thanh player được muted, PCM/sync được kiểm riêng bằng FFmpeg.
+
+## Evidence khi teardown lỗi
+
+Mỗi closer writer/fixture/sampler và mỗi file cleanup được gọi độc lập. `error` giữ lỗi ca thử ban đầu; `cleanupErrors` ghi thêm lỗi teardown và làm status failed. Main vẫn ghi results.json trước exit 1. `writerStopped` xác nhận pipeline NULL (null nếu đọc state lỗi), khác `writerClosed` xác nhận toàn bộ close. `fixtureStopped` kiểm process đã thoát, kèm `fixtureExitCode`; `samplerStopped` kiểm thread đã dừng. `partialOutput.raw/final` ghi state absent/retained/removed/unknown và số byte quan sát. Writer chưa xác nhận dừng thì giữ partial với lý do rõ, không công bố final; lỗi xóa raw không bỏ qua kiểm/xóa final. Đây vẫn là evidence PoC, không thay receipt bền hoặc cold cleanup của M2.

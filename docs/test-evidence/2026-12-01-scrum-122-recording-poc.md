@@ -104,3 +104,17 @@ Chưa tuyên bố S2-M2-09/S2-M3-07 được mở gate chỉ từ script xanh. M
 ## Kiểm browser artifact
 
 Player local chỉ phục vụ MP4 tổng hợp qua HTTP/Range loopback, không phải API M2. In-app browser trên Windows đã mở/phát clip sync60 và sync300, nhận hình 1280×720, decodedFrames >0 và error=null. Sau nút Tua gần cuối: sync60 currentTime=60.033998 trên duration=60.333333, decodedFrames=65; sync300 currentTime=300.034647 trên duration=300.333333, decodedFrames=71. Audio player muted; PCM/marker đo riêng bằng FFmpeg. Clip sync900 đã phát/tua: duration=900.333333, currentTime=900.033755 gần cuối, decodedFrames=62, 1280×720, error=null. Kiểm bằng player riêng với synthetic MP4, chưa phải luồng xem recording trong app.
+
+## Review follow-up — teardown lỗi
+
+Reviewer tái hiện tại f4bb40c: `capture.close()` ném lỗi trong finally làm bỏ qua fixture/sampler và không ghi được results.json. Bản sửa trên nền a12d28a tách từng closer và từng file cleanup; giữ `error` gốc, thêm `cleanupErrors`, luôn trả kết quả ca thử để main ghi rồi thoát nonzero; không mở pipeline tiếp sau status failed. `writerStopped` lấy từ trạng thái pipeline NULL, `writerClosed` chỉ true khi toàn bộ close hoàn tất; `fixtureStopped`/exit code và `samplerStopped` được đối chiếu riêng. Không đặt writerStopped=true vô điều kiện.
+
+Nếu chưa xác nhận writer NULL thì giữ raw với lý do writer-stop-unconfirmed; không xóa byte có thể vẫn đang được ghi, không nhận là artifact hoàn tất. Khi writer đã NULL thì lỗi/hủy dọn raw/final độc lập; lỗi xóa một file vẫn ghi evidence file còn lại. Cleanup lỗi làm status failed kể cả ca trước đó dự kiến thành công/expected-error.
+
+- 17 regression Linux đạt, gồm 7 ca mới: writer close lỗi cùng lỗi gốc, writer NULL nhưng close chưa xong, fixture close lỗi, sampler lỗi, chỉ close lỗi, persistence results.json trước exit 1, lỗi unlink partial. [Stub evidence](2026-12-01-scrum-122-recording-poc/writer-close-stub.json) là fault injection bằng stub, không phải tái hiện native GStreamer không đạt NULL.
+- Stub writer không đạt NULL: status=failed, lỗi gốc giữ nguyên; writerClosed=false/writerStopped=false, fixtureStopped=true/samplerStopped=true; raw được giữ, final không có. Regression main xác nhận JSON được ghi trước nonzero exit.
+- [Lượt native teardown-02](2026-12-01-scrum-122-recording-poc/teardown-results.json), [manifest/hash/image](2026-12-01-scrum-122-recording-poc/teardown-host.json): 11 ca ngắn đúng kỳ vọng, writerClosed/writerStopped/fixtureStopped/samplerStopped đều true, cleanupErrors rỗng.
+- Cancel, ENOSPC và drain-timeout native đều partialRemoved=true, raw state=removed, final state=absent. Drain-timeout vẫn giữ inputStopped=true/eos=false và lỗi Drain deadline ban đầu. File measured giữ raw/final có chủ đích để đối chiếu.
+- Không chạy lại ba clip sync 1/5/15 phút sau bản sửa teardown; số đo cũ vẫn gắn với manifest final-02, không gán cho helper mới.
+- Dependency: fetch origin/main tại 5cec142; package web và lockfile của a12d28a trùng bản vá trên main. Chưa merge main hoặc push; CI remote sau SHA mới cần chạy lại. Audit đã đạt theo cấu hình hiện hành ở lượt trước, giữ ngoại lệ cũ có sẵn.
+- Check follow-up: pnpm check exit 0 (100 test files / 1.301 tests), media:smoke exit 0, git diff --check đạt. Lượt check trước bị ngắt/mất phiên và lỗi ownership của checkout không được tính pass; lượt cuối chạy đầy đủ, chỉ tin cậy đúng thư mục checkout cho Git trong môi trường tiến trình, không sửa cấu hình global hoặc cổng CI.
