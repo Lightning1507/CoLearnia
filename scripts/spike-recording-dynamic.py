@@ -38,7 +38,12 @@ def emit(**fields):
 
 
 class Fixture:
-    def __init__(self, path):
+    def __init__(self):
+        self.process = None
+        self.sequence = 0
+        self.version = None
+
+    def open(self, path):
         self.process = subprocess.Popen(
             ["node", str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             start_new_session=True,
@@ -68,16 +73,28 @@ class Fixture:
         return response
 
     def close(self):
-        if self.process.poll() is None:
+        if self.process is None:
+            return
+        try:
+            if self.process.poll() is None:
+                try:
+                    if self.version and self.version.get("event") == "ready":
+                        self.call("stop")
+                        self.call("finish")
+                    else:
+                        os.killpg(self.process.pid, signal.SIGKILL)
+                    self.process.wait(timeout=5)
+                except (RuntimeError, OSError, subprocess.TimeoutExpired):
+                    try:
+                        os.killpg(self.process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    self.process.wait(timeout=5)
+        finally:
             try:
-                self.call("stop")
-                self.call("finish")
-                self.process.wait(timeout=5)
-            except (RuntimeError, OSError, subprocess.TimeoutExpired):
-                os.killpg(self.process.pid, signal.SIGKILL)
-                self.process.wait(timeout=5)
-        self.process.stdin.close()
-        self.process.stdout.close()
+                self.process.stdin.close()
+            finally:
+                self.process.stdout.close()
 
 
 class Resources:
@@ -94,6 +111,8 @@ class Resources:
         self.initial_cpu = {}
         self.metrics = {"rssTreePeakKiB": 0, "diskPeakBytes": 0, "queuePeaks": {}, "samples": 0}
         self.thread = Thread(target=self.sample, daemon=True)
+
+    def start(self):
         self.thread.start()
 
     def sample(self):
@@ -145,7 +164,8 @@ class Resources:
 
     def close(self):
         self.done.set()
-        self.thread.join(timeout=2)
+        if self.thread.ident is not None:
+            self.thread.join(timeout=2)
         if self.thread.is_alive():
             raise RuntimeError("Resource sampler did not stop")
         self.metrics.update(
@@ -162,7 +182,17 @@ def queue(name):
 
 
 class Capture:
-    def __init__(self, output, delay_ms):
+    def __init__(self):
+        self.pipeline = None
+        self.queues = {}
+        self.branches = {}
+        self.gate = Lock()
+        self.stopped = False
+        self.stats = {"writerBuffers": 0, "writerBytes": 0, "writerWaitMs": 0, "sources": {}}
+        self.closed = False
+        self.probes = []
+
+    def open(self, output, delay_ms):
         self.pipeline = Gst.parse_launch(
             "compositor name=layout background=black ignore-inactive-pads=true max-threads=2 "
             "! video/x-raw,width=1280,height=720,framerate=15/1 "
@@ -392,6 +422,9 @@ class Capture:
             return
         with self.gate:
             self.stopped = True
+        if self.pipeline is None:
+            self.closed = True
+            return
         self.pipeline.set_state(Gst.State.NULL)
         if self.pipeline.get_state(3 * SECOND)[1] != Gst.State.NULL:
             raise RuntimeError("Writer did not reach NULL")
@@ -513,20 +546,14 @@ def inventory(root):
 
 def run_case(name, args):
     directory = args.output_dir / name
-    directory.mkdir(exist_ok=False)
     raw, final = directory / "capture.mp4", directory / "final.mp4"
-    if name == "disk-full":
-        if not args.full_root or shutil.disk_usage(args.full_root).total > 128 * 1024:
-            raise RuntimeError("disk-full needs a dedicated <=128 KiB tmpfs")
-        raw = args.full_root / ("capture-" + str(time.monotonic_ns()) + ".mp4")
+    directory_created = False
     delay = {"slow4": 4, "slow12": 12, "slow40": 40, "drain-timeout": 100}.get(name, 0)
-    fixture = Fixture(args.rtp_fixture)
-    capture = Capture(raw, delay)
-    resources = Resources(directory, capture.queues)
+    fixture = capture = resources = None
     descriptors = {}
     next_port = 42000
     timeline = []
-    result = {"case": name, "fixture": fixture.version, "writerDelayMs": delay}
+    result = {"case": name, "writerDelayMs": delay, "initializationStage": "directory"}
 
     def add(source, start=True, drop_initial_ms=0):
         nonlocal next_port
@@ -554,6 +581,23 @@ def run_case(name, args):
 
     started = time.monotonic()
     try:
+        directory.mkdir(exist_ok=False)
+        directory_created = True
+        if name == "disk-full":
+            if not args.full_root or shutil.disk_usage(args.full_root).total > 128 * 1024:
+                raise RuntimeError("disk-full needs a dedicated <=128 KiB tmpfs")
+            raw = args.full_root / ("capture-" + str(time.monotonic_ns()) + ".mp4")
+        result["initializationStage"] = "fixture"
+        fixture = Fixture()
+        fixture.open(args.rtp_fixture)
+        result["fixture"] = fixture.version
+        result["initializationStage"] = "writer"
+        capture = Capture()
+        capture.open(raw, delay)
+        result["initializationStage"] = "sampler"
+        resources = Resources(directory, capture.queues)
+        resources.start()
+        result["initializationStage"] = "complete"
         capture.play()
         if name.startswith("sync"):
             add("mic", start=False)
@@ -652,21 +696,38 @@ def run_case(name, args):
                 cleanup_errors.append({"resource": resource, "error": str(error)})
                 return None
 
-        cleanup("writer", capture.close)
-        result["writerClosed"] = bool(capture.closed)
-        writer_state = cleanup("writer-state", lambda: capture.pipeline.get_state(0)[1])
-        result["writerStopped"] = None if writer_state is None else writer_state == Gst.State.NULL
-        cleanup("fixture", fixture.close)
-        fixture_code = cleanup("fixture-state", fixture.process.poll)
-        result["fixtureStopped"] = fixture_code is not None
+        result.update(writerCreated=capture is not None, fixtureCreated=fixture is not None,
+                      samplerCreated=resources is not None, writerClosed=None, writerStopped=None,
+                      fixtureStopped=None, samplerStopped=None)
+        if capture is not None:
+            cleanup("writer", capture.close)
+            result["writerClosed"] = bool(capture.closed)
+            if capture.pipeline is not None:
+                writer_state = cleanup("writer-state", lambda: capture.pipeline.get_state(0)[1])
+                result["writerStopped"] = None if writer_state is None else writer_state == Gst.State.NULL
+            else:
+                result["writerStopped"] = bool(capture.closed)
+        fixture_code = None
+        if fixture is not None:
+            cleanup("fixture", fixture.close)
+            if fixture.process is not None:
+                fixture_code = cleanup("fixture-state", fixture.process.poll)
+                result["fixtureStopped"] = fixture_code is not None
+            else:
+                result["fixtureStopped"] = True
         result["fixtureExitCode"] = fixture_code
-        metrics = cleanup("sampler", resources.close)
-        if metrics is not None:
-            result.update(metrics)
+        if resources is not None:
+            metrics = cleanup("sampler", resources.close)
+            if metrics is not None:
+                result.update(metrics)
+            result["samplerStopped"] = not resources.thread.is_alive()
 
         def partial_output():
             files = {}
             result["partialOutput"] = files
+            if not directory_created:
+                result["partialOutput"] = {"state": "not-inspected", "reason": "case-directory-not-owned"}
+                return
 
             def inspect_file(label, path):
                 files[label] = {"state": "unknown", "bytes": None}
@@ -674,7 +735,7 @@ def run_case(name, args):
                 files[label].update(state="retained" if exists else "absent",
                                     bytes=path.stat().st_size if exists else 0)
                 if exists and result.get("status") != "measured":
-                    if result["writerStopped"] is True:
+                    if result["writerStopped"] is True or capture is None:
                         path.unlink()
                         files[label]["state"] = "removed"
                     else:
@@ -691,8 +752,9 @@ def run_case(name, args):
             result.setdefault("error", cleanup_errors[0]["error"])
             result["status"] = "failed"
         cleanup("partial-output", partial_output)
-        result.update(capture.stats)
-        result.update(samplerStopped=not resources.thread.is_alive(), cleanupErrors=cleanup_errors,
+        if capture is not None:
+            result.update(capture.stats)
+        result.update(cleanupErrors=cleanup_errors,
                       timeline=timeline, elapsedSeconds=time.monotonic() - started)
         if cleanup_errors:
             result.setdefault("error", cleanup_errors[0]["error"])

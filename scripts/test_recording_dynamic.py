@@ -48,7 +48,8 @@ class AdmissionTests(unittest.TestCase):
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="scrum122-unit-")
-        self.capture = poc.Capture(Path(self.directory.name) / "capture.mp4", 0)
+        self.capture = poc.Capture()
+        self.capture.open(Path(self.directory.name) / "capture.mp4", 0)
 
     def tearDown(self):
         self.capture.close()
@@ -90,6 +91,146 @@ class AdmissionTests(unittest.TestCase):
                 poc.inventory(Path(self.directory.name))
 
 
+class InitializationTests(unittest.TestCase):
+    def test_real_node_handshake_timeout_reaps_process_and_closes_pipes(self):
+        with tempfile.TemporaryDirectory() as root:
+            script = Path(root) / "silent.mjs"
+            script.write_text("setInterval(() => {}, 1000);\n")
+            fixture = poc.Fixture()
+            original_read = fixture.read
+            with patch.object(poc, "Fixture", return_value=fixture), \
+                    patch.object(fixture, "read", side_effect=lambda _: original_read(0.05)):
+                row = poc.run_case("zero", SimpleNamespace(output_dir=Path(root), rtp_fixture=script))
+            self.assertEqual(row["error"], "Fixture command deadline")
+            self.assertTrue(row["fixtureStopped"])
+            self.assertIsNotNone(fixture.process.poll())
+            self.assertTrue(fixture.process.stdin.closed)
+            self.assertTrue(fixture.process.stdout.closed)
+
+    def test_real_node_invalid_ready_is_reaped(self):
+        with tempfile.TemporaryDirectory() as root:
+            script = Path(root) / "invalid.mjs"
+            script.write_text('console.log(JSON.stringify({event:"wrong"})); setInterval(() => {}, 1000);\n')
+            fixture = poc.Fixture()
+            with patch.object(poc, "Fixture", return_value=fixture):
+                row = poc.run_case("zero", SimpleNamespace(output_dir=Path(root), rtp_fixture=script))
+            self.assertEqual(row["error"], "Fixture did not become ready")
+            self.assertTrue(row["fixtureStopped"])
+            self.assertIsNotNone(fixture.process.poll())
+
+    def test_spawn_failure_is_reported_without_claiming_a_writer(self):
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(poc.subprocess, "Popen", side_effect=OSError("Spawn failure")):
+                row = poc.run_case("zero", SimpleNamespace(output_dir=Path(root), rtp_fixture=Path("stub")))
+            self.assertEqual(row["error"], "Spawn failure")
+            self.assertTrue(row["fixtureStopped"])
+            self.assertFalse(row["writerCreated"])
+
+    def test_handshake_cleanup_failure_keeps_original_and_closes_pipes(self):
+        with tempfile.TemporaryDirectory() as root:
+            process = Mock(pid=1234)
+            process.poll.return_value = None
+            with patch.object(poc.subprocess, "Popen", return_value=process), \
+                    patch.object(poc.Fixture, "read", side_effect=RuntimeError("Handshake timeout")), \
+                    patch.object(poc.os, "killpg", side_effect=PermissionError("Kill denied")):
+                row = poc.run_case("zero", SimpleNamespace(output_dir=Path(root), rtp_fixture=Path("stub")))
+            self.assertEqual(row["error"], "Handshake timeout")
+            self.assertEqual(row["cleanupErrors"][0]["error"], "Kill denied")
+            self.assertFalse(row["fixtureStopped"])
+            process.stdin.close.assert_called_once()
+            process.stdout.close.assert_called_once()
+
+    def test_existing_case_directory_is_not_modified(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "zero"
+            directory.mkdir()
+            (directory / "capture.mp4").write_bytes(b"existing")
+            row = poc.run_case("zero", SimpleNamespace(output_dir=Path(root), rtp_fixture=Path("stub")))
+            self.assertEqual(row["status"], "failed")
+            self.assertEqual(row["partialOutput"]["state"], "not-inspected")
+            self.assertEqual((directory / "capture.mp4").read_bytes(), b"existing")
+
+    def test_handshake_timeout_closes_spawned_process_and_pipes_and_persists(self):
+        with tempfile.TemporaryDirectory() as root:
+            process = Mock(pid=1234)
+            process.poll.side_effect = [None, 0]
+            with patch.object(poc.subprocess, "Popen", return_value=process), \
+                    patch.object(poc.Fixture, "read", side_effect=RuntimeError("Handshake timeout")), \
+                    patch.object(poc.os, "killpg") as kill, \
+                    patch.object(poc, "inventory", return_value={}), patch.object(poc, "emit"), \
+                    patch("sys.argv", ["poc", "--output-dir", str(Path(root) / "run"), "--cases", "zero"]):
+                with self.assertRaises(SystemExit):
+                    poc.main()
+            kill.assert_called_once_with(1234, poc.signal.SIGKILL)
+            process.wait.assert_called_once_with(timeout=5)
+            process.stdin.close.assert_called_once()
+            process.stdout.close.assert_called_once()
+            row = json.loads((Path(root) / "run/results.json").read_text())[0]
+            self.assertEqual(row["error"], "Handshake timeout")
+            self.assertEqual(row["initializationStage"], "fixture")
+            self.assertTrue(row["fixtureStopped"])
+            self.assertFalse(row["writerCreated"])
+            self.assertIsNone(row["writerStopped"])
+
+    def test_capture_constructor_failure_closes_fixture_and_persists(self):
+        with tempfile.TemporaryDirectory() as root:
+            fixture = Mock(version={"event": "ready"})
+            fixture.process.poll.return_value = 0
+            with patch.object(poc, "Fixture", return_value=fixture), \
+                    patch.object(poc, "Capture", side_effect=RuntimeError("Capture constructor failure")), \
+                    patch.object(poc, "inventory", return_value={}), patch.object(poc, "emit"), \
+                    patch("sys.argv", ["poc", "--output-dir", str(Path(root) / "run"), "--cases", "zero"]):
+                with self.assertRaises(SystemExit):
+                    poc.main()
+            fixture.close.assert_called_once()
+            row = json.loads((Path(root) / "run/results.json").read_text())[0]
+            self.assertEqual(row["error"], "Capture constructor failure")
+            self.assertTrue(row["fixtureStopped"])
+            self.assertFalse(row["samplerCreated"])
+
+    def test_partial_writer_open_failure_closes_writer_and_fixture(self):
+        with tempfile.TemporaryDirectory() as root:
+            fixture = Mock(version={"event": "ready"})
+            fixture.process.poll.return_value = 0
+            capture = poc.Capture()
+            pipeline = Mock()
+            pipeline.get_state.return_value = (None, poc.Gst.State.NULL, None)
+
+            def fail_open(*_):
+                capture.pipeline = pipeline
+                (Path(root) / "zero/capture.mp4").write_bytes(b"partial")
+                raise RuntimeError("Writer initialization failure")
+
+            with patch.object(poc, "Fixture", return_value=fixture), \
+                    patch.object(poc, "Capture", return_value=capture), \
+                    patch.object(capture, "open", side_effect=fail_open):
+                row = poc.run_case("zero", SimpleNamespace(output_dir=Path(root), rtp_fixture=Path("stub")))
+            self.assertEqual(row["error"], "Writer initialization failure")
+            self.assertTrue(row["writerClosed"])
+            self.assertTrue(row["fixtureStopped"])
+            self.assertTrue(row["partialRemoved"])
+            pipeline.set_state.assert_called_with(poc.Gst.State.NULL)
+
+    def test_sampler_start_failure_closes_all_allocated_resources(self):
+        with tempfile.TemporaryDirectory() as root:
+            fixture = Mock(version={"event": "ready"})
+            fixture.process.poll.return_value = 0
+            capture = Mock(closed=True, stats={}, queues={})
+            capture.pipeline.get_state.return_value = (None, poc.Gst.State.NULL, None)
+            sampler = Mock()
+            sampler.start.side_effect = RuntimeError("Thread start failure")
+            sampler.close.return_value = {}
+            sampler.thread.is_alive.return_value = False
+            with patch.object(poc, "Fixture", return_value=fixture), \
+                    patch.object(poc, "Capture", return_value=capture), \
+                    patch.object(poc, "Resources", return_value=sampler):
+                row = poc.run_case("zero", SimpleNamespace(output_dir=Path(root), rtp_fixture=Path("stub")))
+            self.assertEqual(row["error"], "Thread start failure")
+            capture.close.assert_called_once()
+            fixture.close.assert_called_once()
+            sampler.close.assert_called_once()
+
+
 class TeardownTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="scrum122-teardown-")
@@ -103,6 +244,7 @@ class TeardownTests(unittest.TestCase):
         self.resources = Mock()
         self.resources.close.return_value = {"samples": 1}
         self.resources.thread.is_alive.return_value = False
+        self.capture.open.side_effect = self.fake_capture
 
     def tearDown(self):
         self.directory.cleanup()
@@ -113,7 +255,7 @@ class TeardownTests(unittest.TestCase):
 
     def run_case(self):
         with patch.object(poc, "Fixture", return_value=self.fixture), \
-                patch.object(poc, "Capture", side_effect=self.fake_capture), \
+                patch.object(poc, "Capture", return_value=self.capture), \
                 patch.object(poc, "Resources", return_value=self.resources):
             return poc.run_case("zero", SimpleNamespace(output_dir=self.root, rtp_fixture=Path("stub")))
 
@@ -169,7 +311,7 @@ class TeardownTests(unittest.TestCase):
     def test_main_persists_failed_teardown_before_nonzero_exit(self):
         output = self.root / "run"
         with patch.object(poc, "Fixture", return_value=self.fixture), \
-                patch.object(poc, "Capture", side_effect=self.fake_capture), \
+                patch.object(poc, "Capture", return_value=self.capture), \
                 patch.object(poc, "Resources", return_value=self.resources), \
                 patch.object(poc, "inventory", return_value={}), \
                 patch.object(poc, "emit"), \
