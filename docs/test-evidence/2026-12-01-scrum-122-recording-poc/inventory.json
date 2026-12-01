@@ -1,0 +1,33 @@
+{
+  "event": "inventory",
+  "os": "Debian GNU/Linux 12 (bookworm)",
+  "arch": "x86_64",
+  "python": "3.11.2",
+  "uid": 1000,
+  "gstreamer": "GStreamer 1.22.0",
+  "plugins": {
+    "rtpbin": { "plugin": "rtpmanager", "version": "1.22.0" },
+    "udpsrc": { "plugin": "udp", "version": "1.22.0" },
+    "rtpvp8depay": { "plugin": "rtp", "version": "1.22.0" },
+    "rtpopusdepay": { "plugin": "rtp", "version": "1.22.0" },
+    "vp8dec": { "plugin": "vpx", "version": "1.22.0" },
+    "opusdec": { "plugin": "opus", "version": "1.22.0" },
+    "compositor": { "plugin": "compositor", "version": "1.22.0" },
+    "audiomixer": { "plugin": "audiomixer", "version": "1.22.0" },
+    "x264enc": { "plugin": "x264", "version": "1.22.0" },
+    "h264parse": { "plugin": "videoparsersbad", "version": "1.22.0" },
+    "avenc_aac": { "plugin": "libav", "version": "1.22.0" },
+    "aacparse": { "plugin": "audioparsers", "version": "1.22.0" },
+    "mp4mux": { "plugin": "isomp4", "version": "1.22.0" },
+    "filesink": { "plugin": "coreelements", "version": "1.22.0" },
+    "videotestsrc": { "plugin": "videotestsrc", "version": "1.22.0" },
+    "audiotestsrc": { "plugin": "audiotestsrc", "version": "1.22.0" }
+  },
+  "ffmpeg": "ffmpeg version 5.1.9-0+deb12u1 Copyright (c) 2000-2026 the FFmpeg developers",
+  "outputFreeBytes": 160180764672,
+  "configuredVideoKbps": 2000,
+  "configuredAudioBps": 128000,
+  "queueMaxBytesEach": 8388608,
+  "cgroupMemoryMax": "1073741824",
+  "cgroupCpuMax": "200000 100000"
+}
