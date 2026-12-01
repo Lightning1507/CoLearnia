@@ -1,0 +1,60 @@
+.ws-invitations {
+  padding: 12px;
+  border-bottom: 1px solid var(--workspace-border);
+  overflow-wrap: anywhere;
+}
+.ws-invitations button {
+  margin: 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 8px;
+  background: var(--ws-raised);
+  color: inherit;
+  cursor: pointer;
+}
+.ws-invitations button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.ws-invitations button:focus-visible,
+.ws-invitations input:focus-visible {
+  outline: 3px solid var(--cl-color-focus-ring);
+  outline-offset: 2px;
+}
+.ws-invitations label {
+  display: grid;
+  gap: 6px;
+  margin-block: 12px;
+}
+.ws-invitations input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  background: var(--ws-raised);
+  color: inherit;
+  border: 1px solid var(--workspace-border);
+  border-radius: 8px;
+}
+.ws-admin-tabs {
+  display: flex;
+  gap: 8px;
+  padding: 12px;
+  border-bottom: 1px solid var(--workspace-border);
+}
+.ws-admin-tabs button {
+  flex: 1;
+  border: 1px solid var(--workspace-border);
+  border-radius: 8px;
+  padding: 8px;
+  background: var(--ws-raised);
+  color: inherit;
+  cursor: pointer;
+}
+.ws-admin-tabs button[aria-pressed='true'] {
+  border-color: var(--cl-color-focus-ring);
+  font-weight: 600;
+}
+.ws-admin-tabs button:focus-visible {
+  outline: 3px solid var(--cl-color-focus-ring);
+  outline-offset: 2px;
+}

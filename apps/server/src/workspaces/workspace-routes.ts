@@ -1,3 +1,5 @@
+import { installInvitationRoutes } from './invitation-routes.js';
+import type { createInvitationService } from './invitation-service.js';
 import { Router } from 'express';
 import { installMemberRoutes } from './member-routes.js';
 import type { createMemberService } from './member-service.js';
@@ -50,6 +52,7 @@ export function createWorkspaceRouter(
     >,
   createChannel?: ReturnType<typeof createChannelCreator>,
   members?: ReturnType<typeof createMemberService>,
+  invitations?: ReturnType<typeof createInvitationService>,
 ) {
   const router = Router();
   router.use((_req, res, next) => {
@@ -58,6 +61,7 @@ export function createWorkspaceRouter(
   });
   if (createChannel) installChannelCreationRoute(router, auth, createChannel);
   if (members) installMemberRoutes(router, auth, members);
+  if (invitations) installInvitationRoutes(router, auth, invitations);
   for (const mode of ['content', 'manage'] as const) {
     const list = mode === 'content' ? access?.listChannels : access?.listManagedChannels;
     if (!list) continue;
