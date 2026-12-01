@@ -1,0 +1,37 @@
+{
+  "case": "zero",
+  "fixture": {
+    "event": "ready"
+  },
+  "writerDelayMs": 0,
+  "status": "failed",
+  "error": "Original capture failure",
+  "writerClosed": false,
+  "writerStopped": false,
+  "fixtureStopped": true,
+  "fixtureExitCode": 0,
+  "samples": 1,
+  "partialOutput": {
+    "raw": {
+      "state": "retained",
+      "bytes": 7,
+      "reason": "writer-stop-unconfirmed"
+    },
+    "final": {
+      "state": "absent",
+      "bytes": 0
+    }
+  },
+  "partialBytes": 7,
+  "partialRemoved": false,
+  "samplerStopped": true,
+  "cleanupErrors": [
+    {
+      "resource": "writer",
+      "error": "Writer did not reach NULL"
+    }
+  ],
+  "timeline": [],
+  "elapsedSeconds": 0.0004926869996779715,
+  "evidenceKind": "stub-injection; not native writer NULL failure"
+}

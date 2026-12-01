@@ -1,0 +1,32 @@
+{
+  "case": "zero",
+  "writerDelayMs": 0,
+  "initializationStage": "fixture",
+  "status": "failed",
+  "error": "Fixture command deadline",
+  "writerCreated": false,
+  "fixtureCreated": true,
+  "samplerCreated": false,
+  "writerClosed": null,
+  "writerStopped": null,
+  "fixtureStopped": true,
+  "samplerStopped": null,
+  "fixtureExitCode": -9,
+  "partialOutput": {
+    "raw": {
+      "state": "absent",
+      "bytes": 0
+    },
+    "final": {
+      "state": "absent",
+      "bytes": 0
+    }
+  },
+  "partialBytes": 0,
+  "partialRemoved": true,
+  "cleanupErrors": [],
+  "timeline": [],
+  "elapsedSeconds": 0.054944532000007484,
+  "evidenceKind": "real Node process; forced 50ms handshake timeout; no recording media",
+  "fixturePipesClosed": true
+}

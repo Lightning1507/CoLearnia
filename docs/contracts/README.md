@@ -1,5 +1,7 @@
 # Contracts
 
+**Host tạm/hoàn quyền (SCRUM-126):** [disconnect, chuỗi kế vị, authority và cleanup](host-succession.md); dùng lifecycle/CAS chung với chuyển host chính thức.
+
 Link mời Workspace: [quản trị link, receipt và bàn giao SCRUM-101](workspace-invitations.md) — SCRUM-100.
 
 **Vòng đời ACTIVITY (SCRUM-129):** [start/cancel, self-return/rejoin, cleanup và projection round](activity-lifecycle.md). Scheduler tự kết thúc lượt ở SCRUM-130.
@@ -61,6 +63,8 @@ REST error: `{ error: { code, message }, requestId }`. Không gửi raw database
 [Gửi tin, lịch sử và subscribe kênh TEXT (SCRUM-40)](text-messaging.md) cung cấp schema và fixture cho tin văn bản, trang lịch sử và tải bù, cùng payload socket.
 
 [Bàn giao bản ghi MAIN giữa M3 và M2 (SCRUM-37)](recording-sink.md) mô tả reserve, writer, finalize và xử lý lỗi/hủy để review trước PoC tích hợp.
+
+[Interface và runner PoC MAIN động (SCRUM-122)](recording-dynamic-poc.md): input cut độc lập muxer, RTP nguồn động, profile MP4/marker và giới hạn bằng chứng trước khi tích hợp M2/M4.
 
 Nguồn nghiệp vụ: [messaging](../product/messaging.md); nguồn scope: CHAT-01/02/03, FILE-01 và HELP-01 trong [scope](../product/scope.md). Đây là danh mục thiết kế, không khẳng định schemas/handlers đã tồn tại.
 
