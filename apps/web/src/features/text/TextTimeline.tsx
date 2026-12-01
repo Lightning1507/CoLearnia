@@ -1,10 +1,18 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   textMessageMaxCodePoints,
+  textAttachmentMaxCount,
   textMessageSendBodySchema,
   type TextHistoryMessage,
 } from '@colearnia/contracts';
-import { mergeTextMessage, newTextIntent, type OutgoingText } from './text-intent';
+import {
+  matchesTextIntent,
+  mergeTextMessage,
+  newTextIntent,
+  type OutgoingText,
+} from './text-intent';
+import type { createTextAttachmentApi } from './text-attachment-api';
+import { useTextAttachments } from './useTextAttachments';
 import { createTextFixture, type FixtureSendMode, type TextPort } from './text-fixture';
 import { useStore } from 'zustand';
 import { createTextMemory, emptyConversation } from './text-memory';
@@ -32,6 +40,7 @@ export function TextTimeline({
   memory,
   scope = 'fixture',
   onLoadOlder,
+  attachmentApi,
 }: {
   port: TextPort;
   senderId: string;
@@ -43,13 +52,15 @@ export function TextTimeline({
   memory?: ReturnType<typeof createTextMemory>;
   scope?: string;
   onLoadOlder?: () => void;
+  attachmentApi?: ReturnType<typeof createTextAttachmentApi>;
 }) {
   const [fallbackMemory] = useState(createTextMemory);
   const conversation = memory ?? fallbackMemory;
-  const { draft, outbox } = useStore(
-    conversation.store,
-    (records) => records.get(scope) ?? emptyConversation,
-  );
+  const {
+    draft,
+    outbox,
+    attachments: attachmentDraft,
+  } = useStore(conversation.store, (records) => records.get(scope) ?? emptyConversation);
   const [messages, setMessages] = useState<TextHistoryMessage[]>([]);
   const [historyState, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const state = projection ? 'ready' : historyState;
@@ -60,6 +71,14 @@ export function TextTimeline({
   const visibleDraftNotice = useTransientNotice(draftNotice);
   const draftLength = [...draft].length;
   const composerId = useId();
+  const attachments = useTextAttachments(
+    conversation,
+    scope,
+    attachmentDraft,
+    attachmentApi,
+    visible && connected && state === 'ready',
+  );
+  const attachmentsReady = attachments.entries.every(({ state }) => state === 'staged');
   const input = useRef<HTMLTextAreaElement>(null);
   const history = useRef<HTMLDivElement>(null);
   const followingLatest = useRef(true);
@@ -88,11 +107,16 @@ export function TextTimeline({
   // Resolve an outbox row when the committed event wins the race with its ACK.
   useEffect(() => {
     if (!projection) return;
-    const committed = new Set(
-      projection.filter((row) => row.senderId === senderId).map((row) => row.clientMessageId),
+    const committed = new Map(
+      projection
+        .filter((row) => row.senderId === senderId)
+        .map((row) => [row.clientMessageId, row]),
     );
     conversation.update(scope, (current) => {
-      const pending = current.outbox.filter((row) => !committed.has(row.payload.clientMessageId));
+      const pending = current.outbox.filter((row) => {
+        const message = committed.get(row.payload.clientMessageId);
+        return !message || !matchesTextIntent(message, row.payload);
+      });
       return pending.length === current.outbox.length ? current : { ...current, outbox: pending };
     });
   }, [conversation, projection, scope, senderId]);
@@ -129,7 +153,7 @@ export function TextTimeline({
     const key = intent.payload.clientMessageId;
     if (!signal || signal.aborted || sending.current.has(key)) return;
     sending.current.add(key);
-    function updateIntent(next: 'sending' | 'failed' | 'confirmed') {
+    function updateIntent(next: 'sending' | 'failed' | 'confirmed', error?: string) {
       conversation.update(scope, (current) => {
         if (!current.outbox.some((row) => row.payload.clientMessageId === key)) return current;
         const outbox = current.outbox.flatMap((row) =>
@@ -137,7 +161,14 @@ export function TextTimeline({
             ? [row]
             : next === 'confirmed'
               ? []
-              : [{ ...row, status: next }],
+              : [
+                  {
+                    payload: row.payload,
+                    status: next,
+                    ...(row.attachmentNames && { attachmentNames: row.attachmentNames }),
+                    ...(error && { error }),
+                  },
+                ],
         );
         return { ...current, outbox };
       });
@@ -148,11 +179,21 @@ export function TextTimeline({
     try {
       const message = await port.send(intent.payload, signal);
       if (signal.aborted) return;
+      if (!matchesTextIntent(message, intent.payload))
+        throw new Error('Unexpected message receipt');
       if (!projection) setMessages((rows) => mergeTextMessage(rows, message));
       updateIntent('confirmed');
-    } catch {
+    } catch (error) {
       if (signal.aborted) return;
-      updateIntent('failed');
+      updateIntent(
+        'failed',
+        intent.attachmentNames &&
+          error instanceof Error &&
+          'code' in error &&
+          error.code === 'CONFLICT'
+          ? error.message
+          : undefined,
+      );
     } finally {
       signal.removeEventListener('abort', interrupted);
       sending.current.delete(key);
@@ -163,7 +204,12 @@ export function TextTimeline({
   }
 
   function submit() {
-    if (!connected || state !== 'ready') return;
+    if (!connected || state !== 'ready' || !attachmentsReady) return;
+    const staged = attachments.entries.flatMap(({ staged }) => (staged ? [staged] : []));
+    if (staged.some(({ expiresAt }) => Date.parse(expiresAt) <= Date.now())) {
+      setValidation('Tệp tạm đã hết hạn. Hãy bỏ tệp hết hạn và chọn lại.');
+      return;
+    }
     const valid = textMessageSendBodySchema.safeParse({
       text: draft,
       clientMessageId: '00000000-0000-4000-8000-000000000001',
@@ -173,7 +219,7 @@ export function TextTimeline({
       input.current?.focus();
       return;
     }
-    const intent = newTextIntent(draft);
+    const intent = newTextIntent(draft, staged);
     conversation.update(scope, (current) => ({ draft: '', outbox: [...current.outbox, intent] }));
     setDraftNotice('');
     setValidation('');
@@ -276,6 +322,18 @@ export function TextTimeline({
                         </time>
                       </div>
                       <p>{message.text}</p>
+                      {message.attachments && (
+                        <ul className="text-attachment-list" aria-label="Tệp đính kèm">
+                          {message.attachments.map((file) => (
+                            <li key={file.fileId}>
+                              {file.originalName}{' '}
+                              <small>
+                                · {Math.ceil(file.byteSize / 1024).toLocaleString('vi-VN')} KB
+                              </small>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
                   </li>
                 );
@@ -288,18 +346,25 @@ export function TextTimeline({
                   <div>
                     <strong>{displayName}</strong>
                     <p>{intent.payload.text}</p>
+                    {intent.attachmentNames && (
+                      <ul className="text-attachment-list" aria-label="Tệp đang gửi">
+                        {intent.attachmentNames.map((name, index) => (
+                          <li key={intent.payload.attachmentIds?.[index]}>{name}</li>
+                        ))}
+                      </ul>
+                    )}
                     <div className="text-send-state" role="status">
                       {intent.status === 'sending' ? (
                         'Đang gửi…'
                       ) : (
                         <>
-                          <span>Chưa nhận được xác nhận gửi.</span>
+                          <span>{intent.error ?? 'Chưa nhận được xác nhận gửi.'}</span>
                           <button disabled={!connected} onClick={() => void send(intent)}>
                             Thử gửi lại
                           </button>
                           <button
                             onClick={() => {
-                              if (draft.length > 0) {
+                              if (draft.length > 0 || attachments.entries.length > 0) {
                                 setDraftNotice(
                                   'Bạn đang có bản nháp. Hãy gửi hoặc xóa nháp trước khi soạn từ tin lỗi.',
                                 );
@@ -314,6 +379,23 @@ export function TextTimeline({
                           >
                             Soạn tin mới từ nội dung này
                           </button>
+                          {intent.attachmentNames && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                conversation.update(scope, (current) => ({
+                                  ...current,
+                                  outbox: current.outbox.filter(
+                                    (row) =>
+                                      row.payload.clientMessageId !==
+                                      intent.payload.clientMessageId,
+                                  ),
+                                }))
+                              }
+                            >
+                              Bỏ lượt gửi này
+                            </button>
+                          )}
                         </>
                       )}
                     </div>
@@ -331,6 +413,75 @@ export function TextTimeline({
           submit();
         }}
       >
+        {(attachmentApi || attachments.entries.length > 0) && (
+          <div className="text-attachments">
+            <label htmlFor={`${composerId}-files`}>Đính kèm tệp</label>
+            <input
+              id={`${composerId}-files`}
+              type="file"
+              accept=".jpg,.jpeg,.png,.webp,.pdf,.txt"
+              disabled={
+                state !== 'ready' ||
+                !connected ||
+                attachments.availability !== 'ready' ||
+                attachments.busy ||
+                attachments.entries.length >= textAttachmentMaxCount
+              }
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                if (file) attachments.add(file);
+                event.currentTarget.value = '';
+                setValidation('');
+              }}
+            />
+            {attachments.availability !== 'ready' && (
+              <small role="status">
+                {attachments.availability === 'checking'
+                  ? 'Đang kiểm tra trạng thái tải tệp…'
+                  : 'Tải tệp hiện chưa khả dụng.'}
+              </small>
+            )}
+            {attachments.entries.length > 0 && (
+              <ul className="text-attachment-list" aria-label="Tệp đã chọn">
+                {attachments.entries.map((entry) => (
+                  <li key={entry.id}>
+                    <span>{entry.name}</span>{' '}
+                    <small role="status">
+                      {entry.state === 'staged'
+                        ? 'Sẵn sàng gửi'
+                        : entry.state === 'uploading'
+                          ? `Đang tải ${entry.progress}%`
+                          : entry.state === 'pending'
+                            ? 'Máy chủ đang xử lý tệp'
+                            : (entry.message ?? 'Tệp tạm không còn dùng được')}
+                    </small>{' '}
+                    {(entry.state === 'pending' || entry.state === 'failed') && (
+                      <button
+                        type="button"
+                        disabled={
+                          attachments.busy || !connected || attachments.availability !== 'ready'
+                        }
+                        onClick={() => attachments.retry(entry)}
+                      >
+                        Kiểm tra lại
+                      </button>
+                    )}{' '}
+                    <button
+                      type="button"
+                      disabled={entry.state === 'uploading'}
+                      onClick={() => {
+                        attachments.remove(entry.id);
+                        setValidation('');
+                      }}
+                    >
+                      Bỏ tệp
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
         <div className="text-composer-row">
           <label className="sr-only" htmlFor={composerId}>
             Tin nhắn mới
@@ -364,7 +515,7 @@ export function TextTimeline({
           <button
             type="submit"
             aria-label="Gửi tin nhắn"
-            disabled={state !== 'ready' || !connected || !draft.trim()}
+            disabled={state !== 'ready' || !connected || !draft.trim() || !attachmentsReady}
           >
             Gửi tin
           </button>

@@ -1,12 +1,28 @@
 import { z } from 'zod';
 import { displayNameSchema } from './auth.js';
 import { apiResponseSchema, commandAckSchema, requestIdSchema } from './common.js';
+import { stagedAttachmentSchema } from './file-upload.js';
 import { channelParamsSchema, workspaceDocumentIdSchema } from './workspace.js';
 
 export const textMessageMaxCodePoints = 4000;
 export const textHistoryMaxLimit = 50;
 export const textHistoryDefaultLimit = 30;
 export const textSenderNamesHeader = 'X-CoLearnia-Text-Sender-Names';
+export const textAttachmentsHeader = 'X-CoLearnia-Text-Attachments';
+export const textAttachmentMaxCount = 4;
+export const textAttachmentSchema = stagedAttachmentSchema
+  .pick({
+    fileId: true,
+    originalName: true,
+    mimeType: true,
+    byteSize: true,
+  })
+  .extend({ originalName: z.string().min(1).max(180) });
+export const textAttachmentIdsSchema = z
+  .array(workspaceDocumentIdSchema.transform((id) => id.toLowerCase()))
+  .min(1)
+  .max(textAttachmentMaxCount)
+  .refine((ids) => new Set(ids).size === ids.length, 'Expected unique file IDs');
 
 // Preserve the submitted text, including whitespace around nonblank content.
 const messageTextSchema = z.string().refine((value) => {
@@ -43,6 +59,7 @@ export const textMessageScopeSchema = textChannelScopeSchema.extend({
 export const textMessageSendBodySchema = z.strictObject({
   clientMessageId: z.uuid().transform((value) => value.toLowerCase()),
   text: messageTextSchema,
+  attachmentIds: textAttachmentIdsSchema.optional(),
   rootMessageId: workspaceDocumentIdSchema.optional(),
 });
 export const textMessageSendInputSchema = z.strictObject({
@@ -58,6 +75,7 @@ export const textHistoryMessageSchema = textMessageScopeSchema
     senderDisplayName: displayNameSchema.optional(),
     clientMessageId: z.uuid(),
     text: messageTextSchema,
+    attachments: z.array(textAttachmentSchema).min(1).max(textAttachmentMaxCount).optional(),
     createdAt: z.iso.datetime(),
     replyCount: z.number().int().nonnegative().optional(),
     commitSeq: committedSequenceSchema.optional(),

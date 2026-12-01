@@ -92,7 +92,9 @@ export function createRealtime(
       const untrack = connections?.track(auth, () => socket.disconnect(true));
       if (untrack) socket.once('disconnect', untrack);
       const includeSenderNames = socket.handshake.auth?.textSenderNames === true;
-      if (textSend) socket.on('message.send', textSend(auth, includeSenderNames));
+      const includeAttachments = socket.handshake.auth?.textAttachments === true;
+      if (textSend)
+        socket.on('message.send', textSend(auth, includeSenderNames, includeAttachments));
       if (textSync) {
         const sync = textSync(
           auth,
@@ -107,7 +109,11 @@ export function createRealtime(
               const parsed = textMessageCreatedEventSchema.parse(payload);
               socket.volatile.emit(event, {
                 ...parsed,
-                message: textMessageForClient(parsed.message, includeSenderNames),
+                message: textMessageForClient(
+                  parsed.message,
+                  includeSenderNames,
+                  includeAttachments,
+                ),
               });
             } else
               socket.volatile.emit(event, textConversationInvalidatedEventSchema.parse(payload));

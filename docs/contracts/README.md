@@ -1,5 +1,7 @@
 # Contracts
 
+**Vòng đời ACTIVITY (SCRUM-129):** [start/cancel, self-return/rejoin, cleanup và projection round](activity-lifecycle.md). Scheduler tự kết thúc lượt ở SCRUM-130.
+
 **Chuyển host trực tiếp (SCRUM-125):** [socket command, role cleanup, CAS và projection](host-transfer.md). Kế vị tự động tiếp tục ở SCRUM-126; UI chọn host ở SCRUM-120.
 
 **Workspace members (SCRUM-102):** [list/role/kick, receipt và cold deny](workspace-members.md); [provision/test runbook](../runbooks/workspace-members.md). Dùng shared policy/coordinator/revocation, có API/UI ứng dụng; còn review M4/M2 và evidence browser/consumer theo runbook.

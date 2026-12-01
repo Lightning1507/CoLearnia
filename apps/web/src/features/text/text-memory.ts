@@ -1,8 +1,19 @@
 import { createContext, useContext } from 'react';
 import { createStore } from 'zustand/vanilla';
 import type { OutgoingText } from './text-intent';
+import type { StagedAttachment } from '@colearnia/contracts';
 
-type ConversationDraft = { draft: string; outbox: OutgoingText[] };
+export type UploadDraft = {
+  id: string;
+  name: string;
+  file?: File | undefined;
+  state: 'uploading' | 'pending' | 'failed' | 'expired' | 'staged';
+  progress: number;
+  staged?: StagedAttachment;
+  message?: string;
+};
+
+type ConversationDraft = { draft: string; outbox: OutgoingText[]; attachments?: UploadDraft[] };
 export const emptyConversation: ConversationDraft = { draft: '', outbox: [] };
 
 export function createTextMemory() {
@@ -15,7 +26,7 @@ export function createTextMemory() {
         const next = apply(previous);
         if (previous === next) return current;
         const records = new Map(current);
-        if (next.draft || next.outbox.length) records.set(key, next);
+        if (next.draft || next.outbox.length || next.attachments?.length) records.set(key, next);
         else records.delete(key);
         return records;
       }, true);

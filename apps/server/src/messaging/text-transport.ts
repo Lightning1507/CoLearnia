@@ -7,12 +7,14 @@ import {
   textMessageSendBodySchema,
   textMessageSendInputSchema,
   textSenderNamesHeader,
+  textAttachmentsHeader,
   textConversationSubscribeInputSchema,
   textConversationUnsubscribeInputSchema,
 } from '@colearnia/contracts';
 import type { AuthenticatedContext, TextHistoryMessage } from '@colearnia/contracts';
 import { authFailure, requireVerifiedSession } from '../auth/http-auth.js';
 import type { AuthResponse, createHttpAuth } from '../auth/http-auth.js';
+import { UploadError } from '../files/upload-error.js';
 import { logger } from '../lib/logger.js';
 import { textErrorCode } from './text-service.js';
 import type { createTextService } from './text-service.js';
@@ -23,10 +25,12 @@ type Service = ReturnType<typeof createTextService>;
 export function textMessageForClient<T extends TextHistoryMessage>(
   message: T,
   includeSenderNames: boolean,
+  includeAttachments = false,
 ): T {
-  if (includeSenderNames) return message;
+  if (includeSenderNames && includeAttachments) return message;
   const legacyMessage = { ...message };
-  delete legacyMessage.senderDisplayName;
+  if (!includeSenderNames) delete legacyMessage.senderDisplayName;
+  if (!includeAttachments) delete legacyMessage.attachments;
   return legacyMessage;
 }
 export type TextSocketEvents = {
@@ -41,7 +45,10 @@ function failure(error: unknown, requestId?: string) {
     AUTH_REQUIRED: 'Phiên đăng nhập không hợp lệ.',
     NOT_FOUND: 'Không tìm thấy kênh hoặc hội thoại.',
     FORBIDDEN: 'Bạn không có quyền đọc nội dung kênh.',
-    CONFLICT: 'Mã gửi lại đã được dùng với nội dung khác.',
+    CONFLICT:
+      error instanceof UploadError
+        ? 'Tệp tạm không còn dùng được. Hãy chọn tệp lại nếu chưa gửi.'
+        : 'Mã gửi lại đã được dùng với nội dung khác.',
     VALIDATION_ERROR: 'Yêu cầu tin nhắn không hợp lệ.',
     PAYLOAD_TOO_LARGE: 'Nội dung gửi vượt giới hạn.',
     SERVER_BUSY: 'Máy chủ đang bận.',
@@ -68,15 +75,16 @@ export function createTextRouter(auth: ReturnType<typeof createHttpAuth>, servic
     if (!actor) return;
     try {
       const { channelId } = channelParamsSchema.parse(req.params);
-      const data = await service.send(
-        actor.context,
-        channelId.toLowerCase(),
-        textMessageSendBodySchema.parse(req.body),
-      );
+      const body = textMessageSendBodySchema.parse(req.body);
+      const data = await service.send(actor.context, channelId.toLowerCase(), body);
       res.status(data.outcome === 'created' ? 201 : 200).json({
         data: {
           ...data,
-          message: textMessageForClient(data.message, req.get(textSenderNamesHeader) === '1'),
+          message: textMessageForClient(
+            data.message,
+            req.get(textSenderNamesHeader) === '1',
+            Boolean(body.attachmentIds) || req.get(textAttachmentsHeader) === '1',
+          ),
         },
         requestId: res.locals.requestId,
       });
@@ -102,6 +110,7 @@ export function createTextRouter(auth: ReturnType<typeof createHttpAuth>, servic
           channelId.toLowerCase(),
           query,
           req.get(textSenderNamesHeader) === '1',
+          req.get(textAttachmentsHeader) === '1',
         );
         res.json({ data, requestId: res.locals.requestId });
       } catch (error) {
@@ -186,6 +195,7 @@ export function createTextSocketSend(service: Service) {
   return (
       actor: AuthenticatedContext,
       includeSenderNames = false,
+      includeAttachments = false,
     ): TextSocketEvents['message.send'] =>
     async (input, reply) => {
       if (typeof reply !== 'function') return;
@@ -207,7 +217,14 @@ export function createTextSocketSend(service: Service) {
       try {
         const data = await service.send(actor, channelId.toLowerCase(), body);
         reply({
-          data: { ...data, message: textMessageForClient(data.message, includeSenderNames) },
+          data: {
+            ...data,
+            message: textMessageForClient(
+              data.message,
+              includeSenderNames,
+              includeAttachments || Boolean(body.attachmentIds),
+            ),
+          },
           requestId,
         });
       } catch (error) {
