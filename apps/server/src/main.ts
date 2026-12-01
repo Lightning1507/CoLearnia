@@ -1,3 +1,4 @@
+import { createPrivateAccessService } from './workspaces/private-access-service.js';
 import { createInvitationService } from './workspaces/invitation-service.js';
 import { invitationKeys } from './workspaces/invitation-crypto.js';
 import { createServer } from 'node:http';
@@ -209,9 +210,23 @@ const members = config.SESSION_SECRET
       cursorSecret: config.SESSION_SECRET,
     })
   : undefined;
+const privateAccess = config.SESSION_SECRET
+  ? createPrivateAccessService({
+      database,
+      coordinator: operationCoordinator,
+      access: workspaceAccess,
+      revocations: accessRevocations,
+      indexesReady: () => canUseAuthIndexes() && workspaceIndexesReady,
+      cursorSecret: config.SESSION_SECRET,
+    })
+  : undefined;
 const memberRecovery = setInterval(() => {
   if (members && workspaceIndexesReady && !stopping)
     void members.recover().catch(() => logger.warn('Member reconciliation remains pending.'));
+  if (privateAccess && workspaceIndexesReady && !stopping)
+    void privateAccess
+      .recover()
+      .catch(() => logger.warn('PRIVATE access reconciliation remains pending.'));
 }, 15_000).unref();
 let invitationConfig;
 try {
@@ -246,6 +261,7 @@ const workspaceRouter = httpAuth
       }),
       members,
       invitations,
+      privateAccess,
     )
   : undefined;
 const httpServer = createServer(
@@ -323,6 +339,14 @@ async function start() {
       logger.warn(
         'Member mutation preflight could not be confirmed; member API remains unavailable.',
       );
+    }
+  }
+  if (workspaceIndexesReady && privateAccess) {
+    try {
+      if (!(await privateAccess.start()))
+        logger.warn('PRIVATE access API requires reviewed grant validator/indexes.');
+    } catch {
+      logger.warn('PRIVATE access preflight could not be confirmed.');
     }
   }
   if (textService && config.MESSAGING_BUDGET_JSON && database.isConnected()) {
@@ -442,6 +466,7 @@ async function shutdown() {
   stopping = true;
   clearInterval(memberRecovery);
   members?.stop();
+  privateAccess?.stop();
   textService?.stop();
   const deadline = setTimeout(() => process.exit(1), 10_000).unref();
   connections.stop();

@@ -1,3 +1,5 @@
+import { createPrivateAccessService } from '../src/workspaces/private-access-service.js';
+import { channelCollectionValidators } from '../src/workspaces/channel-models.js';
 import { createInvitationService } from '../src/workspaces/invitation-service.js';
 import type { InvitationKeys } from '../src/workspaces/invitation-crypto.js';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -162,6 +164,7 @@ export async function setup(
     productionRuntime?: boolean;
     text?: boolean;
     members?: boolean;
+    privateAccess?: boolean;
     invitations?: InvitationKeys;
     textHistoryLeaseMs?: number;
     textSendLedger?: TextSendLedger;
@@ -215,6 +218,16 @@ export async function setup(
         cursorSecret: config.SESSION_SECRET!,
       })
     : undefined;
+  const privateAccess = options.privateAccess
+    ? createPrivateAccessService({
+        database,
+        coordinator,
+        access,
+        revocations,
+        indexesReady: () => true,
+        cursorSecret: config.SESSION_SECRET!,
+      })
+    : undefined;
   const invitations = options.invitations
     ? createInvitationService({
         database,
@@ -232,6 +245,7 @@ export async function setup(
         createChannelCreator(creation),
         members,
         invitations,
+        privateAccess,
       )
     : undefined;
   const textHandler = {
@@ -447,6 +461,15 @@ export async function setup(
     });
     await invitations.start();
   }
+  if (privateAccess) {
+    await database.connection.db!.command({
+      collMod: 'channelAccessGrants',
+      validator: channelCollectionValidators.channelAccessGrants,
+      validationLevel: 'strict',
+      validationAction: 'error',
+    });
+    await privateAccess.start();
+  }
   if (members) {
     await database.connection.db!.command({
       collMod: 'memberships',
@@ -461,6 +484,7 @@ export async function setup(
   const clients: ClientSocket[] = [];
   disposers.push(async () => {
     members?.stop();
+    privateAccess?.stop();
     release?.();
     for (const socket of clients) socket.disconnect();
     textService?.stop();
@@ -600,6 +624,7 @@ export async function setup(
   };
   return {
     members,
+    privateAccess,
     registry,
     coordinator,
     revocations,

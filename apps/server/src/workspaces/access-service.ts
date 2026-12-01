@@ -13,7 +13,11 @@ import { authIndexRequirements, authModels } from '../auth/models.js';
 import { databaseQueryOptions, isDatabaseUnavailableError } from '../lib/database.js';
 import type { Database, DatabaseDeadline } from '../lib/database.js';
 import type { CoordinationContext, OperationCoordinator } from '../lib/operation-coordinator.js';
-import { channelIndexRequirements, channelModels } from './channel-models.js';
+import {
+  channelIndexRequirements,
+  channelModels,
+  privateGrantAdmission,
+} from './channel-models.js';
 import {
   workspaceIndexRequirements,
   workspaceModels,
@@ -230,6 +234,7 @@ export function createWorkspaceAccessService(
           revision: channel.revision,
           deleted: false,
         };
+        let privateGrantRevision: number | undefined;
         if (channel.accessMode === 'PRIVATE') {
           const grant = await ChannelAccessGrant.findOne({
             workspaceId,
@@ -237,12 +242,14 @@ export function createWorkspaceAccessService(
             membershipId: state.membership!.id,
             membershipIncarnation: state.membership!.incarnation,
             revokedAt: null,
+            ...privateGrantAdmission,
           })
-            .select('workspaceId channelId membershipId membershipIncarnation')
+            .select('workspaceId channelId membershipId membershipIncarnation grantOperation')
             .session(session)
             .setOptions(databaseQueryOptions(queryTime))
             .lean();
-          if (grant)
+          if (grant) {
+            privateGrantRevision = grant.grantOperation ? grant.grantOperation.revision + 1 : 0;
             state.grant = {
               workspaceId: grant.workspaceId.toHexString(),
               channelId: grant.channelId.toHexString(),
@@ -250,6 +257,7 @@ export function createWorkspaceAccessService(
               membershipIncarnation: grant.membershipIncarnation,
               revoked: false,
             };
+          }
         }
         checkBarrier(actor, state, context, peer);
         const permissions = channelPermissions(state, actor.userId);
@@ -262,6 +270,7 @@ export function createWorkspaceAccessService(
           membershipIncarnation: state.membership!.incarnation,
           membershipRevision: state.membership!.revision,
           channelRevision: channel.revision,
+          ...(privateGrantRevision !== undefined ? { privateGrantRevision } : {}),
           canReadContent: permissions.canReadContent,
           canManageChannel: permissions.canManageChannel,
         });
@@ -400,6 +409,7 @@ export function createWorkspaceAccessService(
           membershipId: membership.id,
           membershipIncarnation: membership.incarnation,
           revokedAt: null,
+          ...privateGrantAdmission,
           channelId: {
             $in: candidates.filter((row) => row.accessMode === 'PRIVATE').map((row) => row._id),
           },

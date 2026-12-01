@@ -145,7 +145,8 @@ export function createAccessRevocationCoordinator(options: {
     if (!Number.isSafeInteger(value) || value < 1) throw new TypeError('Invalid revocation limit');
   }
   const records = new Map<string, RecordEntry>();
-  let lastMembershipCleanup: string | undefined;
+  const lastCleanup: Partial<Record<'WORKSPACE_MEMBERSHIP' | 'PRIVATE_CHANNEL_ACCESS', string>> =
+    {};
   const scope = (record: RecordEntry) => ({
     userId: record.userId,
     ...('workspaceId' in record.event ? { workspaceId: record.event.workspaceId } : {}),
@@ -528,49 +529,80 @@ export function createAccessRevocationCoordinator(options: {
       record.replacementWrite = 'reconciled';
     return structuredClone(outcome);
   }
+  async function retireAccess(
+    operationId: string,
+    kind: 'WORKSPACE_MEMBERSHIP' | 'PRIVATE_CHANNEL_ACCESS',
+  ) {
+    const record = records.get(operationId.toLowerCase());
+    if (!record) return true;
+    if (record.event.kind !== kind || !record.persistence.commitAfterMandatoryRevocation)
+      return false;
+    return options.coordinator
+      .run(scope(record), () => {
+        if (
+          record.event.kind !== kind ||
+          !record.persistence.commitAfterMandatoryRevocation ||
+          !record.committed ||
+          record.active ||
+          !record.liveDone ||
+          record.livePending ||
+          record.cleanupPending ||
+          record.legs.some((leg) => !leg.done || leg.pending) ||
+          !cleanupAdapters?.messaging.release
+        )
+          return false;
+        for (const leg of record.legs) {
+          if (
+            !cleanupAdapters.messaging.release({
+              revocationId: leg.revocationId,
+              target: structuredClone(leg.target),
+              throughResourceGeneration: leg.generation!,
+            })
+          )
+            return false;
+        }
+        records.delete(record.event.operationId);
+        return true;
+      })
+      .catch(() => false); // Retain the captured operation for bounded background retry.
+  }
+  async function retryNextAccessCleanup(kind: 'WORKSPACE_MEMBERSHIP' | 'PRIVATE_CHANNEL_ACCESS') {
+    // A new receipt may replace the membership's completed operation. Retain
+    // its captured cleanup here, independently of the last-receipt DB window.
+    // Every committed opt-in remains queued until durable settlement is confirmed
+    // by its owner, even if cleanup finished and the SETTLED write lost its ACK.
+    const pending = [...records.values()].filter(
+      (record) =>
+        record.event.kind === kind &&
+        record.committed &&
+        (record.cleanupPending ||
+          record.livePending ||
+          record.persistence.commitAfterMandatoryRevocation),
+    );
+    if (!pending.length) return;
+    const previous = pending.findIndex((record) => record.event.operationId === lastCleanup[kind]);
+    const record = pending[(previous + 1) % pending.length]!;
+    lastCleanup[kind] = record.event.operationId;
+    const result = await runRevocation({
+      event: record.event,
+      userId: record.userId,
+      persistence: record.persistence,
+    });
+    return {
+      operationId: record.event.operationId,
+      event: structuredClone(record.event),
+      result,
+    };
+  }
   return {
     isCleanupReady() {
       return Boolean(cleanupAdapters);
     },
     // The business owner has durably retained the completed outcome. Never retire
     // an unresolved deny, late task, auth replacement or legacy provider fence.
-    async retireMembership(operationId: string) {
-      const record = records.get(operationId.toLowerCase());
-      if (!record) return true;
-      if (
-        record.event.kind !== 'WORKSPACE_MEMBERSHIP' ||
-        !record.persistence.commitAfterMandatoryRevocation
-      )
-        return false;
-      return options.coordinator
-        .run(scope(record), () => {
-          if (
-            record.event.kind !== 'WORKSPACE_MEMBERSHIP' ||
-            !record.persistence.commitAfterMandatoryRevocation ||
-            !record.committed ||
-            record.active ||
-            !record.liveDone ||
-            record.livePending ||
-            record.cleanupPending ||
-            record.legs.some((leg) => !leg.done || leg.pending) ||
-            !cleanupAdapters?.messaging.release
-          )
-            return false;
-          for (const leg of record.legs) {
-            if (
-              !cleanupAdapters.messaging.release({
-                revocationId: leg.revocationId,
-                target: structuredClone(leg.target),
-                throughResourceGeneration: leg.generation!,
-              })
-            )
-              return false;
-          }
-          records.delete(record.event.operationId);
-          return true;
-        })
-        .catch(() => false); // Retain the captured operation for bounded background retry.
-    },
+    retireMembership: (operationId: string) => retireAccess(operationId, 'WORKSPACE_MEMBERSHIP'),
+    retirePrivateAccess: (operationId: string) =>
+      retireAccess(operationId, 'PRIVATE_CHANNEL_ACCESS'),
     isMessagingCleanupBound(port: MessagingRevocationPort) {
       return cleanupAdapters?.messaging === port;
     },
@@ -665,36 +697,8 @@ export function createAccessRevocationCoordinator(options: {
         persistence: record.persistence,
       });
     },
-    async retryNextMembershipCleanup() {
-      // A new receipt may replace the membership's completed operation. Retain
-      // its captured cleanup here, independently of the last-receipt DB window.
-      // Every committed opt-in remains queued until durable settlement is confirmed
-      // by its owner, even if cleanup finished and the SETTLED write lost its ACK.
-      const pending = [...records.values()].filter(
-        (record) =>
-          record.event.kind === 'WORKSPACE_MEMBERSHIP' &&
-          record.committed &&
-          (record.cleanupPending ||
-            record.livePending ||
-            record.persistence.commitAfterMandatoryRevocation),
-      );
-      if (!pending.length) return;
-      const previous = pending.findIndex(
-        (record) => record.event.operationId === lastMembershipCleanup,
-      );
-      const record = pending[(previous + 1) % pending.length]!;
-      lastMembershipCleanup = record.event.operationId;
-      const result = await runRevocation({
-        event: record.event,
-        userId: record.userId,
-        persistence: record.persistence,
-      });
-      return {
-        operationId: record.event.operationId,
-        event: structuredClone(record.event),
-        result,
-      };
-    },
+    retryNextMembershipCleanup: () => retryNextAccessCleanup('WORKSPACE_MEMBERSHIP'),
+    retryNextPrivateAccessCleanup: () => retryNextAccessCleanup('PRIVATE_CHANNEL_ACCESS'),
     metrics() {
       return {
         operations: records.size,
