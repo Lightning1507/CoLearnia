@@ -107,18 +107,39 @@ export function createR2Storage(config: R2Config) {
         if (body instanceof Readable) body.destroy();
       }
     },
-    async readTo(key: string, destination: Writable, caller?: AbortSignal) {
+    async readTo(
+      key: string,
+      destination: Writable,
+      caller?: AbortSignal,
+      expected?: { start: number; end: number; size: number; partial: boolean },
+    ) {
       try {
         await run(caller, async (signal) => {
-          const { Body } = await client.send(
-            new GetObjectCommand({ Bucket: config.bucket, Key: key }),
+          const { Body, ContentLength, ContentRange } = await client.send(
+            new GetObjectCommand({
+              Bucket: config.bucket,
+              Key: key,
+              ...(expected?.partial && { Range: 'bytes=' + expected.start + '-' + expected.end }),
+            }),
             { abortSignal: signal },
           );
           if (!(Body instanceof Readable)) throw new Error('Expected a Node readable stream');
+          if (
+            expected &&
+            (ContentLength !== expected.end - expected.start + 1 ||
+              ContentRange !==
+                (expected.partial
+                  ? 'bytes ' + expected.start + '-' + expected.end + '/' + expected.size
+                  : undefined))
+          ) {
+            Body.destroy();
+            throw new ObjectStorageError('UNAVAILABLE');
+          }
           await pipeline(Body, destination, { signal });
         });
-      } finally {
+      } catch (error) {
         destination.destroy();
+        throw error;
       }
     },
     async delete(key: string, caller?: AbortSignal) {

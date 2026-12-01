@@ -21,6 +21,7 @@ import { createHttpAuth } from '../src/auth/http-auth.js';
 import { createSessionReader } from '../src/auth/read-session.js';
 import { attachmentUploadIndexes, attachmentUploadValidator } from '../src/files/upload-model.js';
 import type { AttachmentUploadDocument } from '../src/files/upload-model.js';
+import { createAttachmentDownload } from '../src/files/download-router.js';
 import { createUploadRouter } from '../src/files/upload-router.js';
 import { createUploadService } from '../src/files/upload-service.js';
 import { preflightIndexes } from '../src/lib/database-preflight.js';
@@ -69,6 +70,7 @@ async function fixture(
   store?: Parameters<typeof createUploadService>[0]['storage'],
   bucket = 'fixture-private-bucket',
   bind = false,
+  downloadStorage?: Parameters<typeof createAttachmentDownload>[0]['storage'],
 ) {
   const ledger = bind ? createTextSendLedger(database, 2) : undefined;
   if (ledger) await ledger.start(() => 2500);
@@ -120,9 +122,23 @@ async function fixture(
     reportScratchFailure: vi.fn(),
   };
   const service = createUploadService(serviceOptions);
-  f.revocations.bindUploadFence(service.fence);
+  const download =
+    downloadStorage &&
+    createAttachmentDownload({
+      ...serviceOptions,
+      storage: downloadStorage,
+      processLimit: 2,
+      workspaceLimit: 1,
+      queryMs: 2500,
+    });
+  f.revocations.bindUploadFence(async (target) => {
+    await Promise.all([service.fence(target), download?.fence(target)]);
+  });
+  const router = createUploadRouter(httpAuth, () => service, ready);
+  if (download)
+    router.get('/:channelId/files/:fileId/content', httpAuth.requireAuth, download.handle);
   registerDisposer(async () => {
-    await service.stop();
+    await Promise.all([service.stop(), download?.stop()]);
     await rm(scratchRoot, { recursive: true, force: true });
   });
   const app = createApp(
@@ -139,7 +155,7 @@ async function fixture(
     undefined,
     undefined,
     {
-      router: createUploadRouter(httpAuth, () => service, ready),
+      router,
       ready,
     },
   );
@@ -323,6 +339,34 @@ it('binds verified image and file with the message and replays the same receipt 
   const history = await latest().set(textAttachmentsHeader, '1').expect(200);
   expect(history.body.data.items[0]).toEqual(message);
   expect((await latest().expect(200)).body.data.items[0]).not.toHaveProperty('attachments');
+});
+
+it('requires a live TEXT binding and current Workspace access before returning private attachment ranges', async () => {
+  const body = Buffer.from('test download');
+  const readTo = vi.fn<Parameters<typeof createAttachmentDownload>[0]['storage']['readTo']>(
+    async (_key, destination, _signal, range) => {
+      destination.end(body.subarray(range!.start, range!.end + 1));
+    },
+  );
+  const f = await fixture(undefined, 'fixture-text-download', true, { readTo });
+  const upload = await f.upload(uploadId(), body, 'notes.txt', 'text/plain').expect(200);
+  const fileId = upload.body.data.fileId as string;
+  const url = '/api/v1/channels/' + f.general.id + '/files/' + fileId + '/content';
+  await f.api.get(url).set('Cookie', f.host.cookie).expect(404);
+  await f
+    .send({ clientMessageId: randomUUID(), text: 'Tài liệu', attachmentIds: [fileId] })
+    .expect(201);
+  const outsider = await f.signUp();
+  await f.api.get(url).set('Cookie', outsider.cookie).set('Range', 'bytes=2-5').expect(404);
+  expect(readTo).not.toHaveBeenCalled();
+  const partial = await f.api
+    .get(url)
+    .set('Cookie', f.host.cookie)
+    .set('Range', 'bytes=2-5')
+    .expect(206);
+  expect(partial.headers['content-range']).toBe('bytes 2-5/' + body.length);
+  expect(partial.text).toBe('st d');
+  await f.api.get(url).set('Cookie', f.host.cookie).set('Range', 'bytes=999-').expect(416);
 });
 
 it('rolls back a partial batch, rejects a changed authorization stamp and lets a file bind only once', async () => {
@@ -684,7 +728,7 @@ it.runIf(process.env.COLEARNIA_UPLOAD_TEST_BUCKET !== undefined)(
     if (!account || !token) throw new Error('The private R2 test needs its privacy token');
     await verifyPrivateUploadBucket(account, r2.bucket, token, AbortSignal.timeout(5000));
     const storage = createR2Storage(r2);
-    const f = await fixture(storage, r2.bucket, true);
+    const f = await fixture(storage, r2.bucket, true, storage);
     const id = uploadId();
     const body = Buffer.from('Synthetic upload through the authenticated product route.');
     try {
@@ -713,6 +757,15 @@ it.runIf(process.env.COLEARNIA_UPLOAD_TEST_BUCKET !== undefined)(
         textMessageSendResponseSchema.parse(result.body).data.message.attachments,
       ).toHaveLength(1);
       expect(await f.files.findOne({ uploadId: id })).toMatchObject({ state: 'READY' });
+      const url = '/api/v1/channels/' + f.general.id + '/files/' + row!._id + '/content';
+      const ranged = await f.api
+        .get(url)
+        .set('Cookie', f.host.cookie)
+        .set('Range', 'bytes=0-8')
+        .expect(206);
+      expect(ranged.text).toBe(body.subarray(0, 9).toString());
+      const outsider = await f.signUp();
+      await f.api.get(url).set('Cookie', outsider.cookie).expect(404);
     } finally {
       try {
         await f.files.updateOne(

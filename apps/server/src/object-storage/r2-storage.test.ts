@@ -44,7 +44,18 @@ const server = createServer(async (request, response) => {
     stored = undefined;
     response.writeHead(204).end();
   } else if (stored) {
-    response.writeHead(200).end(stored);
+    const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? '');
+    if (range) {
+      const start = Number(range[1]);
+      const end = Number(range[2]);
+      const part = stored.subarray(start, end + 1);
+      response
+        .writeHead(206, {
+          'Content-Range': 'bytes ' + start + '-' + end + '/' + stored.length,
+          'Content-Length': part.length,
+        })
+        .end(part);
+    } else response.writeHead(200).end(stored);
   } else {
     response
       .writeHead(404, { 'Content-Type': 'application/xml' })
@@ -214,6 +225,34 @@ it('preserves ABORTED when a caller cancels a partial upload', async () => {
     expect(source.destroyed).toBe(true);
   } finally {
     source.destroy();
+    storage.close();
+  }
+});
+
+it('sends a single Range and validates the private storage response before copying bytes', async () => {
+  const storage = fixture();
+  try {
+    await storage.put('probe', Buffer.from('0123456789'), 10);
+    const destination = new PassThrough();
+    const bytes = buffer(destination);
+    await storage.readTo('probe', destination, undefined, {
+      start: 2,
+      end: 5,
+      size: 10,
+      partial: true,
+    });
+    expect((await bytes).toString()).toBe('2345');
+
+    await expect(
+      storage.readTo('probe', new PassThrough(), undefined, {
+        start: 2,
+        end: 5,
+        size: 11,
+        partial: true,
+      }),
+    ).rejects.toMatchObject({ code: 'UNAVAILABLE' });
+  } finally {
+    await storage.delete('probe');
     storage.close();
   }
 });

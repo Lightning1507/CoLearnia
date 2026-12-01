@@ -71,7 +71,7 @@ it('checks the same pending upload and retries an unconfirmed send with the same
           senderId,
           displayName: 'Tester',
           port,
-          attachmentApi: { available, upload, check },
+          attachmentApi: { available, upload, check, download: vi.fn() },
         }),
       ),
     );
@@ -137,7 +137,7 @@ it('keeps text sending available while uploads are unavailable', async () => {
           scope: 'workspace:channel',
           memory,
           port: { history: async () => [], send },
-          attachmentApi: { available, upload, check },
+          attachmentApi: { available, upload, check, download: vi.fn() },
         }),
       ),
     );
