@@ -164,6 +164,18 @@ const textBudget = messagingBudget && {
     ...(sendLedger && messagingBudget.handlers.text && { text: messagingBudget.handlers.text }),
   },
 };
+const attachmentUpload =
+  httpAuth &&
+  createUploadRuntime({
+    httpAuth,
+    database,
+    coordinator: operationCoordinator,
+    access: workspaceAccess,
+    authReady: () => authIndexesReady && workspaceIndexesReady && !stopping,
+    poolSize: config.MONGO_MAX_POOL_SIZE,
+    env: process.env,
+  });
+if (attachmentUpload) accessRevocations.bindUploadFence(attachmentUpload.fence);
 const textService: ReturnType<typeof createTextService> | undefined = config.SESSION_SECRET
   ? createTextService(
       database,
@@ -183,6 +195,7 @@ const textService: ReturnType<typeof createTextService> | undefined = config.SES
         ),
       sendRecovery,
       sendLedger,
+      attachmentUpload?.bindStagedAttachmentsHeld,
     )
   : undefined;
 const textRouter = httpAuth && textService ? createTextRouter(httpAuth, textService) : undefined;
@@ -200,18 +213,6 @@ const memberRecovery = setInterval(() => {
   if (members && workspaceIndexesReady && !stopping)
     void members.recover().catch(() => logger.warn('Member reconciliation remains pending.'));
 }, 15_000).unref();
-const attachmentUpload =
-  httpAuth &&
-  createUploadRuntime({
-    httpAuth,
-    database,
-    coordinator: operationCoordinator,
-    access: workspaceAccess,
-    authReady: () => authIndexesReady && workspaceIndexesReady && !stopping,
-    poolSize: config.MONGO_MAX_POOL_SIZE,
-    env: process.env,
-  });
-if (attachmentUpload) accessRevocations.bindUploadFence(attachmentUpload.fence);
 let invitationConfig;
 try {
   invitationConfig = invitationKeys(process.env);

@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { AuthenticatedData, TextHistoryMessage } from '@colearnia/contracts';
 import { io } from 'socket.io-client';
 import { TextTimeline } from './TextTimeline';
+import { createTextAttachmentApi } from './text-attachment-api';
 import { createTextApi } from './text-api';
 import { createTextSynchronizer, type TextSyncState } from './text-sync';
 import { createTextConnection } from './text-connection';
@@ -49,6 +50,7 @@ export function TextChannel({
   });
   const [runtime, setRuntime] = useState<{
     api: ReturnType<typeof createTextApi>;
+    attachments: ReturnType<typeof createTextAttachmentApi>;
     controller: ReturnType<typeof createTextSynchronizer>;
     disconnect: () => void;
   }>();
@@ -76,15 +78,13 @@ export function TextChannel({
       auth: {
         csrfToken: session.csrfToken,
         textSenderNames: true,
+        textAttachments: true,
         textPersistentSubscription: true,
       },
     });
-    const api = createTextApi(
-      socket,
-      channelId,
-      session.csrfToken,
-      import.meta.env.VITE_API_BASE_URL ?? '/api/v1',
-    );
+    const base = import.meta.env.VITE_API_BASE_URL ?? '/api/v1';
+    const api = createTextApi(socket, channelId, session.csrfToken, base);
+    const attachments = createTextAttachmentApi(base, channelId, session.csrfToken);
     const controller = createTextSynchronizer(
       api.sync,
       channelId,
@@ -103,7 +103,7 @@ export function TextChannel({
     const connection = createTextConnection(socket, controller, {
       connected() {
         if (!active) return;
-        setRuntime({ api, controller, disconnect: connection.disconnect });
+        setRuntime({ api, attachments, controller, disconnect: connection.disconnect });
         setSocketOnline(true);
         setError('');
       },
@@ -168,6 +168,7 @@ export function TextChannel({
       )}
       {runtime && opened && (
         <TextTimeline
+          attachmentApi={runtime.attachments}
           port={{
             history: async () => state.messages,
             send: async (payload, signal) => {

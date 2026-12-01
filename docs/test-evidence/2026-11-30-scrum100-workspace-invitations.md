@@ -70,3 +70,34 @@ Build có cảnh báo kích thước bundle web hiện hành, không phải lỗ
   HTTP mock cho ca này; không áp dụng thao tác role này lên DB người dùng. Tab thử đã đóng.
 - Log kiểm local: `/tmp/colearnia-scrum100-review-check.log` (exit0),
   `/tmp/colearnia-scrum100-review-db.log` (exit0). Các log không chứa keyring hay token lời mời.
+
+## Review M4 và ghép main — 01/12/2026
+
+- M4 đúng: `--env-file` chỉ cung cấp biến cho nội suy Compose; mẫu env chưa đủ để đưa keyring vào
+  process server. Đã map `INVITATION_ACTIVE_KEY_ID` và `INVITATION_KEYS_JSON` vào riêng service server
+  của staging, mặc định rỗng vẫn fail closed. Không thêm key vào web, build args hoặc image.
+- Ghép `origin/main` tại `5cec142`: giữ upload runtime trước TEXT service và provider bind attachment
+  của main, đồng thời giữ config/service/router/startup preflight Invitation. Không khai báo upload hai lần.
+- Bổ sung regression trong `main-entry.integration.ts`: provision schema/index Invitation trong DB UUID
+  của fixture, truyền key tổng hợp qua environment vào child process `main.ts`, rồi tạo/đọc link qua
+  HTTP cookie/CSRF thật ở cả hai cấu hình TEXT send. Không dùng fixture service thay app entry cho ca này.
+- `pnpm check` đạt trên source đã resolve: 104 file /1.318 unit test, lint/typecheck/build; harness 55 ca
+  và 150 nguồn/link/pin đạt. Vite vẫn cảnh báo chunk trên 500 kB. Lượt sandbox đầu bị EPERM mở cổng
+  loopback; đã chạy lại ngoài giới hạn đó và đạt, không sửa test để né lỗi.
+- Crypto/contracts/UI: 15/15 đạt. `pnpm media:smoke` đạt native worker/Router Opus/VP8;
+  không coi đây là bằng chứng mic/camera/TURN thật.
+- Sau bổ sung regression: `workspace-invitations.integration.ts` + `main-entry.integration.ts` đạt
+  15/15 trên MongoDB 8.0.16 rs0, port test27029, database UUID riêng; server typecheck đạt.
+- Build bằng `docker build -f apps/server/Dockerfile -t colearnia-pr175-review:local .` đạt.
+  Image local: `sha256:250b29a6f0fd5b4c709aecf864309bf29ea0e35bea4439d5d658ee0ab7f8cff9`.
+  Dùng chính `docker-compose.staging.yml` với env tổng hợp mode0600 và override test chỉ chọn image
+  local, tắt media và trust proxy; không ghi đè hai mapping keyring. Server/Mongo ở network tạm,
+  API loopback3103, Mongo không volume; chỉ provision collection/index/validator trong DB UUID tự tạo.
+- Kiểm Compose JSON trong RAM: hai biến khớp giá trị env tổng hợp, chỉ server nhận, web không nhận;
+  không in Compose JSON hoặc environment. HTTP thật đăng ký/cookie/CSRF → tạo Workspace → Invitation
+  absent/create/read/rotate đạt; restart container giữ nguyên token đã rotate, rồi disable/read đạt.
+  Recreate cùng image với hai biến rỗng: `/auth/me` vẫn200, Invitation GET503. Không in token/key/cookie.
+- Đây là kiểm API container local bằng HTTP, không phải deploy staging, TLS/Nginx/Clipboard browser
+  hoặc kiểm media. Test tạm tắt media không thay cấu hình media của staging. Chưa áp secret hoặc
+  validator lên staging. Log build/check không chứa giá trị keyring. Dọn container/network và file env
+  tổng hợp sau kiểm; không sửa dữ liệu người dùng.

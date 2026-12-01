@@ -17,6 +17,24 @@ Khi đổi khóa ghi, giữ các ID khóa cũ còn được envelope tham chiế
 rotate link chủ động dùng khóa mới và token mới. Chưa có job re-encrypt toàn bộ kho hoặc xóa khóa cũ tự động.
 Mất khóa không thể khôi phục plaintext từ hash; cần phục hồi backup khóa hoặc quyết định thay link có thông báo.
 
+## Compose staging
+
+`docker-compose.staging.yml` truyền hai biến trên từ file `--env-file .env.staging` vào
+`services.server.environment`; file env dùng để nội suy Compose, không tự đưa mọi biến vào container.
+Chỉ service server nhận keyring, không truyền qua build args, image layers hoặc service web.
+Sau khi cấp hoặc đổi keyring, recreate server từ build được review; restart container cũ không nạp
+lại environment. Không in `docker compose config` đầy đủ, `env` hoặc inspect environment vì chúng
+có thể chứa khóa/URI. Kiểm cấu hình mà không in giá trị:
+
+```sh
+docker compose --env-file .env.staging -f docker-compose.staging.yml config --quiet
+```
+
+Thiếu cả hai biến vẫn giữ hành vi Invitation API 503, các tính năng khác không bị chặn.
+Smoke web/API thông thường không chứng minh keyring đã vào container hoặc Invitation dùng được;
+sau provision DB được review, kiểm tạo/đọc/rotate/disable bằng auth và CSRF thật trong container
+với key tổng hợp trên DB test riêng trước khi bàn giao. Không dùng key staging thật trong test.
+
 ## Preflight và áp validator
 
 Dùng shell đã được người vận hành cấp `MONGO_URI` và keyring; các lệnh không nhận secret trên argv.
