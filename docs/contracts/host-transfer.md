@@ -49,6 +49,8 @@ Lỗi chính: AUTH_REQUIRED; FORBIDDEN khi sai host/target mất quyền; CONFLI
 
 Thao tác không đổi Workspace role. Host cũ đã bàn giao rời bằng `session.leave`; người còn giữ host dùng `session.end` với END/HOST_LEAVE để kết thúc toàn phiên. Logout/revoke/disconnect vẫn đi qua lifecycle riêng.
 
+Trong lúc chuyển host, `hostParticipantId` tạm rỗng nhưng actor của operation vẫn xác định host cũ theo đúng participant/generation. Nếu actor disconnect hoặc mất quyền, registry giữ actor và handle cleanup toàn participant cho election tiếp theo. Transfer thất bại ghi host rỗng không xóa bằng chứng này; chỉ xóa sau khi đã cấp host mới. Election phải chờ cả HOST_ROLE và thu quyền/pending của toàn generation cũ, kể cả khi cleanup HOST_ROLE hoàn tất trước.
+
 Khi target mất quyền/kết nối và operation hoàn lại role cho host cũ còn hợp lệ, host cũ đang GROUP phải thu scope nhóm đó và về MAIN trước khi nhận lại role. Quy tắc này áp dụng cả khi người đó có membership ACTIVITY độc lập: membership cho phép ở nhóm với role member, nhưng không thay quyền help của host. Không tự mở lại lượt help cũ, không di chuyển người khác hoặc đổi round/deadline. Cleanup chưa xác nhận thì operation giữ pending và chưa cấp lại host.
 
 ## DB, retry và maintenance
@@ -64,7 +66,7 @@ Record đã hoàn tất và dọn sạch được kiểm hết hạn ngay khi lo
 - `host.changed` là projection envelope theo từng người nhận, chứa hostParticipantId, viewer.role, policyRevision và sequence/audience hiện hành. ACK chỉ mô tả operation; consumer dùng projection hoặc `session.resync` làm state mới. Projection trễ được bỏ, không ngắt socket còn hợp lệ.
 - Media production nối `cleanupHostRole` để thu các cạnh nhận phụ thuộc role. M3 tiếp tục UI chọn host và hành vi thiết bị trong SCRUM-120; kiểm native graph không thay nghiệm thu browser/traffic/TURN.
 - M2/M5 phải xử lý HOST_ROLE theo đúng revision/generation trước khi mở inbox host, board/recording hoặc artifact tương ứng. Entry hiện vẫn dùng artifact guard kiểm DB; có artifact chưa được domain dọn thì giữ deny/pending, không xác nhận thay provider thật.
-- Bàn giao chính thức cập nhật `hostReturnUserId` nội bộ trong cùng phiên. Kế vị tự động và hoàn quyền khi reconnect thuộc SCRUM-126; không suy field này thành chức năng đã chạy.
+- Bàn giao chính thức cập nhật đích hoàn quyền nội bộ sau commit thành công. [Kế vị và hoàn quyền](host-succession.md) dùng chung lifecycle/CAS; không công bố identity hoàn quyền qua projection.
 - Không thêm env, index hoặc migration. Không deploy hoặc bật consumer chỉ từ thay đổi contract.
 
 ## Kiểm chứng
