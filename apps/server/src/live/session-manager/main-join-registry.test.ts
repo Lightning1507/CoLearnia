@@ -109,6 +109,7 @@ function setup(
   const revocationCohort = vi.fn(revokedAuthSessions ?? (() => [auth.authSessionId]));
   const publishTransferred = vi.fn();
   const registry = createMainJoinRegistry({
+    projectionVersion: () => 2,
     publishTransferred,
     coordinator,
     accessRevocations: {

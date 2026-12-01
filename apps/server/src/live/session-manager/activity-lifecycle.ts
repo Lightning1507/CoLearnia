@@ -57,6 +57,7 @@ type Operation = {
   moves: Move[];
   handles: Handle[];
   cancelling: boolean;
+  startFailed: boolean;
   completed: boolean;
   clean: boolean;
   expires: number;
@@ -88,6 +89,7 @@ export function createActivityLifecycle(options: {
   run<T>(room: Room, work: (gate: Gate) => T | Promise<T>, maintenance?: boolean): Promise<T>;
   changed(room: Room): void;
   beforeMove(room: Room, p: PolicyParticipant, gate: Gate): void;
+  report?: ((code: 'DEPENDENCY_UNAVAILABLE') => void) | undefined;
 }) {
   const records = new Map<string, Replay>(),
     active = new Map<Room, Operation>();
@@ -351,6 +353,7 @@ export function createActivityLifecycle(options: {
       moves: [],
       handles: [],
       cancelling: false,
+      startFailed: false,
       completed: false,
       clean: false,
       expires: Infinity,
@@ -423,6 +426,23 @@ export function createActivityLifecycle(options: {
       await options.run(
         op.room,
         (gate) => {
+          // Inspect before retry: successful cleanup must never erase a failed start.
+          if (
+            op.action === 'start' &&
+            !op.completed &&
+            !op.cancelling &&
+            op.handles.some((h) =>
+              h
+                .inspect()
+                .adapters.some(
+                  (a) =>
+                    a.outcome && (!a.outcome.permissionRevoked || !a.outcome.pendingInvalidated),
+                ),
+            )
+          ) {
+            op.startFailed = true;
+            cancel(op, gate);
+          }
           for (const h of op.handles)
             h.retryMediaHeld({ assertHeld: gate.assertHeld, isCurrent: () => !stopped });
         },
@@ -431,7 +451,10 @@ export function createActivityLifecycle(options: {
       const until = performance.now() + sessionControlBudget.cleanupAttemptTimeoutMs;
       for (let n = 0; n < op.handles.length; n++) {
         const h = op.handles[op.cursor++ % op.handles.length]!;
-        if (h.inspect().cleanupPending) await h.retryCleanup();
+        if (h.inspect().cleanupPending) {
+          const result = await h.retryCleanup();
+          if (!result.permissionRevoked || !result.pendingInvalidated) op.startFailed = true;
+        }
         if (performance.now() >= until) break;
       }
       return options.run(
@@ -441,14 +464,15 @@ export function createActivityLifecycle(options: {
             op.action === 'start' &&
             !op.cancelling &&
             !op.completed &&
-            op.handles.some((h) =>
-              h
-                .inspect()
-                .adapters.some(
-                  (a) =>
-                    a.outcome && (!a.outcome.permissionRevoked || !a.outcome.pendingInvalidated),
-                ),
-            )
+            (op.startFailed ||
+              op.handles.some((h) =>
+                h
+                  .inspect()
+                  .adapters.some(
+                    (a) =>
+                      a.outcome && (!a.outcome.permissionRevoked || !a.outcome.pendingInvalidated),
+                  ),
+              ))
           ) {
             cancel(op, gate);
             return reply(op);
@@ -615,7 +639,10 @@ export function createActivityLifecycle(options: {
         } catch (e) {
           if (e instanceof CoordinationError && ['BUSY', 'TIMEOUT'].includes(e.code))
             deferred.add(op.room.state.workspaceId);
-          else throw e;
+          else {
+            deferred.add(op.room.state.workspaceId);
+            options.report?.('DEPENDENCY_UNAVAILABLE');
+          }
         }
         // Rotate all aliases of this operation together; cancellation requests
         // share the start operation and must not consume the next pass twice.

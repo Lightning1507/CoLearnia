@@ -59,6 +59,7 @@ export type SessionPolicyInput = {
   access: ChannelAccessStamp;
   session: Readonly<SessionPolicyState>;
   nowMs: number;
+  projectionVersion?: 2;
 };
 
 function unexpired(value: string, nowMs: number): boolean {

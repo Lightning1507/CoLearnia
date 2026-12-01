@@ -10,6 +10,7 @@ export {
 export { Types } from 'mongoose';
 export { activityDraftAckSchema } from '@colearnia/contracts';
 export { activityLifecycleAckSchema, sessionResyncAckSchema } from '@colearnia/contracts';
+export { sessionProjectionSchema, sessionSnapshotPartSchema } from '@colearnia/contracts';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { io as connectSocket } from 'socket.io-client';
@@ -507,7 +508,11 @@ export async function setup(
   }
   async function connect(
     account: Awaited<ReturnType<typeof signUp>>,
-    textCapabilities: { textSenderNames?: boolean; textPersistentSubscription?: boolean } = {},
+    textCapabilities: {
+      textSenderNames?: boolean;
+      textPersistentSubscription?: boolean;
+      sessionProjectionVersion?: 2;
+    } = {},
   ) {
     const socket = connectSocket(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, {
       transports: ['websocket'],

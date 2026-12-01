@@ -214,6 +214,8 @@ export function createMainJoinRegistry(options: {
   ): void;
   publishProjection?(socketId: string, event: SessionProjectionEvent): void;
   projectionFailed?(socketId: string): void;
+  projectionVersion?(socketId: string): 1 | 2;
+  reportMaintenanceFailure?(code: 'DEPENDENCY_UNAVAILABLE'): void;
   resolveAuthority(
     auth: AuthenticatedContext,
     target: Target,
@@ -690,6 +692,9 @@ export function createMainJoinRegistry(options: {
       access: current.access,
       session: owner.room.state,
       nowMs: clock(),
+      ...(options.projectionVersion?.(owner.binding.socketId) === 2
+        ? { projectionVersion: 2 as const }
+        : {}),
     };
   }
   async function delivery(owner: Ownership, requestId: string, held: CoordinationContext) {
@@ -1199,6 +1204,7 @@ export function createMainJoinRegistry(options: {
   });
 
   const activities = createActivityLifecycle({
+    report: options.reportMaintenanceFailure,
     drafts: activityDrafts,
     cleanup: options.reconnectCleanup,
     now: clock,

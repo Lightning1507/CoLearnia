@@ -11,21 +11,70 @@ import {
   sessionEligibilityAckSchema,
   mediaTransportCreateAckSchema,
   mediaProducerCreateAckSchema,
+  sessionProjectionSchema,
+  sessionSnapshotPartSchema,
 } from '../../apps/server/test/main-auth-media-harness.js';
 import { sessionModels } from '../../apps/server/src/live/session-manager/session-models.js';
 
 beforeAll(initializeDatabase);
 afterEach(disposeFixtures);
 afterAll(closeDatabase);
+it('delivers compatible event and resync projections to an existing legacy tab', async () => {
+  const f = await setup({ productionRuntime: true });
+  const socket = await f.connect(f.host);
+  const events: { projection: unknown }[] = [];
+  socket.on('session.changed', (packet) => events.push(packet));
+  const joined = await f.join(f.host, socket);
+  const account = await f.signUp();
+  await f.member(account);
+  const modern = await f.connect(account, { sessionProjectionVersion: 2 });
+  const modernJoin = await f.join(account, modern);
+  await vi.waitFor(() => expect(events.length).toBeGreaterThan(0));
+  const legacy = sessionProjectionSchema.omit({ round: true, serverTime: true });
+  for (const event of events) expect(legacy.safeParse(event.projection).success).toBe(true);
+  async function resync(client: typeof socket, identity: typeof joined) {
+    const requestId = randomUUID();
+    const parts: ReturnType<typeof sessionSnapshotPartSchema.parse>[] = [];
+    const receive = (packet: unknown) => {
+      const p = sessionSnapshotPartSchema.parse(packet);
+      if (p.requestId === requestId) parts.push(p);
+    };
+    client.on('session.snapshot', receive);
+    try {
+      const ack = await client.timeout(5000).emitWithAck('session.resync', {
+        requestId,
+        sessionId: identity.ticket.sessionId,
+        epoch: identity.ticket.epoch,
+        callGeneration: identity.result.callGeneration,
+        payload: {},
+      });
+      expect(ack).toHaveProperty('data');
+      await vi.waitFor(() => expect(parts).toHaveLength(ack.data.result.partCount));
+      return JSON.parse(
+        parts
+          .sort((a, b) => a.partIndex - b.partIndex)
+          .map((p) => p.fragment)
+          .join(''),
+      );
+    } finally {
+      client.off('session.snapshot', receive);
+    }
+  }
+  expect(legacy.safeParse(await resync(socket, joined)).success).toBe(true);
+  expect(await resync(modern, modernJoin)).toMatchObject({
+    round: null,
+    serverTime: expect.any(String),
+  });
+});
 it('starts a draft through production sockets, closes old native transports and permits only assigned rejoin', async () => {
   const f = await setup({ productionRuntime: true });
-  const host = await f.connect(f.host),
+  const host = await f.connect(f.host, { sessionProjectionVersion: 2 }),
     hj = await f.join(f.host, host);
   const accounts = await Promise.all([f.signUp(), f.signUp(), f.signUp()]);
   const peers = [];
   for (const account of accounts) {
     await f.member(account);
-    const socket = await f.connect(account);
+    const socket = await f.connect(account, { sessionProjectionVersion: 2 });
     const joined = await f.join(account, socket);
     peers.push({ socket, joined });
   }

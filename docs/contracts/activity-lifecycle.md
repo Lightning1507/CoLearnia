@@ -55,6 +55,8 @@ ACK `activityLifecycleAckSchema`:
 
 ## Start, cancellation và race
 
+Lỗi thu quyền hoặc timeout của một lần cleanup bắt buộc được ghi nhận cố định cho lượt start trước khi retry. Lượt chuyển sang CANCELLING; kết quả đến trễ hoặc retry thành công chỉ hoàn tất hủy, không đưa lượt trở lại STARTED. Riêng `permissionRevoked=true`, `pendingInvalidated=true` nhưng `cleanupPending=true` chỉ là byte cleanup còn lại và không tự hủy start. Maintenance giữ deny và record khi refresh authority ném lỗi, báo DEPENDENCY_UNAVAILABLE, xoay record và tiếp tục các Workspace độc lập trong budget.
+
 1. Dưới Workspace gate, kiểm host/draft/roster và tài nguyên đang transition. DISCUSSION đang có operation chưa hoàn tất khiến start CONFLICT; không ghi đè reservation của operation khác.
 2. Chuyển phase ACTIVITY_STARTING và khóa DISCUSSION. Tạo nhóm mới ở trạng thái chưa cấp quyền; thu SCOPE của các DISCUSSION và PARTICIPANT_SCOPE của người được phân hoặc đang ở nhóm cũ. Giữ snapshot identity/generation/audience cho mỗi cleanup, đóng share/pending của nguồn cũ.
 3. Chạy cleanup I/O ngoài gate. Chỉ cấp nhóm mới khi mọi handle xác nhận `permissionRevoked` và `pendingInvalidated`; byte/ref chưa xóa xong theo dõi riêng qua `cleanupPending`.

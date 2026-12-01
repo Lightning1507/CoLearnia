@@ -134,6 +134,9 @@ export function createMainRuntime(options: {
   const ready = () => !closed && media.isReady() && options.isReady();
   const repository = createSessionRepository(options.database);
   const registry = options.createRegistry({
+    projectionVersion: (socketId) =>
+      rawSockets.get(socketId)?.handshake.auth.sessionProjectionVersion === 2 ? 2 : 1,
+    reportMaintenanceFailure: options.report,
     repository,
     leaveParticipant: repository.leave,
     publishProjection(socketId, event) {

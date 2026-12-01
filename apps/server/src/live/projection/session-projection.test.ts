@@ -3,6 +3,7 @@ import {
   assembleSessionSnapshot,
   sessionControlBudget,
   sessionProjectionEventSchema,
+  sessionProjectionSchema,
   sessionResyncAckSchema,
   sessionSnapshotPartSchema,
 } from '@colearnia/contracts';
@@ -101,6 +102,28 @@ function assemble(
 }
 
 describe('recipient projection preparation', () => {
+  it('keeps legacy strict decoders compatible for events and resync snapshots', () => {
+    const f = fixture(),
+      cursor = f.cursorFor();
+    // The base decoder has the same strict shape without the two new keys.
+    const legacy = sessionProjectionSchema.omit({ round: true, serverTime: true });
+    const event = prepareSessionProjectionEvent(f.input, cursor, 'session.changed');
+    const snapshot = prepareSessionSnapshot(f.input, cursor, identity);
+    if (!event.ok || !snapshot.ok) throw new Error('Expected projection');
+    expect(legacy.safeParse(event.event.projection).success).toBe(true);
+    expect(
+      legacy.safeParse(JSON.parse(snapshot.parts.map((p) => p.fragment).join(''))).success,
+    ).toBe(true);
+    const modernInput = { ...f.input, projectionVersion: 2 as const };
+    const modern = prepareSessionProjectionEvent(modernInput, cursor, 'session.changed');
+    const modernSnapshot = prepareSessionSnapshot(modernInput, cursor, identity);
+    if (!modern.ok || !modernSnapshot.ok) throw new Error('Expected projection');
+    expect(modern.event.projection).toMatchObject({ round: null, serverTime: expect.any(String) });
+    expect(JSON.parse(modernSnapshot.parts.map((p) => p.fragment).join(''))).toMatchObject({
+      round: null,
+      serverTime: expect.any(String),
+    });
+  });
   it('captures a detached snapshot at the current sequence without consuming an event', () => {
     const f = fixture();
     const cursor = { ...f.cursorFor(), projectionSequence: 4 };

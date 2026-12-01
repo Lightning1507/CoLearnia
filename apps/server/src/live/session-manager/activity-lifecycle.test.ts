@@ -110,12 +110,17 @@ function fixture() {
   const media = vi.fn(ack),
     board = vi.fn(async (r: SessionCleanupRequest) => ack(r));
   const beforeMove = vi.fn();
+  const run = vi.fn(
+    async (_room: { state: SessionPolicyState }, work: (g: typeof gate) => unknown) => work(gate),
+  );
+  const report = vi.fn();
   const engine = createActivityLifecycle({
     now: () => now,
     fail,
     drafts,
     cleanup: { media: { revoke: media }, messaging: async (r) => ack(r), board },
-    run: async (_room, work) => work(gate),
+    run: run as Parameters<typeof createActivityLifecycle>[0]['run'],
+    report,
     changed() {},
     beforeMove,
   });
@@ -140,6 +145,8 @@ function fixture() {
     advance: (ms: number) => {
       now += ms;
     },
+    run,
+    report,
   };
 }
 it('starts once, closes DISCUSSION, moves assigned peers and keeps a shared deadline with MAIN', async () => {
@@ -272,6 +279,97 @@ it('does not retry a failed start into success after a cleanup dependency recove
     data: { status: 'completed', result: { outcome: 'CANCELLED' } },
   });
   expect(f.room.state.phase).toBe('GUIDANCE');
+});
+it('latches initial synchronous media refusal before a successful retry', async () => {
+  const f = fixture();
+  f.media.mockImplementationOnce((r) => ({
+    ...ack(r),
+    outcome: {
+      permissionRevoked: false,
+      pendingInvalidated: false,
+      cleanupPending: true,
+      errorCode: 'DEPENDENCY_UNAVAILABLE',
+      retryable: true,
+    },
+  }));
+  const op = f.engine.accept(f.room, f.host, 'start', f.start(), f.gate);
+  await f.engine.finish(op);
+  expect(await f.engine.finish(op)).toMatchObject({ data: { result: { outcome: 'CANCELLED' } } });
+  expect(f.room.state.phase).toBe('GUIDANCE');
+});
+it('never grants a start after the last adapter exceeded its attempt timeout', async () => {
+  vi.useFakeTimers();
+  let release!: (r: SessionCleanupResult) => void;
+  let captured!: SessionCleanupRequest;
+  try {
+    const f = fixture();
+    f.board
+      .mockImplementationOnce(async (r) => ack(r))
+      .mockImplementationOnce(async (r) => ack(r))
+      .mockImplementationOnce((r) => {
+        captured = r;
+        return new Promise<SessionCleanupResult>((resolve) => {
+          release = resolve;
+        });
+      });
+    const op = f.engine.accept(f.room, f.host, 'start', f.start(), f.gate);
+    const finishing = f.engine.finish(op);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(await finishing).toMatchObject({ data: { result: { outcome: 'CANCELLING' } } });
+    release(ack(captured));
+    await Promise.resolve();
+    await f.engine.finish(op);
+    expect(await f.engine.finish(op)).toMatchObject({ data: { result: { outcome: 'CANCELLED' } } });
+  } finally {
+    if (release) {
+      release(ack(captured));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    vi.useRealTimers();
+  }
+});
+it('rotates and reports thrown authority failures while another Workspace progresses', async () => {
+  const f = fixture(),
+    healthy = fixture();
+  healthy.room.state.workspaceId = id(99);
+  const bad = f.engine.accept(f.room, f.host, 'start', f.start(), f.gate);
+  healthy.room.state.phase = 'ACTIVITY';
+  healthy.room.state.round = { roundId: randomUUID(), deadline: '2099-01-01T00:00:00Z' };
+  healthy.room.state.groups = new Map([
+    [
+      healthy.discussionId,
+      {
+        groupId: healthy.discussionId,
+        name: 'Activity',
+        state: 'OPEN',
+        mode: 'ACTIVITY',
+        roundId: healthy.room.state.round.roundId,
+        rosterParticipantIds: [healthy.a.participantId],
+      },
+    ],
+  ]);
+  const good = f.engine.accept(
+    healthy.room,
+    healthy.a,
+    'leave',
+    {
+      ...healthy.envelope(healthy.a),
+      payload: { roundId: healthy.room.state.round.roundId, groupId: healthy.discussionId },
+    },
+    healthy.gate,
+  );
+  f.run.mockImplementation(async (room, work) => {
+    if (room === f.room) throw new Error('authority unavailable');
+    return work(healthy.gate);
+  });
+  await f.engine.sweep();
+  await f.engine.sweep();
+  expect(f.report).toHaveBeenCalledWith('DEPENDENCY_UNAVAILABLE');
+  expect(f.a.scopeTransitionPending).toBe(true);
+  expect(healthy.a.scopeTransitionPending).toBeUndefined();
+  expect(await f.engine.finish(good)).toMatchObject({ data: { result: { outcome: 'LEFT' } } });
+  f.run.mockImplementation(async (_room, work) => work(f.gate));
+  await f.engine.finish(bad);
 });
 it('completes after deny is confirmed while tracking remaining byte cleanup separately', async () => {
   const f = fixture();
