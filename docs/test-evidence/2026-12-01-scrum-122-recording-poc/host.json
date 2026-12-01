@@ -1,0 +1,18 @@
+{
+  "utc": "2026-12-01T14:06:34.4756371Z",
+  "limits": {
+    "cpus": 2,
+    "memoryBytes": 1073741824,
+    "uid": 1000,
+    "pids": 128,
+    "network": "none"
+  },
+  "commit": "17792bbffe51b70bf1751382d2132c82c80fc52d",
+  "image": "sha256:864e2f20abfc15016bdb7d683e436bd414d5327b69bfe3895ed72faee1fc8c95",
+  "cases": "zero,baseline,slow4,slow12,slow40,dynamic,readiness,late-keyframe,cancel,disk-full,drain-timeout,sync60,sync300,sync900",
+  "sources": {
+    "infra/recording-poc/Dockerfile": "BFE3ED5BE550A178E2E61347A128F46334ECD606F9E3C1FF77D1DB5D7A9CCF5F",
+    "scripts/spike-recording-dynamic.py": "54C4802C6ABFB82E8A257957D4AF7B1083816BF22A7D9F04855DCBA43C1CA8FF",
+    "apps/server/scripts/spike-recording-dynamic-rtp.mjs": "8A931D1B987496E57BEFC27DDC58920CBF1BC156294168C9A57AB32A24CF8D75"
+  }
+}
