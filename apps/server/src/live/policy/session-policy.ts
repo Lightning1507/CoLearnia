@@ -306,6 +306,8 @@ export function projectSessionFor(input: SessionPolicyInput) {
       sessionId: context.sessionId,
       epoch: context.epoch,
       phase: input.session.phase,
+      round: input.session.round ? { ...input.session.round } : null,
+      serverTime: new Date(input.nowMs).toISOString(),
       policyRevision: context.policyRevision,
       hostParticipantId: context.host?.participantId ?? null,
       viewer: {

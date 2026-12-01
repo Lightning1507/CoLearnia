@@ -17,6 +17,8 @@ export const sessionProjectionSchema = z.strictObject({
   sessionId: sessionIdSchema,
   epoch: sessionEpochSchema,
   phase: z.enum(['GUIDANCE', 'ACTIVITY_STARTING', 'ACTIVITY', 'ACTIVITY_ENDING']),
+  round: z.strictObject({ roundId: z.uuid(), deadline: z.iso.datetime() }).nullable().optional(),
+  serverTime: z.iso.datetime().optional(),
   policyRevision: counter,
   hostParticipantId: sessionParticipantIdSchema.nullable(),
   viewer: z.strictObject({
