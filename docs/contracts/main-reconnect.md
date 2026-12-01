@@ -1,5 +1,7 @@
 # Reconnect và resync MAIN — SCRUM-84
 
+Luồng runtime hiện hành được mount trong MAIN composition. [SCRUM-126](host-succession.md) bổ sung host tạm và hoàn quyền: disconnect/heartbeat timeout thu quyền host cũ và bầu ngay, không chờ ownership grace. Resume hoặc join mới chỉ hoàn host sau kiểm authority, cleanup và CAS; không suy role từ ACK resume cũ.
+
 Registry dùng chung của [SCRUM-82](main-join-registry.md) có `disconnect`, `resume` và `resync`. Schema join/resume ở `packages/contracts/src/session-join.ts`; resync dùng lại schema [SCRUM-66](session-projection.md). Adapter `main-reconnect-signaling.ts` gắn thêm vào socket cùng adapter join.
 
 ## Contract gửi nhận
@@ -34,7 +36,7 @@ Composition tạo một registry và một coordinator dùng chung. Inject `reco
 - Deny: đã thu auth/quyền, cleanup chưa đạt hoặc auth session khác → không phục hồi call grant.
 - Stale: socket/generation/epoch/ticket cũ hoặc quá grace → `CONFLICT`; quyền nền bị thu → `FORBIDDEN`/`AUTH_REQUIRED`; provider/cleanup chưa sẵn sàng → `DEPENDENCY_UNAVAILABLE`.
 
-Registry và adapter chưa được mount vào app production trong task này, cùng giới hạn composition của SCRUM-82. Heartbeat/control-lease detection và controller FE cần ghép bằng provider thật; không dùng callback disconnect thử nghiệm làm bằng chứng reconnect trình duyệt hoàn chỉnh.
+Registry và adapter đã được mount vào MAIN production composition. Engine.IO heartbeat timeout dùng cùng callback disconnect; không có lease điều hành độc lập ngoài transport heartbeat hiện hành. Kiểm socket/native transport không thay nghiệm thu browser camera/mic/TURN hoặc đo cửa sổ phát hiện trên mạng triển khai.
 
 ## Kiểm chứng
 

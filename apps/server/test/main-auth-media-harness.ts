@@ -1,4 +1,7 @@
+import { createInvitationService } from '../src/workspaces/invitation-service.js';
+import type { InvitationKeys } from '../src/workspaces/invitation-crypto.js';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { createWorker } from 'mediasoup';
 export { discussionCommandAckSchema, sessionEligibilityAckSchema } from '@colearnia/contracts';
 export { hostTransferAckSchema } from '@colearnia/contracts';
 export {
@@ -8,6 +11,8 @@ export {
 } from '@colearnia/contracts';
 export { Types } from 'mongoose';
 export { activityDraftAckSchema } from '@colearnia/contracts';
+export { activityLifecycleAckSchema, sessionResyncAckSchema } from '@colearnia/contracts';
+export { sessionProjectionSchema, sessionSnapshotPartSchema } from '@colearnia/contracts';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { io as connectSocket } from 'socket.io-client';
@@ -157,6 +162,8 @@ export async function setup(
     productionRuntime?: boolean;
     text?: boolean;
     members?: boolean;
+    heartbeatMs?: number;
+    invitations?: InvitationKeys;
     textHistoryLeaseMs?: number;
     textSendLedger?: TextSendLedger;
     bindAttachments?: NonNullable<Parameters<typeof createTextService>[12]>;
@@ -209,6 +216,15 @@ export async function setup(
         cursorSecret: config.SESSION_SECRET!,
       })
     : undefined;
+  const invitations = options.invitations
+    ? createInvitationService({
+        database,
+        coordinator,
+        access,
+        indexesReady: () => true,
+        keys: options.invitations,
+      })
+    : undefined;
   const workspaces = options.text
     ? createWorkspaceRouter(
         httpAuth,
@@ -216,6 +232,7 @@ export async function setup(
         access,
         createChannelCreator(creation),
         members,
+        invitations,
       )
     : undefined;
   const textHandler = {
@@ -279,6 +296,10 @@ export async function setup(
     textService && createTextSocketSend(textService),
     textService && createTextSocketSync(textService),
   );
+  if (options.heartbeatMs) {
+    io.engine.opts.pingInterval = options.heartbeatMs;
+    io.engine.opts.pingTimeout = options.heartbeatMs;
+  }
   let registry!: ReturnType<typeof createMainJoinRegistry>;
   let mainRuntime: ReturnType<typeof createMainRuntime> | undefined;
   let runtimeReady = true;
@@ -290,7 +311,13 @@ export async function setup(
     ReturnType<Parameters<typeof createTransportSignaling>[0]['createTransport']>
   >[] = [];
   const cleanupRequests: SessionCleanupRequest[] = [];
+  let workerExited: Promise<void> = Promise.resolve();
   const media = await startLiveRuntime(config, {
+    createWorker: async () => {
+      const worker = await createWorker();
+      workerExited = new Promise<void>((resolve) => worker.once('subprocessclose', resolve));
+      return worker;
+    },
     closeAdmission() {},
     report() {},
     mountRegistry(runtime) {
@@ -413,6 +440,18 @@ export async function setup(
     transports.attach(liveSocket);
     bootstrap.attachSocket(liveSocket, readAuth);
   });
+  if (invitations) {
+    const { Invitation } = workspaceModels(database.connection);
+    await Invitation.createCollection();
+    await Invitation.createIndexes();
+    await database.connection.db!.command({
+      collMod: 'invitations',
+      validator: workspaceCollectionValidators.invitations,
+      validationLevel: 'strict',
+      validationAction: 'error',
+    });
+    await invitations.start();
+  }
   if (members) {
     await database.connection.db!.command({
       collMod: 'memberships',
@@ -435,6 +474,9 @@ export async function setup(
     registry.close();
     mainRuntime?.close();
     media.close();
+    // Worker.close sends shutdown asynchronously. Wait for the native child to
+    // release UDP/TCP before the next fixture reuses the fixed media test port.
+    await workerExited;
   });
   const credentials = new WeakMap<object, { email: string; password: string }>();
   async function accountFrom(response: Response) {
@@ -501,6 +543,7 @@ export async function setup(
     textCapabilities: {
       textSenderNames?: boolean;
       textPersistentSubscription?: boolean;
+      sessionProjectionVersion?: 2;
       textAttachments?: boolean;
     } = {},
   ) {
@@ -562,6 +605,12 @@ export async function setup(
   };
   return {
     members,
+    whenDisconnected(client: ClientSocket) {
+      const socket = io.sockets.sockets.get(client.id!)!;
+      return new Promise<string>((resolve) =>
+        socket.once('disconnect', (reason) => resolve(reason)),
+      );
+    },
     registry,
     coordinator,
     revocations,

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, randomInt } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import {
   authenticatedContextSchema,
@@ -24,6 +24,10 @@ import {
   hostTransferInputSchema,
   activityDraftSaveInputSchema,
   activityDraftGetInputSchema,
+  activityStartInputSchema,
+  activityCancelInputSchema,
+  activityMembershipInputSchema,
+  activityLifecycleAckSchema,
 } from '@colearnia/contracts';
 import type {
   AuthenticatedContext,
@@ -67,6 +71,8 @@ import { createDiscussionLifecycle } from './discussion-lifecycle.js';
 import type { DiscussionAction } from './discussion-lifecycle.js';
 import { createHostTransfer } from './host-transfer.js';
 import { createActivityDrafts } from './activity-draft.js';
+import { createActivityLifecycle } from './activity-lifecycle.js';
+import type { ActivityAction } from './activity-lifecycle.js';
 
 type Target = { workspaceId: string; channelId: string };
 type Authority = { auth: AuthenticatedContext; access: ChannelAccessStamp; displayName: string };
@@ -85,6 +91,9 @@ type Room = {
   hostParticipantId: string;
   hostReservation: Authority | null;
   hostReturnUserId?: string | null;
+  hostReturnAuthority?: Authority | null;
+  lostHost?: PolicyParticipant;
+  lostHostCleanup?: ReturnType<typeof beginSessionTransition>;
   hostProjectionRevision?: number;
   uncertain: boolean;
   joinAttempted: boolean;
@@ -208,6 +217,8 @@ export function createMainJoinRegistry(options: {
   ): void;
   publishProjection?(socketId: string, event: SessionProjectionEvent): void;
   projectionFailed?(socketId: string): void;
+  projectionVersion?(socketId: string): 1 | 2;
+  reportMaintenanceFailure?(code: 'DEPENDENCY_UNAVAILABLE'): void;
   resolveAuthority(
     auth: AuthenticatedContext,
     target: Target,
@@ -479,7 +490,7 @@ export function createMainJoinRegistry(options: {
     for (const owner of ownerships.values()) {
       const record = owner.reconnect;
       if (owner.room !== room || !record || clock() < record.deadline) continue;
-      blockPeer(room, owner.participant);
+      blockPeer(room, owner.participant, { hostReturn: true, activityAssignment: true });
       owner.resumeTicket = '';
       delete owner.resumeReplay;
       const cleanup = record.handle?.inspect();
@@ -605,7 +616,22 @@ export function createMainJoinRegistry(options: {
       clearTimeout(timer);
     }
   }
-  function blockPeer(room: Room, participant: PolicyParticipant) {
+  function blockPeer(
+    room: Room,
+    participant: PolicyParticipant,
+    preserve: { hostReturn?: boolean; activityAssignment?: boolean } = {},
+  ) {
+    if (!preserve.hostReturn && room.hostReturnAuthority?.auth.userId === participant.auth.userId) {
+      room.hostReturnAuthority = null;
+      room.hostReturnUserId = null;
+    }
+    if (
+      room.state.hostParticipantId === participant.participantId ||
+      hostTransfers.isPreviousHost(room, participant)
+    )
+      loseHost(room, participant);
+    if (!preserve.activityAssignment) activities.invalidate(participant);
+    activities.detach(participant);
     hostTransfers.detach(participant);
     discussion.detach(room, participant);
     if (participant.blocked) return;
@@ -682,6 +708,9 @@ export function createMainJoinRegistry(options: {
       access: current.access,
       session: owner.room.state,
       nowMs: clock(),
+      ...(options.projectionVersion?.(owner.binding.socketId) === 2
+        ? { projectionVersion: 2 as const }
+        : {}),
     };
   }
   async function delivery(owner: Ownership, requestId: string, held: CoordinationContext) {
@@ -1044,6 +1073,8 @@ export function createMainJoinRegistry(options: {
   function activityGate(held: CoordinationContext, room: Room) {
     return {
       assertHeld: () => held.assertHeld({ workspaceId: room.state.workspaceId }),
+      continuous: (p: PolicyParticipant, access: ChannelAccessStamp) =>
+        currentFence({ auth: p.auth, access: p.access, displayName: p.displayName }, held, access),
       current: (p: PolicyParticipant) => {
         const owner = ownerships.get(p.auth.userId);
         return (
@@ -1177,14 +1208,148 @@ export function createMainJoinRegistry(options: {
         },
       };
     },
-    committed(room, p) {
+    committed(room, p, automatic) {
       const actual = room as Room;
       actual.hostReservation = null;
-      actual.hostReturnUserId = p?.auth.userId ?? null;
+      // A failed transfer can commit a vacant role. Keep the disconnect barrier
+      // until a successor has actually been granted after the full old cleanup.
+      if (p) {
+        delete actual.lostHost;
+        delete actual.lostHostCleanup;
+      }
+      if (p && (!automatic || !actual.hostReturnAuthority)) {
+        actual.hostReturnUserId = p.auth.userId;
+        actual.hostReturnAuthority = {
+          auth: { ...p.auth },
+          access: { ...p.access },
+          displayName: p.displayName,
+        };
+      }
       if (p) {
         actual.hostUserId = p.auth.userId;
         actual.hostParticipantId = p.participantId;
       }
+    },
+  });
+
+  function loseHost(room: Room, participant: PolicyParticipant) {
+    if (room.lostHost !== participant) delete room.lostHostCleanup;
+    room.lostHost = participant;
+    room.state.hostParticipantId = null;
+    room.state.helpingGroupId = null;
+    if (room.state.policyRevision >= Number.MAX_SAFE_INTEGER) {
+      room.uncertain = true;
+      fail('SERVER_BUSY');
+    }
+    room.state.policyRevision++;
+    room.hostProjectionRevision = room.state.policyRevision;
+    scheduleProjection(room);
+  }
+  async function prepareHostHeld(room: Room, held: CoordinationContext) {
+    if (!options.reconnectCleanup || !options.repository.changeHost) return;
+    if (
+      closed ||
+      room.state.state !== 'ACTIVE' ||
+      room.mediaFailed ||
+      room.uncertain ||
+      room.hostReservation ||
+      hostTransfers.busy(room)
+    )
+      return;
+    if (
+      [...ownerships.values()].some(
+        (o) =>
+          o.room === room &&
+          o.transfer &&
+          !o.transfer.abandoned &&
+          o.participant.participantId === room.state.hostParticipantId,
+      )
+    )
+      return;
+    await refreshPeers(room, held);
+    fencePeers(room, held);
+    const gate = activityGate(held, room);
+    const eligible = [...room.state.participants.values()].filter(
+      (p) =>
+        p.connected &&
+        !p.blocked &&
+        !p.scopeTransitionPending &&
+        !p.hostTransferPending &&
+        gate.current(p),
+    );
+    const current = room.state.participants.get(room.state.hostParticipantId ?? '');
+    if (current && !eligible.includes(current)) loseHost(room, current);
+    if (
+      room.hostReturnAuthority &&
+      Date.parse(room.hostReturnAuthority.auth.expiresAt) <= clock()
+    ) {
+      room.hostReturnAuthority = null;
+      room.hostReturnUserId = null;
+    }
+    const anchor = room.hostReturnAuthority;
+    const restored =
+      anchor &&
+      eligible.find(
+        (p) =>
+          p.auth.userId === anchor.auth.userId &&
+          p.auth.authSessionId === anchor.auth.authSessionId &&
+          p.access.membershipId === anchor.access.membershipId &&
+          p.access.membershipIncarnation === anchor.access.membershipIncarnation &&
+          currentFence(
+            { auth: p.auth, access: p.access, displayName: p.displayName },
+            held,
+            anchor.access,
+          ),
+      );
+    if (current && eligible.includes(current) && (!restored || restored === current)) return;
+    const selected = restored || eligible[randomInt(eligible.length || 1)];
+    if (!selected) return;
+    return hostTransfers.elect(room, selected, gate, room.lostHost, room.lostHostCleanup);
+  }
+  async function progressHost(room: Room, maintenance = false) {
+    if (!options.reconnectCleanup || !options.repository.changeHost) return false;
+    if (
+      ![...ownerships.values()].some(
+        (o) =>
+          o.room === room &&
+          !o.reconnect &&
+          !o.transfer &&
+          !o.participant.blocked &&
+          o.binding.isConnected(),
+      )
+    )
+      return false;
+    const record = await options.coordinator.run(
+      { workspaceId: room.state.workspaceId },
+      (held) => prepareHostHeld(room, held),
+      maintenance ? { noWait: true } : {},
+    );
+    if (record) await hostTransfers.finish(record, maintenance);
+    return !!record;
+  }
+  const activities = createActivityLifecycle({
+    report: options.reportMaintenanceFailure,
+    drafts: activityDrafts,
+    cleanup: options.reconnectCleanup,
+    now: clock,
+    fail,
+    changed: (room) => scheduleProjection(room as Room),
+    run: (room, work, maintenance = false) =>
+      options.coordinator.run(
+        { workspaceId: room.state.workspaceId },
+        async (held) => {
+          await refreshPeers(room as Room, held);
+          fencePeers(room as Room, held);
+          return work(activityGate(held, room as Room));
+        },
+        maintenance ? { noWait: true } : {},
+      ),
+    beforeMove: (room, p, gate) => {
+      (room as Room).shareLeases.closeFor(
+        { session: room.state, nowMs: clock(), assertHeld: gate.assertHeld },
+        p.participantId,
+        p.callGeneration,
+      );
     },
   });
 
@@ -1227,6 +1392,26 @@ export function createMainJoinRegistry(options: {
   }
 
   const registry = {
+    async activity(rawBinding: Binding, action: ActivityAction, raw: unknown) {
+      const input = (
+        action === 'start'
+          ? activityStartInputSchema
+          : action === 'cancel'
+            ? activityCancelInputSchema
+            : activityMembershipInputSchema
+      ).parse(raw);
+      const record = await discussionActor(rawBinding, input, (owner, held) =>
+        activities.accept(
+          owner.room,
+          owner.participant,
+          action,
+          input,
+          activityGate(held, owner.room),
+        ),
+      );
+      const result = await activities.finish(record);
+      return activityLifecycleAckSchema.parse({ ...result, requestId: input.requestId });
+    },
     async transferHost(rawBinding: Binding, raw: unknown) {
       if (!options.repository.changeHost) fail('DEPENDENCY_UNAVAILABLE');
       const input = hostTransferInputSchema.parse(raw);
@@ -1383,6 +1568,13 @@ export function createMainJoinRegistry(options: {
       };
       owner.reconnect = record;
       participant.connected = false;
+      if (
+        !owner.transfer &&
+        (room.state.hostParticipantId === participant.participantId ||
+          hostTransfers.isPreviousHost(room, participant))
+      )
+        loseHost(room, participant);
+      activities.detach(participant);
       hostTransfers.detach(participant);
       discussion.detach(room, participant);
       if (
@@ -1397,6 +1589,7 @@ export function createMainJoinRegistry(options: {
       scheduleProjection(room);
       const adapters = options.reconnectCleanup;
       if (!adapters || typeof adapters.media === 'function') fail('DEPENDENCY_UNAVAILABLE');
+      const mediaAdapter = adapters.media;
       const request: SessionCleanupRequest = {
         operationId: randomUUID(),
         sessionId: room.state.sessionId,
@@ -1415,8 +1608,10 @@ export function createMainJoinRegistry(options: {
         fail('DEPENDENCY_UNAVAILABLE');
       }
       const timing = createSessionTransitionTiming();
+      let firstMedia = true;
       record.retryCleanup = () => {
         const task = (async () => {
+          let succession: ReturnType<typeof hostTransfers.elect> | undefined;
           // Retry only acquisition failures, before a cleanup handle exists. A
           // callback retry reuses this record, request and synchronous media result.
           for (let attempt = 0; ; attempt++) {
@@ -1451,12 +1646,31 @@ export function createMainJoinRegistry(options: {
                         owner.reconnect === record &&
                         participant.callGeneration === record.generation,
                     },
-                    { ...adapters, media: { revoke: () => mediaResult } },
+                    {
+                      ...adapters,
+                      media: {
+                        revoke: () => {
+                          if (firstMedia) {
+                            firstMedia = false;
+                            return mediaResult;
+                          }
+                          return mediaAdapter.revoke(structuredClone(request));
+                        },
+                      },
+                    },
                     {
                       userId: participant.auth.userId,
                       timing,
                     },
                   );
+                  if (room.lostHost === participant) room.lostHostCleanup = record.handle;
+                  if (!owner.transfer) {
+                    try {
+                      succession = await prepareHostHeld(room, held);
+                    } catch {
+                      /* Keep accepted disconnect cleanup progressing; election retries via sweep. */
+                    }
+                  }
                 },
                 { waitTimeoutMs: 2000 },
               );
@@ -1471,7 +1685,10 @@ export function createMainJoinRegistry(options: {
                 throw error;
             }
           }
-          await record.handle!.runForeground();
+          await Promise.all([
+            record.handle!.runForeground(),
+            succession ? hostTransfers.finish(succession).catch(() => undefined) : undefined,
+          ]);
           return record.handle!.reconcile();
         })().catch((error: unknown) => {
           if (!record.handle) delete record.task;
@@ -1520,7 +1737,7 @@ export function createMainJoinRegistry(options: {
         workspaceId: owner.room.state.workspaceId,
         channelId: owner.room.state.channelId,
       };
-      return run(auth, destination, async (held) => {
+      const resumed = await run(auth, destination, async (held) => {
         if (
           ownerships.get(auth.userId) !== owner ||
           !binding.isConnected() ||
@@ -1603,6 +1820,7 @@ export function createMainJoinRegistry(options: {
             owner.participant.auth = current.auth;
             owner.participant.access = { ...current.access };
             owner.participant.currentAccess = { ...current.access };
+            hostTransfers.detach(owner.participant);
             owner.participant.callGeneration = ++nextGeneration;
             delete owner.projectionSequence;
             delete owner.projectionRevision;
@@ -1624,6 +1842,8 @@ export function createMainJoinRegistry(options: {
         if (!committed.ok) fail(committed.errorCode);
         return delivery(owner, input.requestId, held);
       });
+      if (!(await progressHost(owner.room))) return resumed;
+      return run(auth, destination, (held) => delivery(owner, input.requestId, held));
     },
 
     async resync(rawBinding: Binding, raw: unknown) {
@@ -1760,6 +1980,11 @@ export function createMainJoinRegistry(options: {
                 hostUserId: auth.userId,
                 hostParticipantId: participantId.toHexString(),
                 hostReservation: afterRouter,
+                hostReturnAuthority: {
+                  auth: { ...afterRouter.auth },
+                  access: { ...afterRouter.access },
+                  displayName: afterRouter.displayName,
+                },
                 uncertain: false,
                 joinAttempted: false,
                 state: {
@@ -2025,6 +2250,7 @@ export function createMainJoinRegistry(options: {
               owner.participant.auth = current.auth;
               owner.participant.access = { ...current.access };
               owner.participant.currentAccess = { ...current.access };
+              hostTransfers.detach(owner.participant);
               owner.participant.callGeneration = ++nextGeneration;
               owner.participant.scope = { type: 'MAIN' };
               owner.participant.connected = true;
@@ -2049,7 +2275,7 @@ export function createMainJoinRegistry(options: {
           return delivery(owner, input.requestId, held);
         });
       }
-      return run(auth, destination, async (held) => {
+      const joined = await run(auth, destination, async (held) => {
         const current = await authority(auth, destination, held);
         if (!binding.isConnected()) fail('CONFLICT');
         if (tickets.get(intent.digest) !== intent || intent.expiresAt <= clock())
@@ -2167,6 +2393,7 @@ export function createMainJoinRegistry(options: {
           const previous = room.state;
           room.state = { ...previous, participants, policyRevision: previous.policyRevision + 1 };
           ownerships.set(auth.userId, owner);
+          activities.adopt(room, participant, activityGate(held, room));
           scheduleProjection(room);
           if (participant.participantId === room.hostParticipantId) room.hostReservation = null;
           // Snapshot/provider failures do not revoke the committed ownership. Retry the
@@ -2176,6 +2403,10 @@ export function createMainJoinRegistry(options: {
           joiningUsers.delete(auth.userId);
         }
       });
+      if (!(await progressHost(intent.room))) return joined;
+      const owner = ownerships.get(auth.userId);
+      if (!owner || owner.binding.socketId !== binding.socketId) fail('CONFLICT');
+      return run(auth, destination, (held) => delivery(owner, input.requestId, held));
     },
 
     // Trusted M1 -> M4 port, never a socket event. M1 commits its own deny/version
@@ -2238,6 +2469,14 @@ export function createMainJoinRegistry(options: {
       revocations.set(event.operationId, record);
       const matches = (auth: AuthenticatedContext, access: ChannelAccessStamp) =>
         matchesMainRevocation(event, auth, access, authSessions);
+      const originalReturns = [...rooms.values()]
+        .filter(
+          (room) =>
+            room.hostReturnAuthority &&
+            matches(room.hostReturnAuthority.auth, room.hostReturnAuthority.access),
+        )
+        .map((room) => ({ room, anchor: room.hostReturnAuthority! }));
+      const originalAssignments = activities.captureRevocation(matches);
       const captured: {
         owner: Ownership;
         generation: number;
@@ -2267,6 +2506,8 @@ export function createMainJoinRegistry(options: {
           ...originalOwners.map(({ owner }) => owner.room.state.workspaceId),
           ...originalIntents.map((intent) => intent.room.state.workspaceId),
           ...originalReservations.map(({ room }) => room.state.workspaceId),
+          ...originalReturns.map(({ room }) => room.state.workspaceId),
+          ...originalAssignments.map(({ room }) => room.state.workspaceId),
         ]),
       ].sort();
       let firstAttempt = true;
@@ -2280,6 +2521,17 @@ export function createMainJoinRegistry(options: {
               { workspaceId },
               async (held) => {
                 assertRunning();
+                for (const { room, anchor } of originalReturns) {
+                  if (
+                    room.state.workspaceId === workspaceId &&
+                    room.hostReturnAuthority === anchor
+                  ) {
+                    room.hostReturnAuthority = null;
+                    room.hostReturnUserId = null;
+                  }
+                }
+                for (const assignment of originalAssignments)
+                  if (assignment.room.state.workspaceId === workspaceId) assignment.invalidate();
                 for (const value of captured) {
                   if (value.owner.room.state.workspaceId !== workspaceId) continue;
                   // Retry the immutable old resource request even after its ownership
@@ -2325,7 +2577,13 @@ export function createMainJoinRegistry(options: {
                     continue;
                   const existing = captured.find((value) => value.owner === owner);
                   if (existing) continue;
+                  if (
+                    room.state.hostParticipantId === participant.participantId ||
+                    hostTransfers.isPreviousHost(room, participant)
+                  )
+                    loseHost(room, participant);
                   hostTransfers.detach(participant);
+                  activities.detach(participant);
                   discussion.detach(room, participant);
                   participant.blocked = true;
                   room.shareLeases.closeFor(
@@ -2374,6 +2632,7 @@ export function createMainJoinRegistry(options: {
                     adapters,
                     { userId: participant.auth.userId, timing },
                   );
+                  if (room.lostHost === participant) room.lostHostCleanup = handle;
                   captured.push({
                     owner,
                     handle,
@@ -2505,7 +2764,7 @@ export function createMainJoinRegistry(options: {
             if (oldRecord.completed) leaves.delete(oldKey);
           }
           if (leaves.size >= 128) fail('SERVER_BUSY');
-          blockPeer(room, owner.participant);
+          blockPeer(room, owner.participant, { activityAssignment: true });
           owner.participant.connected = false;
           owner.resumeTicket = '';
           room.shareLeases.closeFor(
@@ -2823,6 +3082,7 @@ export function createMainJoinRegistry(options: {
     async sweepExpired() {
       sweep();
       const deferredWorkspaces = await hostTransfers.sweep();
+      for (const workspace of await activities.sweep()) deferredWorkspaces.add(workspace);
       for (const workspace of await discussion.sweep()) deferredWorkspaces.add(workspace);
       // Bounded round-robin recovery also progresses leaves whose socket vanished.
       for (const [key, record] of [...leaves]
@@ -2887,6 +3147,23 @@ export function createMainJoinRegistry(options: {
           }
         }
         if (deferredWorkspaces.has(room.state.workspaceId)) continue;
+        if (room.state.state === 'ACTIVE' && !room.uncertain) {
+          for (const owner of [...ownerships.values()]
+            .filter(
+              (o) => o.room === room && !o.reconnect && !o.transfer && !o.binding.isConnected(),
+            )
+            .slice(0, 8))
+            await registry.disconnect(owner.binding.socketId);
+          try {
+            await progressHost(room, true);
+          } catch (error) {
+            if (error instanceof CoordinationError && ['BUSY', 'TIMEOUT'].includes(error.code)) {
+              deferredWorkspaces.add(room.state.workspaceId);
+              continue;
+            }
+            throw error;
+          }
+        }
         let ending: EndRecord | undefined;
         try {
           ending = await options.coordinator.run(
@@ -2926,6 +3203,7 @@ export function createMainJoinRegistry(options: {
     // Shutdown only: do not reuse this as leave, revoke, takeover or metadata recovery.
     close() {
       hostTransfers.close();
+      activities.close();
       activityDrafts.close();
       discussion.close();
       closed = true;

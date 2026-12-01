@@ -137,6 +137,34 @@ function fixture() {
 }
 
 describe('official host transfer', () => {
+  it('elects an ACTIVITY member into MAIN after old role and scope cleanup without changing the round or others', async () => {
+    const f = fixture();
+    const groupId = f.group('ACTIVITY', f.target, [f.target.participantId, f.other.participantId]);
+    f.other.scope = { type: 'GROUP', groupId };
+    f.host.scope = { type: 'GROUP', groupId };
+    f.host.connected = false;
+    f.room.state.helpingGroupId = groupId;
+    const round = f.room.state.round;
+    const op = f.engine.elect(f.room, f.target, f.gate, f.host);
+    await f.engine.finish(op);
+    expect(f.room.state.hostParticipantId).toBe(f.target.participantId);
+    expect(f.target.scope).toEqual({ type: 'MAIN' });
+    expect(f.other.scope).toEqual({ type: 'GROUP', groupId });
+    expect(f.room.state.round).toBe(round);
+    expect(f.room.state.helpingGroupId).toBeNull();
+    expect(
+      f.media.mock.calls.some(
+        ([r]) =>
+          r.target.type === 'PARTICIPANT_SCOPE' &&
+          r.target.participantId === f.target.participantId,
+      ),
+    ).toBe(true);
+    expect(
+      f.media.mock.calls.some(
+        ([r]) => r.target.type === 'PARTICIPANT' && r.target.participantId === f.host.participantId,
+      ),
+    ).toBe(true);
+  });
   it.each([false, true])(
     'restores an independently assigned helping host only after GROUP cleanup; delayed=%s',
     async (delayed) => {

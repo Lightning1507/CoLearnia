@@ -1,0 +1,1472 @@
+[
+  {
+    "case": "zero",
+    "fixture": {
+      "event": "ready",
+      "node": "26.13.1",
+      "mediasoup": "3.32.2"
+    },
+    "writerDelayMs": 0,
+    "writerBuffers": 197,
+    "writerBytes": 15569,
+    "writerWaitMs": 19.48166700000087,
+    "sources": {},
+    "inputCutSeconds": 3.07108728,
+    "inputStopped": true,
+    "eos": true,
+    "inputStopAckMs": 2.0677529999986177,
+    "stopToEosMs": 18.307306000000523,
+    "lateStartRejected": true,
+    "durationSeconds": 3.134,
+    "durationDeltaMs": 62.91271999999992,
+    "codecs": "h264/aac",
+    "profile": "1280x720/15",
+    "seekSeconds": [1, 2.834],
+    "storedBytes": 15922,
+    "sha256": "99d73d56200b5e08a15a6304a5ecad5d1f9268bac49073029f9c5d4ceda0da0c",
+    "finalizeMs": 480.1145799999986,
+    "status": "measured",
+    "writerClosed": true,
+    "writerStopped": true,
+    "fixtureStopped": true,
+    "fixtureExitCode": 0,
+    "rssTreePeakKiB": 291872,
+    "diskPeakBytes": 31475,
+    "queuePeaks": {
+      "video_queue": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "audio_queue": {
+        "buffers": 11,
+        "bytes": 21120,
+        "timeNs": 110000000
+      },
+      "write_queue": {
+        "buffers": 3,
+        "bytes": 12,
+        "timeNs": 64000000
+      }
+    },
+    "samples": 66,
+    "pidsPeak": 54,
+    "cpuTreeSeconds": 1.7300000000000004,
+    "procReadBytes": 222814208,
+    "procWriteBytes": 0,
+    "sampledProcesses": 7,
+    "sampleIntervalMs": 50,
+    "partialOutput": {
+      "raw": {
+        "state": "retained",
+        "bytes": 15553
+      },
+      "final": {
+        "state": "retained",
+        "bytes": 15922
+      }
+    },
+    "samplerStopped": true,
+    "cleanupErrors": [],
+    "timeline": [],
+    "elapsedSeconds": 3.611459159999999
+  },
+  {
+    "case": "baseline",
+    "fixture": {
+      "event": "ready",
+      "node": "26.13.1",
+      "mediasoup": "3.32.2"
+    },
+    "writerDelayMs": 0,
+    "writerBuffers": 233,
+    "writerBytes": 127587,
+    "writerWaitMs": 22.887681000003823,
+    "sources": {
+      "cameraA:1": {
+        "buffers": 53,
+        "firstPtsNs": 135807279,
+        "lastPtsNs": 3596115849,
+        "readyMs": 177.88542400000296,
+        "rtpPackets": 53,
+        "droppedAfterCut": 0,
+        "keyframes": 4,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "mic:1": {
+        "buffers": 165,
+        "firstPtsNs": 333010983,
+        "lastPtsNs": 3613611787,
+        "readyMs": 181.3841420000024,
+        "rtpPackets": 165,
+        "droppedAfterCut": 0,
+        "keyframes": 0,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "screenA:1": {
+        "buffers": 47,
+        "firstPtsNs": 526068609,
+        "lastPtsNs": 3589948640,
+        "readyMs": 183.7099629999983,
+        "rtpPackets": 47,
+        "droppedAfterCut": 0,
+        "keyframes": 4,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      }
+    },
+    "inputCutSeconds": 3.633857086,
+    "inputStopped": true,
+    "eos": true,
+    "inputStopAckMs": 15.855248999997684,
+    "stopToEosMs": 41.90323299999932,
+    "lateStartRejected": true,
+    "durationSeconds": 3.734,
+    "durationDeltaMs": 100.14291400000008,
+    "codecs": "h264/aac",
+    "profile": "1280x720/15",
+    "seekSeconds": [1, 3.434],
+    "storedBytes": 128032,
+    "sha256": "598d6dbc158e1ee1ed05538ac99342f9d81d96fb8c4cc5cd4227bab7c4015b04",
+    "finalizeMs": 484.66277099999644,
+    "status": "measured",
+    "writerClosed": true,
+    "writerStopped": true,
+    "fixtureStopped": true,
+    "fixtureExitCode": 0,
+    "rssTreePeakKiB": 427812,
+    "diskPeakBytes": 255603,
+    "queuePeaks": {
+      "video_queue": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "audio_queue": {
+        "buffers": 11,
+        "bytes": 21120,
+        "timeNs": 110000000
+      },
+      "write_queue": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "q_cameraA_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "q_mic_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "q_screenA_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      }
+    },
+    "samples": 77,
+    "pidsPeak": 91,
+    "cpuTreeSeconds": 2.85,
+    "procReadBytes": 223821824,
+    "procWriteBytes": 0,
+    "sampledProcesses": 10,
+    "sampleIntervalMs": 50,
+    "partialOutput": {
+      "raw": {
+        "state": "retained",
+        "bytes": 127571
+      },
+      "final": {
+        "state": "retained",
+        "bytes": 128032
+      }
+    },
+    "samplerStopped": true,
+    "cleanupErrors": [],
+    "timeline": [
+      {
+        "event": "add",
+        "source": "cameraA",
+        "time": 0.062761729
+      },
+      {
+        "event": "add",
+        "source": "mic",
+        "time": 0.255727017
+      },
+      {
+        "event": "add",
+        "source": "screenA",
+        "time": 0.447825861
+      }
+    ],
+    "elapsedSeconds": 4.2240562960000005
+  },
+  {
+    "case": "slow4",
+    "fixture": {
+      "event": "ready",
+      "node": "26.13.1",
+      "mediasoup": "3.32.2"
+    },
+    "writerDelayMs": 4,
+    "writerBuffers": 232,
+    "writerBytes": 127742,
+    "writerWaitMs": 957.4807309999544,
+    "sources": {
+      "cameraA:1": {
+        "buffers": 53,
+        "firstPtsNs": 142641470,
+        "lastPtsNs": 3607762230,
+        "readyMs": 185.15105800000242,
+        "rtpPackets": 53,
+        "droppedAfterCut": 0,
+        "keyframes": 4,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "mic:1": {
+        "buffers": 165,
+        "firstPtsNs": 319370169,
+        "lastPtsNs": 3598541742,
+        "readyMs": 170.4447689999995,
+        "rtpPackets": 165,
+        "droppedAfterCut": 0,
+        "keyframes": 0,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "screenA:1": {
+        "buffers": 47,
+        "firstPtsNs": 511744480,
+        "lastPtsNs": 3574378391,
+        "readyMs": 180.44446800000458,
+        "rtpPackets": 47,
+        "droppedAfterCut": 0,
+        "keyframes": 4,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      }
+    },
+    "inputCutSeconds": 3.620344122,
+    "inputStopped": true,
+    "eos": true,
+    "inputStopAckMs": 18.41501599999873,
+    "stopToEosMs": 88.11649999999815,
+    "lateStartRejected": true,
+    "durationSeconds": 3.734,
+    "durationDeltaMs": 113.65587799999987,
+    "codecs": "h264/aac",
+    "profile": "1280x720/15",
+    "seekSeconds": [1, 3.434],
+    "storedBytes": 128171,
+    "sha256": "56e025b05283d51772971621fb16b32b6e76b302325627bd247b0e66c8940266",
+    "finalizeMs": 557.6915199999987,
+    "status": "measured",
+    "writerClosed": true,
+    "writerStopped": true,
+    "fixtureStopped": true,
+    "fixtureExitCode": 0,
+    "rssTreePeakKiB": 459876,
+    "diskPeakBytes": 255897,
+    "queuePeaks": {
+      "video_queue": {
+        "buffers": 1,
+        "bytes": 7372800,
+        "timeNs": 66666666
+      },
+      "audio_queue": {
+        "buffers": 11,
+        "bytes": 21120,
+        "timeNs": 110000000
+      },
+      "write_queue": {
+        "buffers": 14,
+        "bytes": 3186,
+        "timeNs": 298666667
+      },
+      "q_cameraA_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "q_mic_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "q_screenA_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      }
+    },
+    "samples": 78,
+    "pidsPeak": 91,
+    "cpuTreeSeconds": 2.8000000000000003,
+    "procReadBytes": 223821824,
+    "procWriteBytes": 0,
+    "sampledProcesses": 10,
+    "sampleIntervalMs": 50,
+    "partialOutput": {
+      "raw": {
+        "state": "retained",
+        "bytes": 127726
+      },
+      "final": {
+        "state": "retained",
+        "bytes": 128171
+      }
+    },
+    "samplerStopped": true,
+    "cleanupErrors": [],
+    "timeline": [
+      {
+        "event": "add",
+        "source": "cameraA",
+        "time": 0.061295757
+      },
+      {
+        "event": "add",
+        "source": "mic",
+        "time": 0.254205908
+      },
+      {
+        "event": "add",
+        "source": "screenA",
+        "time": 0.434988572
+      }
+    ],
+    "elapsedSeconds": 4.313834006
+  },
+  {
+    "case": "slow12",
+    "fixture": {
+      "event": "ready",
+      "node": "26.13.1",
+      "mediasoup": "3.32.2"
+    },
+    "writerDelayMs": 12,
+    "writerBuffers": 242,
+    "writerBytes": 123970,
+    "writerWaitMs": 2936.131347999947,
+    "sources": {
+      "cameraA:1": {
+        "buffers": 55,
+        "firstPtsNs": 162169224,
+        "lastPtsNs": 3760937960,
+        "readyMs": 192.82215099999434,
+        "rtpPackets": 55,
+        "droppedAfterCut": 0,
+        "keyframes": 4,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "mic:1": {
+        "buffers": 167,
+        "firstPtsNs": 442221595,
+        "lastPtsNs": 3763367059,
+        "readyMs": 265.509447999996,
+        "rtpPackets": 167,
+        "droppedAfterCut": 0,
+        "keyframes": 0,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "screenA:1": {
+        "buffers": 47,
+        "firstPtsNs": 682619505,
+        "lastPtsNs": 3744417766,
+        "readyMs": 228.38817000000233,
+        "rtpPackets": 47,
+        "droppedAfterCut": 0,
+        "keyframes": 4,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      }
+    },
+    "inputCutSeconds": 3.785699917,
+    "inputStopped": true,
+    "eos": true,
+    "inputStopAckMs": 15.881268999997644,
+    "stopToEosMs": 243.29805299999663,
+    "lateStartRejected": true,
+    "durationSeconds": 3.867,
+    "durationDeltaMs": 81.30008299999992,
+    "codecs": "h264/aac",
+    "profile": "1280x720/15",
+    "seekSeconds": [1, 3.567],
+    "storedBytes": 124439,
+    "sha256": "af3a5fe6c3e08d7d832e5297f22e32b4f3c7b9a48068b50000f23d377a482a5c",
+    "finalizeMs": 494.216919000003,
+    "status": "measured",
+    "writerClosed": true,
+    "writerStopped": true,
+    "fixtureStopped": true,
+    "fixtureExitCode": 0,
+    "rssTreePeakKiB": 461792,
+    "diskPeakBytes": 248393,
+    "queuePeaks": {
+      "video_queue": {
+        "buffers": 1,
+        "bytes": 7372800,
+        "timeNs": 66666667
+      },
+      "audio_queue": {
+        "buffers": 17,
+        "bytes": 32640,
+        "timeNs": 170000000
+      },
+      "write_queue": {
+        "buffers": 14,
+        "bytes": 9349,
+        "timeNs": 298666667
+      },
+      "q_cameraA_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "q_mic_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "q_screenA_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      }
+    },
+    "samples": 83,
+    "pidsPeak": 91,
+    "cpuTreeSeconds": 3.6999999999999993,
+    "procReadBytes": 223821824,
+    "procWriteBytes": 0,
+    "sampledProcesses": 10,
+    "sampleIntervalMs": 50,
+    "partialOutput": {
+      "raw": {
+        "state": "retained",
+        "bytes": 123954
+      },
+      "final": {
+        "state": "retained",
+        "bytes": 124439
+      }
+    },
+    "samplerStopped": true,
+    "cleanupErrors": [],
+    "timeline": [
+      {
+        "event": "add",
+        "source": "cameraA",
+        "time": 0.074440939
+      },
+      {
+        "event": "add",
+        "source": "mic",
+        "time": 0.280526801
+      },
+      {
+        "event": "add",
+        "source": "screenA",
+        "time": 0.558657715
+      }
+    ],
+    "elapsedSeconds": 4.57275851
+  },
+  {
+    "case": "slow40",
+    "fixture": {
+      "event": "ready",
+      "node": "26.13.1",
+      "mediasoup": "3.32.2"
+    },
+    "writerDelayMs": 40,
+    "writerBuffers": 232,
+    "writerBytes": 119057,
+    "writerWaitMs": 9314.571326999956,
+    "sources": {
+      "cameraA:1": {
+        "buffers": 53,
+        "firstPtsNs": 171133262,
+        "lastPtsNs": 3636239186,
+        "readyMs": 190.93017400000178,
+        "rtpPackets": 53,
+        "droppedAfterCut": 0,
+        "keyframes": 4,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "mic:1": {
+        "buffers": 165,
+        "firstPtsNs": 367599249,
+        "lastPtsNs": 3647895898,
+        "readyMs": 170.9159420000006,
+        "rtpPackets": 165,
+        "droppedAfterCut": 0,
+        "keyframes": 0,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "screenA:1": {
+        "buffers": 47,
+        "firstPtsNs": 556404531,
+        "lastPtsNs": 3618546937,
+        "readyMs": 178.62105599999722,
+        "rtpPackets": 47,
+        "droppedAfterCut": 0,
+        "keyframes": 4,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      }
+    },
+    "inputCutSeconds": 3.667883756,
+    "inputStopped": true,
+    "eos": true,
+    "inputStopAckMs": 15.359207000003039,
+    "stopToEosMs": 5957.142507999997,
+    "lateStartRejected": true,
+    "durationSeconds": 3.689,
+    "durationDeltaMs": 21.116243999999895,
+    "codecs": "h264/aac",
+    "profile": "1280x720/15",
+    "seekSeconds": [1, 3.3890000000000002],
+    "storedBytes": 119482,
+    "sha256": "d94b1edaba30b18f6683fb080826d906154dc8f1fedab841c341038868de90c6",
+    "finalizeMs": 463.1392809999966,
+    "status": "measured",
+    "writerClosed": true,
+    "writerStopped": true,
+    "fixtureStopped": true,
+    "fixtureExitCode": 0,
+    "rssTreePeakKiB": 489412,
+    "diskPeakBytes": 238523,
+    "queuePeaks": {
+      "video_queue": {
+        "buffers": 2,
+        "bytes": 14745600,
+        "timeNs": 133333334
+      },
+      "audio_queue": {
+        "buffers": 60,
+        "bytes": 115200,
+        "timeNs": 600000000
+      },
+      "write_queue": {
+        "buffers": 60,
+        "bytes": 47934,
+        "timeNs": 1128000001
+      },
+      "q_cameraA_1": {
+        "buffers": 9,
+        "bytes": 1036800,
+        "timeNs": 600010034
+      },
+      "q_mic_1": {
+        "buffers": 19,
+        "bytes": 36480,
+        "timeNs": 380266485
+      },
+      "q_screenA_1": {
+        "buffers": 9,
+        "bytes": 1036800,
+        "timeNs": 600003080
+      }
+    },
+    "samples": 187,
+    "pidsPeak": 91,
+    "cpuTreeSeconds": 3.3899999999999997,
+    "procReadBytes": 223821824,
+    "procWriteBytes": 0,
+    "sampledProcesses": 10,
+    "sampleIntervalMs": 50,
+    "partialOutput": {
+      "raw": {
+        "state": "retained",
+        "bytes": 119041
+      },
+      "final": {
+        "state": "retained",
+        "bytes": 119482
+      }
+    },
+    "samplerStopped": true,
+    "cleanupErrors": [],
+    "timeline": [
+      {
+        "event": "add",
+        "source": "cameraA",
+        "time": 0.098151734
+      },
+      {
+        "event": "add",
+        "source": "mic",
+        "time": 0.30026247
+      },
+      {
+        "event": "add",
+        "source": "screenA",
+        "time": 0.481690624
+      }
+    ],
+    "elapsedSeconds": 10.139472861000002
+  },
+  {
+    "case": "dynamic",
+    "fixture": {
+      "event": "ready",
+      "node": "26.13.1",
+      "mediasoup": "3.32.2"
+    },
+    "writerDelayMs": 0,
+    "privateFixtureDenied": true,
+    "staleGenerationDenied": true,
+    "writerBuffers": 519,
+    "writerBytes": 1023205,
+    "writerWaitMs": 55.99691900001602,
+    "sources": {
+      "cameraA:1": {
+        "buffers": 74,
+        "firstPtsNs": 119836691,
+        "lastPtsNs": 4985575902,
+        "readyMs": 170.64845000000162,
+        "rtpPackets": 74,
+        "droppedAfterCut": 0,
+        "keyframes": 5,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "mic:1": {
+        "buffers": 236,
+        "firstPtsNs": 305977785,
+        "lastPtsNs": 5006178202,
+        "readyMs": 171.95233499999318,
+        "rtpPackets": 236,
+        "droppedAfterCut": 0,
+        "keyframes": 0,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "screenA:1": {
+        "buffers": 35,
+        "firstPtsNs": 1499124953,
+        "lastPtsNs": 3762096772,
+        "readyMs": 183.59835399999724,
+        "rtpPackets": 35,
+        "droppedAfterCut": 0,
+        "keyframes": 3,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "cameraB:1": {
+        "buffers": 51,
+        "firstPtsNs": 2682740202,
+        "lastPtsNs": 6014930016,
+        "readyMs": 187.31566499999985,
+        "rtpPackets": 69,
+        "droppedAfterCut": 0,
+        "keyframes": 4,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "screenB:1": {
+        "buffers": 33,
+        "firstPtsNs": 3909858603,
+        "lastPtsNs": 6041981872,
+        "readyMs": 175.84157200000305,
+        "rtpPackets": 33,
+        "droppedAfterCut": 0,
+        "keyframes": 3,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "cameraA:2": {
+        "buffers": 17,
+        "firstPtsNs": 7156471097,
+        "lastPtsNs": 8222465662,
+        "readyMs": 174.03123799999776,
+        "rtpPackets": 17,
+        "droppedAfterCut": 0,
+        "keyframes": 2,
+        "droppedBeforeReady": 0,
+        "generation": 2
+      }
+    },
+    "inputCutSeconds": 8.263795378,
+    "inputStopped": true,
+    "eos": true,
+    "inputStopAckMs": 11.90373600000072,
+    "stopToEosMs": 29.052024000002064,
+    "lateStartRejected": true,
+    "durationSeconds": 8.334,
+    "durationDeltaMs": 70.20462200000033,
+    "codecs": "h264/aac",
+    "profile": "1280x720/15",
+    "seekSeconds": [1, 8.033999999999999],
+    "storedBytes": 1024262,
+    "sha256": "697b8b0f875cd60b88559088983310daa2f5f7a98efa5b56a8bddb1939758fda",
+    "finalizeMs": 488.2972130000027,
+    "compositionChecks": [
+      {
+        "check": "redShare",
+        "timeSeconds": 1.820901084,
+        "rgb": [253, 0, 0],
+        "matches": true
+      },
+      {
+        "check": "blueReplacement",
+        "timeSeconds": 4.240163961,
+        "rgb": [1, 0, 253],
+        "matches": true
+      },
+      {
+        "check": "zeroAfterRemove",
+        "timeSeconds": 6.479356698,
+        "rgb": [0, 0, 0],
+        "matches": true
+      }
+    ],
+    "removedMicRms": 0.0,
+    "status": "measured",
+    "writerClosed": true,
+    "writerStopped": true,
+    "fixtureStopped": true,
+    "fixtureExitCode": 0,
+    "rssTreePeakKiB": 534260,
+    "diskPeakBytes": 2047451,
+    "queuePeaks": {
+      "video_queue": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "audio_queue": {
+        "buffers": 15,
+        "bytes": 28800,
+        "timeNs": 150000000
+      },
+      "write_queue": {
+        "buffers": 6,
+        "bytes": 1929,
+        "timeNs": 128000000
+      },
+      "q_cameraA_1": {
+        "buffers": 1,
+        "bytes": 115200,
+        "timeNs": 66666664
+      },
+      "q_mic_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "q_screenA_1": {
+        "buffers": 1,
+        "bytes": 115200,
+        "timeNs": 66666666
+      },
+      "q_cameraB_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "q_screenB_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "q_cameraA_2": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      }
+    },
+    "samples": 172,
+    "pidsPeak": 115,
+    "cpuTreeSeconds": 6.33,
+    "procReadBytes": 224423936,
+    "procWriteBytes": 0,
+    "sampledProcesses": 17,
+    "sampleIntervalMs": 50,
+    "partialOutput": {
+      "raw": {
+        "state": "retained",
+        "bytes": 1023189
+      },
+      "final": {
+        "state": "retained",
+        "bytes": 1024262
+      }
+    },
+    "samplerStopped": true,
+    "cleanupErrors": [],
+    "timeline": [
+      {
+        "event": "add",
+        "source": "cameraA",
+        "time": 0.056135086
+      },
+      {
+        "event": "add",
+        "source": "mic",
+        "time": 0.237112005
+      },
+      {
+        "event": "add",
+        "source": "screenA",
+        "time": 1.420901084
+      },
+      {
+        "event": "add",
+        "source": "cameraB",
+        "time": 2.615370572
+      },
+      {
+        "event": "remove",
+        "source": "screenA",
+        "time": 3.832213731
+      },
+      {
+        "event": "add",
+        "source": "screenB",
+        "time": 3.840163961
+      },
+      {
+        "event": "remove",
+        "source": "cameraA",
+        "time": 5.036577189
+      },
+      {
+        "event": "remove",
+        "source": "mic",
+        "time": 5.050488804
+      },
+      {
+        "event": "remove",
+        "source": "cameraB",
+        "time": 6.06820785
+      },
+      {
+        "event": "remove",
+        "source": "screenB",
+        "time": 6.079356698
+      },
+      {
+        "event": "add",
+        "source": "cameraA",
+        "time": 7.087289502
+      }
+    ],
+    "elapsedSeconds": 9.435384930999994
+  },
+  {
+    "case": "readiness",
+    "fixture": {
+      "event": "ready",
+      "node": "26.13.1",
+      "mediasoup": "3.32.2"
+    },
+    "writerDelayMs": 0,
+    "missingSourceRejected": true,
+    "writerBuffers": 178,
+    "writerBytes": 42008,
+    "writerWaitMs": 17.487042999803748,
+    "sources": {
+      "cameraA:1": {
+        "buffers": 0,
+        "firstPtsNs": null,
+        "lastPtsNs": null,
+        "readyMs": null,
+        "rtpPackets": 0,
+        "droppedAfterCut": 0,
+        "keyframes": 0,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "cameraA:2": {
+        "buffers": 32,
+        "firstPtsNs": 641456063,
+        "lastPtsNs": 2707165172,
+        "readyMs": 174.65504100000118,
+        "rtpPackets": 32,
+        "droppedAfterCut": 0,
+        "keyframes": 3,
+        "droppedBeforeReady": 0,
+        "generation": 2
+      }
+    },
+    "inputCutSeconds": 2.752149183,
+    "inputStopped": true,
+    "eos": true,
+    "inputStopAckMs": 20.440499000002887,
+    "stopToEosMs": 42.18746800000872,
+    "lateStartRejected": true,
+    "durationSeconds": 2.867,
+    "durationDeltaMs": 114.85081699999978,
+    "codecs": "h264/aac",
+    "profile": "1280x720/15",
+    "seekSeconds": [0.9556666666666667, 2.567],
+    "storedBytes": 42325,
+    "sha256": "534174db9f7a3074dacb9d54920a38464bba412897b99747cb2b10dd059ad4d3",
+    "finalizeMs": 494.340588,
+    "status": "measured",
+    "writerClosed": true,
+    "writerStopped": true,
+    "fixtureStopped": true,
+    "fixtureExitCode": 0,
+    "rssTreePeakKiB": 373856,
+    "diskPeakBytes": 84317,
+    "queuePeaks": {
+      "video_queue": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "audio_queue": {
+        "buffers": 11,
+        "bytes": 21120,
+        "timeNs": 110000000
+      },
+      "write_queue": {
+        "buffers": 4,
+        "bytes": 16,
+        "timeNs": 85333334
+      },
+      "q_cameraA_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "q_cameraA_2": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      }
+    },
+    "samples": 61,
+    "pidsPeak": 58,
+    "cpuTreeSeconds": 1.7100000000000004,
+    "procReadBytes": 224423936,
+    "procWriteBytes": 0,
+    "sampledProcesses": 8,
+    "sampleIntervalMs": 50,
+    "partialOutput": {
+      "raw": {
+        "state": "retained",
+        "bytes": 41992
+      },
+      "final": {
+        "state": "retained",
+        "bytes": 42325
+      }
+    },
+    "samplerStopped": true,
+    "cleanupErrors": [],
+    "timeline": [
+      {
+        "event": "add",
+        "source": "cameraA",
+        "time": 0.059067338
+      },
+      {
+        "event": "remove",
+        "source": "cameraA",
+        "time": 0.570562953
+      },
+      {
+        "event": "add",
+        "source": "cameraA",
+        "time": 0.575856113
+      }
+    ],
+    "elapsedSeconds": 3.3358313969999998
+  },
+  {
+    "case": "late-keyframe",
+    "fixture": {
+      "event": "ready",
+      "node": "26.13.1",
+      "mediasoup": "3.32.2"
+    },
+    "writerDelayMs": 0,
+    "writerBuffers": 201,
+    "writerBytes": 597168,
+    "writerWaitMs": 19.800126000035334,
+    "sources": {
+      "cameraB:1": {
+        "buffers": 31,
+        "firstPtsNs": 1125093574,
+        "lastPtsNs": 3120057391,
+        "readyMs": 1078.3403460000045,
+        "rtpPackets": 64,
+        "droppedAfterCut": 0,
+        "keyframes": 3,
+        "droppedBeforeReady": 7,
+        "generation": 1
+      }
+    },
+    "inputCutSeconds": 3.135027743,
+    "inputStopped": true,
+    "eos": true,
+    "inputStopAckMs": 17.450017000001594,
+    "stopToEosMs": 34.17337300000156,
+    "lateStartRejected": true,
+    "durationSeconds": 3.2,
+    "durationDeltaMs": 64.97225699999998,
+    "codecs": "h264/aac",
+    "profile": "1280x720/15",
+    "seekSeconds": [1, 2.9000000000000004],
+    "storedBytes": 597541,
+    "sha256": "901f861a63194624cf99c30fcd6eaf24291167afebeb7fc51c7cc73ff22bac35",
+    "finalizeMs": 503.9678320000007,
+    "status": "measured",
+    "writerClosed": true,
+    "writerStopped": true,
+    "fixtureStopped": true,
+    "fixtureExitCode": 0,
+    "rssTreePeakKiB": 380408,
+    "diskPeakBytes": 1194693,
+    "queuePeaks": {
+      "video_queue": {
+        "buffers": 1,
+        "bytes": 7372800,
+        "timeNs": 66666666
+      },
+      "audio_queue": {
+        "buffers": 11,
+        "bytes": 21120,
+        "timeNs": 110000000
+      },
+      "write_queue": {
+        "buffers": 7,
+        "bytes": 28,
+        "timeNs": 149333334
+      },
+      "q_cameraB_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      }
+    },
+    "samples": 68,
+    "pidsPeak": 58,
+    "cpuTreeSeconds": 1.8400000000000007,
+    "procReadBytes": 224423936,
+    "procWriteBytes": 0,
+    "sampledProcesses": 8,
+    "sampleIntervalMs": 50,
+    "partialOutput": {
+      "raw": {
+        "state": "retained",
+        "bytes": 597152
+      },
+      "final": {
+        "state": "retained",
+        "bytes": 597541
+      }
+    },
+    "samplerStopped": true,
+    "cleanupErrors": [],
+    "timeline": [
+      {
+        "event": "add",
+        "source": "cameraB",
+        "time": 0.054676041
+      }
+    ],
+    "elapsedSeconds": 3.7165827469999897
+  },
+  {
+    "case": "cancel",
+    "fixture": {
+      "event": "ready",
+      "node": "26.13.1",
+      "mediasoup": "3.32.2"
+    },
+    "writerDelayMs": 0,
+    "status": "expected-cancel",
+    "writerClosed": true,
+    "writerStopped": true,
+    "fixtureStopped": true,
+    "fixtureExitCode": 0,
+    "rssTreePeakKiB": 486120,
+    "diskPeakBytes": 114345,
+    "queuePeaks": {
+      "video_queue": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "audio_queue": {
+        "buffers": 15,
+        "bytes": 28800,
+        "timeNs": 150000000
+      },
+      "write_queue": {
+        "buffers": 1,
+        "bytes": 62,
+        "timeNs": 0
+      },
+      "q_cameraA_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "q_mic_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "q_screenA_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      }
+    },
+    "samples": 68,
+    "pidsPeak": 91,
+    "cpuTreeSeconds": 2.8500000000000005,
+    "procReadBytes": 224423936,
+    "procWriteBytes": 0,
+    "sampledProcesses": 6,
+    "sampleIntervalMs": 50,
+    "partialOutput": {
+      "raw": {
+        "state": "removed",
+        "bytes": 114345
+      },
+      "final": {
+        "state": "absent",
+        "bytes": 0
+      }
+    },
+    "partialBytes": 114345,
+    "partialRemoved": true,
+    "writerBuffers": 210,
+    "writerBytes": 114345,
+    "writerWaitMs": 20.509286999896403,
+    "sources": {
+      "cameraA:1": {
+        "buffers": 53,
+        "firstPtsNs": 116928487,
+        "lastPtsNs": 3582661294,
+        "readyMs": 165.219632000003,
+        "rtpPackets": 53,
+        "droppedAfterCut": 0,
+        "keyframes": 4,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "mic:1": {
+        "buffers": 165,
+        "firstPtsNs": 287015500,
+        "lastPtsNs": 3566781808,
+        "readyMs": 164.69285200000172,
+        "rtpPackets": 165,
+        "droppedAfterCut": 0,
+        "keyframes": 0,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "screenA:1": {
+        "buffers": 47,
+        "firstPtsNs": 471220627,
+        "lastPtsNs": 3535203589,
+        "readyMs": 186.5456549999891,
+        "rtpPackets": 47,
+        "droppedAfterCut": 0,
+        "keyframes": 4,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      }
+    },
+    "inputCutSeconds": 3.585662982,
+    "inputStopped": true,
+    "eos": false,
+    "inputStopAckMs": 16.960236999992162,
+    "samplerStopped": true,
+    "cleanupErrors": [],
+    "timeline": [
+      {
+        "event": "add",
+        "source": "cameraA",
+        "time": 0.056056254
+      },
+      {
+        "event": "add",
+        "source": "mic",
+        "time": 0.225837669
+      },
+      {
+        "event": "add",
+        "source": "screenA",
+        "time": 0.400498558
+      }
+    ],
+    "elapsedSeconds": 3.674392314000002
+  },
+  {
+    "case": "disk-full",
+    "fixture": {
+      "event": "ready",
+      "node": "26.13.1",
+      "mediasoup": "3.32.2"
+    },
+    "writerDelayMs": 0,
+    "status": "expected-error",
+    "error": "/GstPipeline:pipeline9/GstFileSink:output: (gerror=GLib.Error('No space left on the resource.', 'gst-resource-error-quark', 14), debug='../plugins/elements/gstelements_private.c(338): gst_writev_iovecs (): /GstPipeline:pipeline9/GstFileSink:output')",
+    "writerClosed": true,
+    "writerStopped": true,
+    "fixtureStopped": true,
+    "fixtureExitCode": 0,
+    "rssTreePeakKiB": 487356,
+    "diskPeakBytes": 0,
+    "queuePeaks": {
+      "video_queue": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "audio_queue": {
+        "buffers": 17,
+        "bytes": 32640,
+        "timeNs": 170000000
+      },
+      "write_queue": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "q_cameraA_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      },
+      "q_mic_1": {
+        "buffers": 1,
+        "bytes": 1920,
+        "timeNs": 19993691
+      },
+      "q_screenA_1": {
+        "buffers": 0,
+        "bytes": 0,
+        "timeNs": 0
+      }
+    },
+    "samples": 35,
+    "pidsPeak": 91,
+    "cpuTreeSeconds": 1.5900000000000023,
+    "procReadBytes": 224477184,
+    "procWriteBytes": 0,
+    "sampledProcesses": 6,
+    "sampleIntervalMs": 50,
+    "partialOutput": {
+      "raw": {
+        "state": "removed",
+        "bytes": 65536
+      },
+      "final": {
+        "state": "absent",
+        "bytes": 0
+      }
+    },
+    "partialBytes": 65536,
+    "partialRemoved": true,
+    "writerBuffers": 112,
+    "writerBytes": 65569,
+    "writerWaitMs": 10.687244999999734,
+    "sources": {
+      "cameraA:1": {
+        "buffers": 27,
+        "firstPtsNs": 121225011,
+        "lastPtsNs": 1853722841,
+        "readyMs": 167.82386199999166,
+        "rtpPackets": 27,
+        "droppedAfterCut": 0,
+        "keyframes": 2,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "mic:1": {
+        "buffers": 78,
+        "firstPtsNs": 301728651,
+        "lastPtsNs": 1840790459,
+        "readyMs": 168.8685889999988,
+        "rtpPackets": 80,
+        "droppedAfterCut": 0,
+        "keyframes": 0,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "screenA:1": {
+        "buffers": 21,
+        "firstPtsNs": 483527784,
+        "lastPtsNs": 1816284114,
+        "readyMs": 168.2432690000013,
+        "rtpPackets": 21,
+        "droppedAfterCut": 0,
+        "keyframes": 2,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      }
+    },
+    "samplerStopped": true,
+    "cleanupErrors": [],
+    "timeline": [
+      {
+        "event": "add",
+        "source": "cameraA",
+        "time": 0.057480998
+      },
+      {
+        "event": "add",
+        "source": "mic",
+        "time": 0.237499469
+      },
+      {
+        "event": "add",
+        "source": "screenA",
+        "time": 0.418832014
+      }
+    ],
+    "elapsedSeconds": 1.9331432349999886
+  },
+  {
+    "case": "drain-timeout",
+    "fixture": {
+      "event": "ready",
+      "node": "26.13.1",
+      "mediasoup": "3.32.2"
+    },
+    "writerDelayMs": 100,
+    "status": "expected-error",
+    "error": "Drain deadline after confirmed input stop",
+    "writerClosed": true,
+    "writerStopped": true,
+    "fixtureStopped": true,
+    "fixtureExitCode": 0,
+    "rssTreePeakKiB": 498260,
+    "diskPeakBytes": 14252,
+    "queuePeaks": {
+      "video_queue": {
+        "buffers": 2,
+        "bytes": 14745600,
+        "timeNs": 133333334
+      },
+      "audio_queue": {
+        "buffers": 60,
+        "bytes": 115200,
+        "timeNs": 600000000
+      },
+      "write_queue": {
+        "buffers": 60,
+        "bytes": 47576,
+        "timeNs": 1138666668
+      },
+      "q_cameraA_1": {
+        "buffers": 22,
+        "bytes": 2534400,
+        "timeNs": 1466667969
+      },
+      "q_mic_1": {
+        "buffers": 60,
+        "bytes": 115200,
+        "timeNs": 1200149952
+      },
+      "q_screenA_1": {
+        "buffers": 21,
+        "bytes": 2419200,
+        "timeNs": 1400170824
+      }
+    },
+    "samples": 73,
+    "pidsPeak": 91,
+    "cpuTreeSeconds": 1.9600000000000004,
+    "procReadBytes": 224477184,
+    "procWriteBytes": 0,
+    "sampledProcesses": 6,
+    "sampleIntervalMs": 50,
+    "partialOutput": {
+      "raw": {
+        "state": "removed",
+        "bytes": 14252
+      },
+      "final": {
+        "state": "absent",
+        "bytes": 0
+      }
+    },
+    "partialBytes": 14252,
+    "partialRemoved": true,
+    "writerBuffers": 38,
+    "writerBytes": 14566,
+    "writerWaitMs": 3804.72867499995,
+    "sources": {
+      "cameraA:1": {
+        "buffers": 52,
+        "firstPtsNs": 229655571,
+        "lastPtsNs": 3627914618,
+        "readyMs": 171.9679790000015,
+        "rtpPackets": 52,
+        "droppedAfterCut": 0,
+        "keyframes": 4,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "mic:1": {
+        "buffers": 164,
+        "firstPtsNs": 402836825,
+        "lastPtsNs": 3661546167,
+        "readyMs": 162.9971720000043,
+        "rtpPackets": 164,
+        "droppedAfterCut": 0,
+        "keyframes": 0,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      },
+      "screenA:1": {
+        "buffers": 47,
+        "firstPtsNs": 582742900,
+        "lastPtsNs": 3647201278,
+        "readyMs": 171.07106400000305,
+        "rtpPackets": 47,
+        "droppedAfterCut": 0,
+        "keyframes": 4,
+        "droppedBeforeReady": 0,
+        "generation": 1
+      }
+    },
+    "inputCutSeconds": 3.689877232,
+    "inputStopped": true,
+    "eos": false,
+    "inputStopAckMs": 19.687989999994215,
+    "samplerStopped": true,
+    "cleanupErrors": [],
+    "timeline": [
+      {
+        "event": "add",
+        "source": "cameraA",
+        "time": 0.161069239
+      },
+      {
+        "event": "add",
+        "source": "mic",
+        "time": 0.343248566
+      },
+      {
+        "event": "add",
+        "source": "screenA",
+        "time": 0.515165955
+      }
+    ],
+    "elapsedSeconds": 3.9187190250000015
+  }
+]

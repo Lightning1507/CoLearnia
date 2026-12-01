@@ -109,6 +109,7 @@ function setup(
   const revocationCohort = vi.fn(revokedAuthSessions ?? (() => [auth.authSessionId]));
   const publishTransferred = vi.fn();
   const registry = createMainJoinRegistry({
+    projectionVersion: () => 2,
     publishTransferred,
     coordinator,
     accessRevocations: {
@@ -244,6 +245,767 @@ async function discussionFixture(
   const groupId = created.data!.result.groupId!;
   return { ...f, host, member, context, joined, groupId, command, board, media };
 }
+
+describe('ACTIVITY runtime registry', () => {
+  async function prepared() {
+    const f = await discussionFixture();
+    await f.registry.discussion(f.member, 'join', {
+      ...(await f.command()),
+      payload: { groupId: f.groupId },
+    });
+    const saved = await f.registry.saveActivityDraft(f.host, {
+      ...(await f.command(f.host)),
+      payload: {
+        draftId: null,
+        expectedDraftRevision: null,
+        durationMinutes: 1,
+        assignment: {
+          mode: 'MANUAL',
+          groups: [{ name: 'Activity', participantIds: [f.joined.ack.data.result.participantId] }],
+        },
+      },
+    });
+    const draft = saved.data.result.draft!;
+    const start = {
+      ...(await f.command(f.host)),
+      payload: { draftId: draft.draftId, draftRevision: draft.draftRevision },
+    };
+    const state = async () => {
+      const result = await f.registry.resync(f.host, {
+        ...f.context,
+        callGeneration: 1,
+        requestId: randomUUID(),
+        payload: {},
+      });
+      return JSON.parse(result.parts.map((p) => p.fragment).join('')) as SessionProjection;
+    };
+    return { ...f, start, state };
+  }
+  it('elects a host from a started ACTIVITY without replacing the active round or assignment', async () => {
+    const f = await prepared();
+    await f.registry.activity(f.host, 'start', f.start);
+    const before = await f.state();
+    await f.registry.disconnect(f.host.socketId);
+    const result = await f.registry.resync(f.member, {
+      ...f.context,
+      requestId: randomUUID(),
+      payload: {},
+    });
+    const after = JSON.parse(result.parts.map((p) => p.fragment).join('')) as SessionProjection;
+    expect(after.viewer).toMatchObject({ role: 'HOST', scope: { type: 'MAIN' } });
+    expect(after.phase).toBe('ACTIVITY');
+    expect(after.round).toEqual(before.round);
+    expect(after.groups).toMatchObject([
+      { groupId: before.groups[0]!.groupId, mode: 'ACTIVITY', memberCount: 0 },
+    ]);
+    expect(
+      f.media.mock.calls.some(
+        ([r]) => r.target.type === 'PARTICIPANT_SCOPE' && r.target.scope.type === 'GROUP',
+      ),
+    ).toBe(true);
+  });
+  it('mounts start/leave/rejoin with shared round, rejects wrong group/host and expired admission', async () => {
+    const f = await prepared();
+    const ack = await f.registry.activity(f.host, 'start', f.start);
+    expect(ack).toMatchObject({ data: { status: 'completed', result: { outcome: 'STARTED' } } });
+    const snapshot = await f.state();
+    const group = snapshot.groups.find((g) => g.mode === 'ACTIVITY')!;
+    expect(snapshot.round).toMatchObject({
+      roundId: expect.any(String),
+      deadline: expect.any(String),
+    });
+    const memberContext = await f.registry.withContext(f.member.socketId, f.context, (v) => v);
+    expect(memberContext).toMatchObject({
+      ok: true,
+      context: { scope: { type: 'GROUP', mode: 'ACTIVITY', groupId: group.groupId } },
+    });
+    const command = async () => ({
+      ...f.context,
+      requestId: randomUUID(),
+      expectedPolicyRevision: (await f.state()).policyRevision,
+      payload: { roundId: snapshot.round!.roundId, groupId: group.groupId },
+    });
+    await expect(
+      f.registry.activity(f.host, 'join', { ...(await command()), callGeneration: 1 }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await f.registry.activity(f.member, 'leave', await command());
+    expect(await f.registry.withContext(f.member.socketId, f.context, (v) => v)).toMatchObject({
+      ok: true,
+      context: { scope: { type: 'MAIN' } },
+    });
+    await expect(
+      f.registry.activity(f.member, 'join', {
+        ...(await command()),
+        payload: { roundId: snapshot.round!.roundId, groupId: randomUUID() },
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await f.registry.activity(f.member, 'join', await command());
+    f.advance(60_000);
+    expect(await f.registry.withContext(f.member.socketId, f.context, (v) => v)).toMatchObject({
+      ok: false,
+    });
+    await expect(f.registry.activity(f.member, 'join', await command())).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    expect((await f.state()).round).toEqual(snapshot.round);
+  });
+  it('cancels a pending start on host request, coalesces retry and never revives DISCUSSION', async () => {
+    const f = await prepared();
+    const held = deferred<SessionCleanupResult>();
+    f.board.mockImplementationOnce(() => held.promise);
+    const starting = f.registry.activity(f.host, 'start', f.start);
+    await vi.waitFor(() => expect(f.board).toHaveBeenCalled());
+    const during = await f.state();
+    expect(during.phase).toBe('ACTIVITY_STARTING');
+    const input = {
+      ...f.context,
+      callGeneration: 1,
+      requestId: randomUUID(),
+      expectedPolicyRevision: during.policyRevision,
+      payload: { roundId: during.round!.roundId },
+    };
+    const cancelling = f.registry.activity(f.host, 'cancel', input);
+    held.resolve(cleanupAck(f.board.mock.calls[0]![0]));
+    await Promise.all([starting, cancelling]);
+    await f.registry.sweepExpired();
+    const replay = await f.registry.activity(f.host, 'cancel', input);
+    expect(replay).toMatchObject({
+      requestId: input.requestId,
+      data: { status: 'completed', result: { outcome: 'CANCELLED' } },
+    });
+    expect(await f.state()).toMatchObject({ phase: 'GUIDANCE', round: null, groups: [] });
+    expect(await f.registry.withContext(f.member.socketId, f.context, (v) => v)).toMatchObject({
+      ok: true,
+      context: { scope: { type: 'MAIN' } },
+    });
+    expect(await f.registry.activity(f.host, 'start', f.start)).toMatchObject({
+      data: { result: { outcome: 'CANCELLED' } },
+    });
+  });
+  it('retains the assignment after grace but requires a fresh participant and explicit rejoin', async () => {
+    const f = await prepared();
+    await f.registry.activity(f.host, 'start', f.start);
+    const snapshot = await f.state(),
+      group = snapshot.groups.find((g) => g.mode === 'ACTIVITY')!;
+    await f.registry.disconnect(f.member.socketId);
+    f.advance(30_001);
+    await f.registry.sweepExpired();
+    const ticket = await f.issue(f.member.auth),
+      binding = f.binding(f.member.auth);
+    const joined = await f.registry.join(binding, {
+      requestId: randomUUID(),
+      ticket: ticket.ticket,
+    });
+    expect(projection(joined).viewer.scope).toEqual({ type: 'MAIN' });
+    expect(projection(joined).groups.find((g) => g.groupId === group.groupId)?.canJoin).toBe(true);
+    expect(joined.ack.data.result.participantId).not.toBe(f.joined.ack.data.result.participantId);
+    const result = await f.registry.activity(binding, 'join', {
+      ...f.context,
+      callGeneration: joined.ack.data.result.callGeneration,
+      requestId: randomUUID(),
+      expectedPolicyRevision: (await f.state()).policyRevision,
+      payload: { roundId: snapshot.round!.roundId, groupId: group.groupId },
+    });
+    expect(result).toMatchObject({ data: { result: { outcome: 'JOINED' } } });
+  });
+  it('serializes start against a racing DISCUSSION create instead of accepting both', async () => {
+    const f = await prepared(),
+      context = await f.command();
+    const results = await Promise.allSettled([
+      f.registry.activity(f.host, 'start', f.start),
+      f.registry.discussion(f.member, 'create', {
+        ...context,
+        payload: {
+          name: 'Racing group',
+          purpose: 'Study',
+          rosterParticipantIds: [f.joined.ack.data.result.participantId],
+        },
+      }),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const snapshot = await f.state();
+    if (snapshot.phase === 'ACTIVITY')
+      expect(snapshot.groups.every((g) => g.mode === 'ACTIVITY')).toBe(true);
+    else expect(snapshot.phase).toBe('GUIDANCE');
+  });
+  it('keeps a completed cancellation replay from modifying a later round', async () => {
+    const f = await prepared(),
+      held = deferred<SessionCleanupResult>();
+    f.board.mockImplementationOnce(() => held.promise);
+    const first = f.registry.activity(f.host, 'start', f.start);
+    await vi.waitFor(() => expect(f.board).toHaveBeenCalled());
+    const starting = await f.state();
+    const cancel = {
+      ...f.context,
+      callGeneration: 1,
+      requestId: randomUUID(),
+      expectedPolicyRevision: starting.policyRevision,
+      payload: { roundId: starting.round!.roundId },
+    };
+    const cancelling = f.registry.activity(f.host, 'cancel', cancel);
+    held.resolve(cleanupAck(f.board.mock.calls[0]![0]));
+    await Promise.all([first, cancelling]);
+    await f.registry.sweepExpired();
+    const previous = await f.registry.getActivityDraft(f.host, {
+      ...f.context,
+      callGeneration: 1,
+      requestId: randomUUID(),
+      payload: {},
+    });
+    const old = previous.data.result.draft!;
+    const draft = await f.registry.saveActivityDraft(f.host, {
+      ...(await f.command(f.host)),
+      payload: {
+        draftId: old.draftId,
+        expectedDraftRevision: old.draftRevision,
+        durationMinutes: 1,
+        assignment: {
+          mode: 'MANUAL',
+          groups: [{ name: 'Again', participantIds: [f.joined.ack.data.result.participantId] }],
+        },
+      },
+    });
+    const next = draft.data.result.draft!;
+    await f.registry.activity(f.host, 'start', {
+      ...(await f.command(f.host)),
+      payload: { draftId: next.draftId, draftRevision: next.draftRevision },
+    });
+    const current = await f.state();
+    expect(current.phase).toBe('ACTIVITY');
+    expect(current.round!.roundId).not.toBe(cancel.payload.roundId);
+    expect(await f.registry.activity(f.host, 'cancel', cancel)).toMatchObject({
+      data: { result: { outcome: 'CANCELLED' } },
+    });
+    expect((await f.state()).round).toEqual(current.round);
+    expect((await f.state()).phase).toBe('ACTIVITY');
+  });
+  it('does not restore an assignment after a membership revoke/regrant gap once old ownership expired', async () => {
+    const f = await prepared();
+    await f.registry.activity(f.host, 'start', f.start);
+    const snapshot = await f.state(),
+      group = snapshot.groups.find((g) => g.mode === 'ACTIVITY')!;
+    await f.registry.disconnect(f.member.socketId);
+    f.advance(30_001);
+    await f.registry.sweepExpired();
+    await f.registry.revoke({
+      operationId: randomUUID(),
+      kind: 'AUTH_SESSION',
+      authSessionId: f.member.auth.authSessionId,
+      revision: 1,
+    });
+    const auth = { ...f.member.auth, authSessionId: id() },
+      ticket = await f.issue(auth),
+      binding = f.binding(auth);
+    const joined = await f.registry.join(binding, {
+      requestId: randomUUID(),
+      ticket: ticket.ticket,
+    });
+    expect(projection(joined).groups.find((g) => g.groupId === group.groupId)?.canJoin).toBe(false);
+    await expect(
+      f.registry.activity(binding, 'join', {
+        ...f.context,
+        callGeneration: joined.ack.data.result.callGeneration,
+        requestId: randomUUID(),
+        expectedPolicyRevision: (await f.state()).policyRevision,
+        payload: { roundId: snapshot.round!.roundId, groupId: group.groupId },
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
+
+describe('automatic host succession through MAIN registry', () => {
+  async function fixture(
+    count = 3,
+    leaveParticipant?: Parameters<typeof createMainJoinRegistry>[0]['leaveParticipant'],
+  ) {
+    const media = vi.fn(cleanupAck);
+    const board = vi.fn(async (r: SessionCleanupRequest) => cleanupAck(r));
+    const adapters = {
+      media: { revoke: media },
+      messaging: async (r: SessionCleanupRequest) => cleanupAck(r),
+      board,
+    };
+    const f = setup({}, adapters, undefined, adapters, adapters, leaveParticipant);
+    f.resolveAuthority.mockImplementation(async (auth, destination) => ({
+      auth,
+      displayName: 'Sinh viên',
+      access: f.access(auth, {
+        workspaceId: destination.workspaceId,
+        channelId: destination.channelId,
+      }),
+    }));
+    const peers: {
+      binding: ReturnType<typeof f.binding>;
+      joined: Awaited<ReturnType<typeof f.registry.join>>;
+    }[] = [];
+    for (let n = 0; n < count; n++) {
+      const binding = f.binding(n ? f.principal() : f.auth);
+      binding.isConnected = vi.fn(() => true);
+      const ticket = await f.issue(binding.auth);
+      const joined = await f.registry.join(binding, {
+        ticket: ticket.ticket,
+        requestId: randomUUID(),
+      });
+      peers.push({ binding, joined });
+    }
+    const state = async (peer = peers[0]!) => {
+      const result = await f.registry.resync(peer.binding, {
+        sessionId: peer.joined.parts[0]!.sessionId,
+        epoch: peer.joined.parts[0]!.epoch,
+        callGeneration: peer.joined.ack.data.result.callGeneration,
+        requestId: randomUUID(),
+        payload: {},
+      });
+      return JSON.parse(result.parts.map((p) => p.fragment).join('')) as SessionProjection;
+    };
+    const drop = async (peer: (typeof peers)[number]) => {
+      vi.mocked(peer.binding.isConnected).mockReturnValue(false);
+      await f.registry.disconnect(peer.binding.socketId);
+    };
+    const resume = async (peer: (typeof peers)[number]) => {
+      const next = f.binding(peer.binding.auth);
+      peer.joined = await f.registry.resume(next, {
+        sessionId: peer.joined.parts[0]!.sessionId,
+        epoch: peer.joined.parts[0]!.epoch,
+        callGeneration: peer.joined.ack.data.result.callGeneration,
+        requestId: randomUUID(),
+        resumeTicket: peer.joined.ack.data.result.resumeTicket,
+      });
+      next.isConnected = vi.fn(() => true);
+      peer.binding = next;
+      return state(peer);
+    };
+    return { ...f, peers, state, drop, resume, board, media };
+  }
+  it('clears host restoration on voluntary leave while assignment preservation remains independent', async () => {
+    const f = await fixture(2, async (input) => ({ revision: input.expectedRevision + 1 }));
+    const a = f.peers[0]!,
+      b = f.peers[1]!;
+    f.board.mockImplementation(async (r) =>
+      r.target.type === 'HOST_ROLE'
+        ? {
+            ...cleanupAck(r),
+            outcome: {
+              permissionRevoked: false,
+              pendingInvalidated: false,
+              cleanupPending: true,
+              errorCode: 'DEPENDENCY_UNAVAILABLE',
+              retryable: false,
+            },
+          }
+        : cleanupAck(r),
+    );
+    await f.drop(a);
+    expect((await f.resume(a)).viewer.role).toBe('MEMBER');
+    const snapshot = await f.state(a);
+    expect(
+      await f.registry.leave(a.binding, {
+        sessionId: snapshot.sessionId,
+        epoch: snapshot.epoch,
+        callGeneration: a.joined.ack.data.result.callGeneration,
+        requestId: randomUUID(),
+        expectedPolicyRevision: snapshot.policyRevision,
+      }),
+    ).toMatchObject({ data: { status: 'completed' } });
+    f.board.mockImplementation(async (r) => cleanupAck(r));
+    await f.registry.sweepExpired();
+    const next = f.binding(a.binding.auth),
+      ticket = await f.issue(a.binding.auth);
+    const joined = await f.registry.join(next, { requestId: randomUUID(), ticket: ticket.ticket });
+    expect(projection(joined).viewer.role).toBe('MEMBER');
+    expect((await f.state(b)).viewer.role).toBe('HOST');
+  });
+  it('keeps A as the return destination across A to B to C; B returns as a member', async () => {
+    const f = await fixture();
+    const a = f.peers[0]!;
+    await f.drop(a);
+    const current = (await f.state(f.peers[1]!)).hostParticipantId;
+    const b = f.peers.find((p) => p.joined.ack.data.result.participantId === current)!;
+    const c = f.peers.find((p) => p !== a && p !== b)!;
+    await f.drop(b);
+    expect((await f.state(c)).hostParticipantId).toBe(c.joined.ack.data.result.participantId);
+    expect((await f.resume(b)).viewer.role).toBe('MEMBER');
+    expect((await f.state(c)).viewer.role).toBe('HOST');
+    expect((await f.resume(a)).viewer.role).toBe('HOST');
+    await f.registry.disconnect(b.binding.socketId + '-old');
+    expect((await f.state(a)).viewer.role).toBe('HOST');
+  });
+  it('restores after grace via a fresh join, without reusing the old participant generation', async () => {
+    const f = await fixture(2),
+      a = f.peers[0]!,
+      b = f.peers[1]!;
+    const previous = a.joined.ack.data.result;
+    await f.drop(a);
+    f.advance(30_001);
+    await f.registry.sweepExpired();
+    const ticket = await f.issue(a.binding.auth);
+    const next = f.binding(a.binding.auth);
+    const joined = await f.registry.join(next, { ticket: ticket.ticket, requestId: randomUUID() });
+    expect(projection(joined).viewer.role).toBe('HOST');
+    expect(joined.ack.data.result.participantId).not.toBe(previous.participantId);
+    expect(joined.ack.data.result.callGeneration).toBeGreaterThan(previous.callGeneration);
+    expect((await f.state(b)).viewer.role).toBe('MEMBER');
+  });
+  it('clears a revoked return destination even after its ownership expired', async () => {
+    const f = await fixture(2),
+      a = f.peers[0]!,
+      b = f.peers[1]!;
+    await f.drop(a);
+    f.advance(30_001);
+    await f.registry.sweepExpired();
+    await f.registry.revoke({
+      operationId: randomUUID(),
+      kind: 'AUTH_SESSION',
+      authSessionId: a.binding.auth.authSessionId,
+      revision: 1,
+    });
+    const auth = { ...a.binding.auth, authSessionId: id() };
+    const ticket = await f.issue(auth);
+    const joined = await f.registry.join(f.binding(auth), {
+      ticket: ticket.ticket,
+      requestId: randomUUID(),
+    });
+    expect(projection(joined).viewer.role).toBe('MEMBER');
+    expect((await f.state(b)).viewer.role).toBe('HOST');
+  });
+  it('changes the return destination only after official transfer succeeds', async () => {
+    const f = await fixture(),
+      a = f.peers[0]!;
+    await f.drop(a);
+    const others = f.peers.slice(1),
+      snapshot = await f.state(others[0]!);
+    const host = others.find(
+      (p) => p.joined.ack.data.result.participantId === snapshot.hostParticipantId,
+    )!;
+    const target = others.find((p) => p !== host)!;
+    await f.registry.transferHost(host.binding, {
+      sessionId: snapshot.sessionId,
+      epoch: snapshot.epoch,
+      callGeneration: host.joined.ack.data.result.callGeneration,
+      requestId: randomUUID(),
+      expectedPolicyRevision: snapshot.policyRevision,
+      payload: { targetParticipantId: target.joined.ack.data.result.participantId },
+    });
+    expect((await f.resume(a)).viewer.role).toBe('MEMBER');
+    expect((await f.state(target)).viewer.role).toBe('HOST');
+  });
+  it('keeps original A as return destination when a temporary host official transfer rolls back', async () => {
+    const f = await fixture(),
+      a = f.peers[0]!;
+    await f.drop(a);
+    const snapshot = await f.state(f.peers[1]!);
+    const b = f.peers.find(
+      (p) => p.joined.ack.data.result.participantId === snapshot.hostParticipantId,
+    )!;
+    const c = f.peers.find((p) => p !== a && p !== b)!;
+    const held = deferred<SessionCleanupResult>();
+    f.board.mockImplementationOnce(() => held.promise);
+    const transfer = f.registry.transferHost(b.binding, {
+      sessionId: snapshot.sessionId,
+      epoch: snapshot.epoch,
+      callGeneration: b.joined.ack.data.result.callGeneration,
+      requestId: randomUUID(),
+      expectedPolicyRevision: snapshot.policyRevision,
+      payload: { targetParticipantId: c.joined.ack.data.result.participantId },
+    });
+    await vi.waitFor(() =>
+      expect(
+        f.board.mock.calls.some(
+          ([r]) =>
+            r.target.type === 'HOST_ROLE' &&
+            r.target.participantId === b.joined.ack.data.result.participantId,
+        ),
+      ).toBe(true),
+    );
+    await f.drop(c);
+    const request = f.board.mock.calls.find(
+      ([r]) =>
+        r.target.type === 'HOST_ROLE' &&
+        r.target.participantId === b.joined.ack.data.result.participantId,
+    )![0];
+    held.resolve(cleanupAck(request));
+    expect(await transfer).toMatchObject({ error: { code: 'FORBIDDEN' } });
+    expect((await f.state(b)).viewer.role).toBe('HOST');
+    expect((await f.resume(a)).viewer.role).toBe('HOST');
+  });
+  it.each(['disconnect', 'revoke'] as const)(
+    'keeps full old-host cleanup attached during official transfer after %s',
+    async (loss) => {
+      const f = await fixture(2),
+        a = f.peers[0]!,
+        b = f.peers[1]!;
+      const snapshot = await f.state(a);
+      const held = deferred<SessionCleanupResult>();
+      f.board.mockImplementationOnce(() => held.promise);
+      const transfer = f.registry.transferHost(a.binding, {
+        sessionId: snapshot.sessionId,
+        epoch: snapshot.epoch,
+        callGeneration: a.joined.ack.data.result.callGeneration,
+        requestId: randomUUID(),
+        expectedPolicyRevision: snapshot.policyRevision,
+        payload: { targetParticipantId: b.joined.ack.data.result.participantId },
+      });
+      await vi.waitFor(() => expect(f.board).toHaveBeenCalled());
+      const roleRequest = f.board.mock.calls[0]![0];
+      expect(roleRequest.target.type).toBe('HOST_ROLE');
+      f.media.mockImplementation((r) =>
+        r.target.type === 'PARTICIPANT'
+          ? {
+              ...cleanupAck(r),
+              outcome: {
+                permissionRevoked: false,
+                pendingInvalidated: false,
+                cleanupPending: true,
+                errorCode: 'DEPENDENCY_UNAVAILABLE',
+                retryable: false,
+              },
+            }
+          : cleanupAck(r),
+      );
+      if (loss === 'disconnect') await f.drop(a);
+      else
+        await f.registry.revoke({
+          operationId: randomUUID(),
+          kind: 'AUTH_SESSION',
+          authSessionId: a.binding.auth.authSessionId,
+          revision: 1,
+        });
+      held.resolve(cleanupAck(roleRequest));
+      await transfer;
+      await f.registry.sweepExpired();
+      await f.registry.sweepExpired();
+      expect((await f.state(b)).hostParticipantId).toBeNull();
+      const writes = f.repository.changeHost.mock.calls.length;
+      f.media.mockImplementation(cleanupAck);
+      await f.registry.sweepExpired();
+      expect((await f.state(b)).viewer.role).toBe('HOST');
+      expect(f.repository.changeHost.mock.calls.length).toBeGreaterThan(writes);
+      expect(
+        f.media.mock.calls
+          .filter(([r]) => r.target.type === 'PARTICIPANT')
+          .every(
+            ([r]) =>
+              'callGeneration' in r && r.callGeneration === a.joined.ack.data.result.callGeneration,
+          ),
+      ).toBe(true);
+    },
+    15000,
+  );
+  it('keeps the grant pending while HOST_ROLE cleanup has not revoked permission', async () => {
+    const f = await fixture(2),
+      a = f.peers[0]!,
+      b = f.peers[1]!;
+    f.board.mockImplementation(async (r) =>
+      r.target.type === 'HOST_ROLE'
+        ? {
+            ...cleanupAck(r),
+            outcome: {
+              permissionRevoked: false,
+              pendingInvalidated: false,
+              cleanupPending: true,
+              errorCode: 'DEPENDENCY_UNAVAILABLE',
+              retryable: false,
+            },
+          }
+        : cleanupAck(r),
+    );
+    await f.drop(a);
+    expect((await f.state(b)).hostParticipantId).toBeNull();
+    expect(f.repository.changeHost).not.toHaveBeenCalled();
+    f.board.mockImplementation(async (r) => cleanupAck(r));
+    await Promise.all([f.registry.sweepExpired(), f.registry.sweepExpired()]);
+    expect((await f.state(b)).viewer.role).toBe('HOST');
+    expect(f.repository.changeHost).toHaveBeenCalledOnce();
+  });
+  it('does not grant while full old-generation media revocation is unconfirmed even if role cleanup succeeds', async () => {
+    const f = await fixture(2),
+      a = f.peers[0]!,
+      b = f.peers[1]!;
+    f.media.mockImplementation((r) =>
+      r.target.type === 'PARTICIPANT'
+        ? {
+            ...cleanupAck(r),
+            outcome: {
+              permissionRevoked: false,
+              pendingInvalidated: false,
+              cleanupPending: true,
+              errorCode: 'DEPENDENCY_UNAVAILABLE',
+              retryable: false,
+            },
+          }
+        : cleanupAck(r),
+    );
+    await f.drop(a);
+    expect((await f.state(b)).hostParticipantId).toBeNull();
+    expect(f.repository.changeHost).not.toHaveBeenCalled();
+    f.media.mockImplementation(cleanupAck);
+    await f.registry.sweepExpired();
+    expect((await f.state(b)).viewer.role).toBe('HOST');
+    expect(
+      f.media.mock.calls
+        .filter(([r]) => r.target.type === 'PARTICIPANT')
+        .every(
+          ([r]) =>
+            'callGeneration' in r && r.callGeneration === a.joined.ack.data.result.callGeneration,
+        ),
+    ).toBe(true);
+  }, 15_000);
+  it('keeps accepted disconnect cleanup resumable when candidate authority lookup fails', async () => {
+    const f = await fixture(2),
+      a = f.peers[0]!,
+      b = f.peers[1]!;
+    const resolve = f.resolveAuthority.getMockImplementation()!;
+    f.resolveAuthority.mockImplementation(async (auth, destination) => {
+      if (auth.userId === b.binding.auth.userId) throw new Error('provider unavailable');
+      return resolve(auth, destination);
+    });
+    await expect(f.drop(a)).resolves.toBeUndefined();
+    expect(f.board.mock.calls.some(([r]) => r.target.type === 'PARTICIPANT')).toBe(true);
+    f.resolveAuthority.mockImplementation(resolve);
+    expect((await f.resume(a)).viewer.role).toBe('HOST');
+    await f.registry.sweepExpired();
+    expect((await f.state(a)).viewer.role).toBe('HOST');
+  });
+  it('restores A after a resume changes generation while election cleanup is pending', async () => {
+    const f = await fixture(2),
+      a = f.peers[0]!,
+      b = f.peers[1]!;
+    f.board.mockImplementation(async (r) =>
+      r.target.type === 'HOST_ROLE'
+        ? {
+            ...cleanupAck(r),
+            outcome: {
+              permissionRevoked: false,
+              pendingInvalidated: false,
+              cleanupPending: true,
+              errorCode: 'DEPENDENCY_UNAVAILABLE',
+              retryable: false,
+            },
+          }
+        : cleanupAck(r),
+    );
+    await f.drop(a);
+    expect((await f.resume(a)).viewer.role).toBe('MEMBER');
+    f.board.mockImplementation(async (r) => cleanupAck(r));
+    await f.registry.sweepExpired();
+    await f.registry.sweepExpired();
+    expect((await f.state(a)).viewer.role).toBe('HOST');
+    expect((await f.state(b)).viewer.role).toBe('MEMBER');
+  });
+  it('promotes a DISCUSSION member through scope cleanup before granting MAIN host', async () => {
+    const f = await discussionFixture();
+    await f.registry.discussion(f.member, 'join', {
+      ...(await f.command()),
+      payload: { groupId: f.groupId },
+    });
+    await f.registry.disconnect(f.host.socketId);
+    const next = await f.registry.resync(f.member, {
+      ...f.context,
+      requestId: randomUUID(),
+      payload: {},
+    });
+    expect(JSON.parse(next.parts.map((p) => p.fragment).join(''))).toMatchObject({
+      viewer: { role: 'HOST', scope: { type: 'MAIN' } },
+    });
+    expect(
+      f.media.mock.calls.some(
+        ([r]) =>
+          r.target.type === 'PARTICIPANT_SCOPE' &&
+          r.target.participantId === f.joined.ack.data.result.participantId,
+      ),
+    ).toBe(true);
+  });
+  it.each([false, true])(
+    'does not let an unrelated member handoff block election; abandoned=%s',
+    async (abandoned) => {
+      const f = await fixture(),
+        a = f.peers[0]!,
+        b = f.peers[1]!,
+        c = f.peers[2]!;
+      const pending = deferred<SessionCleanupResult>();
+      f.board.mockImplementation(async (r) =>
+        r.target.type === 'PARTICIPANT' &&
+        r.target.participantId === b.joined.ack.data.result.participantId
+          ? pending.promise
+          : cleanupAck(r),
+      );
+      const next = f.binding(b.binding.auth);
+      next.isConnected = vi.fn(() => true);
+      const ticket = await f.issue(b.binding.auth);
+      const transfer = f.registry.join(next, {
+        requestId: randomUUID(),
+        ticket: ticket.ticket,
+        takeover: {
+          confirmed: true,
+          expectedCallGeneration: b.joined.ack.data.result.callGeneration,
+        },
+      });
+      const result = abandoned
+        ? expect(transfer).rejects.toMatchObject({ code: 'CONFLICT' })
+        : expect(transfer).resolves.toBeDefined();
+      await vi.waitFor(() =>
+        expect(
+          f.board.mock.calls.some(
+            ([r]) =>
+              r.target.type === 'PARTICIPANT' &&
+              r.target.participantId === b.joined.ack.data.result.participantId,
+          ),
+        ).toBe(true),
+      );
+      if (abandoned) {
+        vi.mocked(next.isConnected).mockReturnValue(false);
+        await f.registry.disconnect(next.socketId);
+      }
+      await f.drop(a);
+      expect((await f.state(c)).viewer.role).toBe('HOST');
+      pending.resolve(
+        cleanupAck(
+          f.board.mock.calls.find(
+            ([r]) =>
+              r.target.type === 'PARTICIPANT' &&
+              r.target.participantId === b.joined.ack.data.result.participantId,
+          )![0],
+        ),
+      );
+      await result;
+    },
+  );
+  it('elects immediately on disconnect and restores the original host on resume', async () => {
+    const f = await discussionFixture();
+    const initial = await f.registry.resync(f.host, {
+      ...f.context,
+      callGeneration: 1,
+      requestId: randomUUID(),
+      payload: {},
+    });
+    const snap = JSON.parse(initial.parts.map((p) => p.fragment).join('')) as SessionProjection;
+    const original = snap.hostParticipantId;
+    // Recover the host resume credential from a same-socket join replay.
+    const ticket = await f.issue();
+    const hostJoin = await f.registry.join(f.host, {
+      ticket: ticket.ticket,
+      requestId: randomUUID(),
+    });
+    await f.registry.disconnect(f.host.socketId);
+    const state = await f.registry.resync(f.member, {
+      ...f.context,
+      requestId: randomUUID(),
+      payload: {},
+    });
+    const after = JSON.parse(state.parts.map((p) => p.fragment).join('')) as SessionProjection;
+    expect(after.hostParticipantId).toBe(f.joined.ack.data.result.participantId);
+    const next = f.binding();
+    const resumed = await f.registry.resume(next, {
+      ...f.context,
+      callGeneration: 1,
+      requestId: randomUUID(),
+      resumeTicket: hostJoin.ack.data.result.resumeTicket,
+    });
+    expect(projection(resumed).hostParticipantId).toBe(original);
+    expect(projection(resumed).viewer.role).toBe('HOST');
+    expect(f.repository.changeHost).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe('official host transfer through MAIN registry', () => {
   it('expires completed host transfer replay at lookup without waiting for sweep', async () => {
@@ -3325,12 +4087,13 @@ describe('MAIN reconnect and resync', () => {
     expect(await f.registry.withContext(f.socket.socketId, f.context, (value) => value.ok)).toBe(
       false,
     );
-    expect(f.media).toHaveBeenCalledOnce();
-    expect(f.messaging).toHaveBeenCalledOnce();
+    expect(f.media.mock.calls.filter(([r]) => r.target.type === 'PARTICIPANT')).toHaveLength(1);
+    expect(f.messaging.mock.calls.filter(([r]) => r.target.type === 'PARTICIPANT')).toHaveLength(1);
+    expect(f.media.mock.calls.filter(([r]) => r.target.type === 'HOST_ROLE')).toHaveLength(1);
     pending.resolve(cleanupAck(f.board.mock.calls[0]![0]));
     await first;
     expect(f.registry.stats().ownerships).toBe(1);
-    expect(f.board).toHaveBeenCalledOnce();
+    expect(f.board.mock.calls.filter(([r]) => r.target.type === 'PARTICIPANT')).toHaveLength(1);
   });
   it('keeps cleanup bounded per sweep and retries on a later sweep when admission recovers', async () => {
     const f = await reconnectFixture();
@@ -3350,9 +4113,10 @@ describe('MAIN reconnect and resync', () => {
     expect(f.messaging).not.toHaveBeenCalled();
     await f.registry.sweepExpired();
     expect(f.registry.stats().ownerships).toBe(1);
-    expect(f.media).toHaveBeenCalledOnce();
-    expect(f.messaging).toHaveBeenCalledOnce();
-    expect(f.board).toHaveBeenCalledOnce();
+    expect(f.media.mock.calls.filter(([r]) => r.target.type === 'PARTICIPANT')).toHaveLength(1);
+    expect(f.messaging.mock.calls.filter(([r]) => r.target.type === 'PARTICIPANT')).toHaveLength(1);
+    expect(f.board.mock.calls.filter(([r]) => r.target.type === 'PARTICIPANT')).toHaveLength(1);
+    expect(f.media.mock.calls.filter(([r]) => r.target.type === 'HOST_ROLE')).toHaveLength(1);
   });
   it('fences the old socket immediately and cleans every domain before resume', async () => {
     const f = await reconnectFixture();

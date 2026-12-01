@@ -30,6 +30,7 @@ import { attachScreenShareSocket } from './session-manager/screen-share-signalin
 import { attachDiscussionSocket } from './session-manager/discussion-signaling.js';
 import { attachHostTransferSocket } from './session-manager/host-transfer-signaling.js';
 import { attachActivityDraftSocket } from './session-manager/activity-draft-signaling.js';
+import { attachActivitySocket } from './session-manager/activity-signaling.js';
 import { createTransportSignaling } from './media/transport-signaling.js';
 import { createPausedReadySignaling } from './media/paused-ready-signaling.js';
 import { createMediaSourceSync } from './media/media-source-sync.js';
@@ -133,6 +134,9 @@ export function createMainRuntime(options: {
   const ready = () => !closed && media.isReady() && options.isReady();
   const repository = createSessionRepository(options.database);
   const registry = options.createRegistry({
+    projectionVersion: (socketId) =>
+      rawSockets.get(socketId)?.handshake.auth.sessionProjectionVersion === 2 ? 2 : 1,
+    reportMaintenanceFailure: options.report,
     repository,
     leaveParticipant: repository.leave,
     publishProjection(socketId, event) {
@@ -209,6 +213,12 @@ export function createMainRuntime(options: {
           event === 'session.end.ack' ||
           event === 'session.leave.ack' ||
           event === 'host.transfer.ack' ||
+          [
+            'activity.start.ack',
+            'activity.cancel.ack',
+            'activity.join.ack',
+            'activity.leave.ack',
+          ].includes(event) ||
           event === 'screen.release.ack' ||
           event === 'media.producer.close.ack' ||
           event === 'media.consumer.close.ack' ||
@@ -276,7 +286,11 @@ export function createMainRuntime(options: {
             )
               // A queued policy projection can be superseded by another group
               // transition before delivery. Drop it without disconnecting a peer.
-              return event === 'session.changed' || event === 'host.changed' ? 'discard' : false;
+              return event === 'session.changed' ||
+                event === 'host.changed' ||
+                event === 'session.snapshot'
+                ? 'discard'
+                : false;
             send();
             return true;
           });
@@ -306,6 +320,7 @@ export function createMainRuntime(options: {
       attachDiscussionSocket(registry, socket, readAuth, ready);
       attachHostTransferSocket(registry, socket, readAuth, ready);
       attachActivityDraftSocket(registry, socket, readAuth, ready);
+      attachActivitySocket(registry, socket, readAuth, ready);
       transports.attach(socket);
       sources.attach(socket);
       projections.set(socket.id, sync.attach(socket));

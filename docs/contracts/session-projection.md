@@ -20,6 +20,8 @@ Header phải khớp metadata của `projection`, kể cả viewer. Scope chi ti
 
 ## 2. Resync, snapshot và event
 
+Client mới gửi `auth.sessionProjectionVersion: 2` trong Socket.IO handshake để nhận `round` và `serverTime` ở projection. Server mặc định phiên bản 1 nếu thiếu capability hoặc giá trị khác 2; bỏ cả hai field trên event và mọi snapshot (join, resume, resync), giữ tương thích với decoder strict của tab đã tải bản cũ. Capability chỉ chọn định dạng payload, không cấp quyền hay thay kiểm tra authority. Client mới vẫn đọc được projection phiên bản 1 từ server cũ. Sau reconnect, định dạng lấy theo handshake của socket mới.
+
 `sessionResyncInputSchema` nhận `{ requestId, sessionId, epoch, callGeneration, payload: { lastProjectionSequence?, lastPolicyRevision? } }`. Không bắt khớp `expectedPolicyRevision` cũ để được lấy lại state. Các mốc client gửi chỉ là thông tin đối soát; server không dùng chúng làm sequence/quyền đã xác nhận.
 
 Ack dùng `sessionResyncAckSchema`. Khi đã nhận đủ bộ part vào hàng đợi hợp lệ, nhánh thành công trả descriptor, chưa xác nhận consumer đã lắp xong snapshot:

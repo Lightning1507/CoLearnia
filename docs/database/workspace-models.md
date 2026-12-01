@@ -4,7 +4,7 @@ Nguồn: [contract M1](../contracts/workspace-channels.md), [collection design](
 
 ## Phạm vi
 
-Ba model Mongoose dùng connection được inject từ `createDatabase`: `Workspace`, `Membership`, `Invitation`. Có manifest index và native MongoDB validators để bảo vệ cả raw insert/update. Không tự tạo collection/index ở startup, không chạy migration hoặc sửa DB hiện có. Chưa có route, service quản lý thành viên hoặc API lời mời.
+Ba model Mongoose dùng connection được inject từ `createDatabase`: `Workspace`, `Membership`, `Invitation`. Có manifest index và native MongoDB validators để bảo vệ cả raw insert/update. Không tự tạo collection/index ở startup, không chạy migration hoặc sửa DB hiện có. SCRUM-102 đã bổ sung [quản trị thành viên](../contracts/workspace-members.md); SCRUM-100 bổ sung [API/UI lời mời](../contracts/workspace-invitations.md). Phạm vi schema ban đầu không tự chứng minh runtime.
 
 | Collection  | Nội dung                                                                                                                     |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -47,7 +47,7 @@ Hướng tích hợp T8:
 
 Hash và envelope đều `select:false` trên query Mongoose. `toJSON`/`toObject` luôn xóa chúng, kể cả document vừa tạo hoặc query chủ động chọn field. Raw query/aggregation và `.select('+tokenHash +encryptedToken').lean()` là dữ liệu nội bộ, không được trả thẳng vào response/log. API phải dùng DTO riêng. Khóa và plaintext token không có field trong schema.
 
-Đây là định dạng lưu trữ và hướng tích hợp, chưa phải module mã hóa hoặc quản lý khóa đã chạy. Không thêm biến môi trường không được sử dụng; task T8 bổ sung cấu hình/runbook trước khi chạy service lời mời. Validator chỉ kiểm cấu trúc, không chứng minh ciphertext/tag/hash thuộc cùng token; service phải tạo/kiểm cả bộ.
+SCRUM-100 hiện triển khai module mã hóa, cấu hình keyring và quản trị link theo [contract](../contracts/workspace-invitations.md); preview/accept thuộc SCRUM-101. Cấu hình và admission theo [runbook](../runbooks/workspace-invitations.md). Validator chỉ kiểm cấu trúc, không chứng minh ciphertext/tag/hash thuộc cùng token; service phải tạo/kiểm cả bộ.
 
 ## Index và áp dụng
 
@@ -68,3 +68,15 @@ Không unique tên Workspace, không thêm index owner hoặc TTL. Có thể dù
 - Test membership/rejoin/regenerate gọi model trực tiếp theo mẫu CAS; chưa là bằng chứng service/HTTP, idempotency requestId hoặc cleanup M2/M4 đã hoạt động.
 
 Chạy `pnpm exec vitest run apps/server/src/workspaces/workspace-models.test.ts` và `pnpm exec vitest run --config vitest.database.config.ts apps/server/test/workspace-models.integration.ts`; full check bằng `pnpm check`. DB integration yêu cầu replica set theo [local runbook](../runbooks/local-development.md). Test chỉ drop database ngẫu nhiên do chính suite tạo, không dùng database ứng dụng.
+
+## Receipt bền — SCRUM-100
+
+Invitation có thêm `receipt` optional/private (select:false và redaction): operationId UUID lowercase,
+actorUserId ObjectId, fingerprint SHA-256, action CREATE/DISABLE/ROTATE, resultRevision số nguyên an toàn.
+Receipt gần nhất được ghi nguyên tử với token/enabled/revision, không có plaintext token; không thêm
+collection lịch sử, TTL hoặc index mới. Token cũ không được lưu trong receipt. Validator native từ chối
+receipt thiếu/sai field; document cũ không receipt vẫn hợp lệ. GET operation chỉ xác nhận receipt đúng
+actor và revision; receipt bị thay thế là unknown, không suy thành công/thất bại. Stale CAS chặn lệnh cũ.
+
+Startup chỉ preflight; operator áp delta validator qua script được review. Không tự migrate/reset/seed.
+Tắt/rotate không sửa membership, grant PRIVATE hoặc đóng kết nối đang có.
