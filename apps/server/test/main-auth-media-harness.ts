@@ -160,6 +160,7 @@ export async function setup(
     heartbeatMs?: number;
     textHistoryLeaseMs?: number;
     textSendLedger?: TextSendLedger;
+    bindAttachments?: NonNullable<Parameters<typeof createTextService>[12]>;
     origin?: string;
     port?: number;
   } = {},
@@ -256,6 +257,7 @@ export async function setup(
           ),
         undefined,
         options.textSendLedger,
+        options.bindAttachments,
       )
     : undefined;
   const server = createServer(
@@ -501,7 +503,11 @@ export async function setup(
   }
   async function connect(
     account: Awaited<ReturnType<typeof signUp>>,
-    textCapabilities: { textSenderNames?: boolean; textPersistentSubscription?: boolean } = {},
+    textCapabilities: {
+      textSenderNames?: boolean;
+      textPersistentSubscription?: boolean;
+      textAttachments?: boolean;
+    } = {},
   ) {
     const socket = connectSocket(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, {
       transports: ['websocket'],

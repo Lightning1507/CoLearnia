@@ -89,6 +89,7 @@ async function checkApplication(sendEnabled: boolean) {
       MEDIA_LISTEN_IP: '127.0.0.1',
       MEDIA_ANNOUNCED_ADDRESS: '127.0.0.1',
       MEDIA_PORT: '40189',
+      ATTACHMENT_UPLOAD_ENABLED: 'false',
       TEXT_SYNC_LIMITS_JSON: JSON.stringify({
         subscriptions: 32,
         perUser: 4,
@@ -163,6 +164,11 @@ async function checkApplication(sendEnabled: boolean) {
   expect(members.body.data.items).toMatchObject([{ userId: f.host.auth.userId, role: 'OWNER' }]);
   const { Channel } = channelModels(database.connection);
   const general = await Channel.findOne({ workspaceId, name: 'general', type: 'TEXT' }).orFail();
+  const uploadAvailability = await http
+    .get(`/api/v1/channels/${general.id}/uploads`)
+    .set('Cookie', f.host.cookie)
+    .expect(200);
+  expect(uploadAvailability.body.data).toEqual({ ready: false });
   const conversation = await conversationModel(database.connection)
     .findOne({ workspaceId, kind: 'CHANNEL', 'scope.channelId': general._id })
     .orFail();

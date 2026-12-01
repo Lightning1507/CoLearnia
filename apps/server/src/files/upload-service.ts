@@ -4,9 +4,15 @@ import { unlink } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { join } from 'node:path';
 import { Types } from 'mongoose';
-import { stagedAttachmentSchema } from '@colearnia/contracts';
-import type { AuthenticatedContext } from '@colearnia/contracts';
-import type { Database } from '../lib/database.js';
+import type { ClientSession } from 'mongoose';
+import {
+  stagedAttachmentSchema,
+  textAttachmentIdsSchema,
+  textAttachmentSchema,
+} from '@colearnia/contracts';
+import type { AuthenticatedContext, ChannelAccessSnapshot } from '@colearnia/contracts';
+import type { Database, DatabaseDeadline } from '../lib/database.js';
+import { databaseQueryOptions } from '../lib/database.js';
 import type { CoordinationContext, OperationCoordinator } from '../lib/operation-coordinator.js';
 import { conversationModel } from '../messaging/conversation.js';
 import type { MessagingRevocationTarget } from '../messaging/ports.js';
@@ -498,37 +504,94 @@ export function createUploadService(options: {
       }).setOptions(dbOptions))
     )
       throw new UploadError('NOT_FOUND', 'Không tìm thấy hội thoại còn hiệu lực.');
-    const row = await files().findOne(
-      {
-        _id: objectId(input.fileId),
-        workspaceId: objectId(input.workspaceId),
-        uploaderId: objectId(input.actor.userId),
-        authSessionId: objectId(input.actor.authSessionId),
-        'scope.channelId': objectId(input.channelId),
-        'scope.conversationId': objectId(input.conversationId),
-        'authorization.memberships.0.membershipId': objectId(accessNow.membershipId),
-        'authorization.memberships.0.incarnation': accessNow.membershipIncarnation,
-        'authorization.memberships.0.revision': accessNow.membershipRevision,
-        'authorization.channel.revision': accessNow.channelRevision,
-        purpose: 'ATTACHMENT',
-        storageBucket: bucket,
-        state: 'STAGED',
-        objectState: 'STORED',
-        reservedBytes: 0,
-        binding: null,
-        byteSize: { $gt: 0 },
-        expiresAt: { $gt: new Date() },
-      },
-      dbOptions,
-    );
+    const row = await files().findOne(stagedFilter(input, accessNow, input.fileId), dbOptions);
     if (!row) throw new UploadError('NOT_FOUND', 'Tệp tạm không còn dùng được trong hội thoại.');
     return stagedAttachmentSchema.parse(receipt(row));
+  }
+
+  function stagedFilter(
+    input: { actor: AuthenticatedContext; channelId: string; conversationId: string },
+    accessNow: ChannelAccessSnapshot,
+    fileId: string,
+  ) {
+    return {
+      _id: objectId(fileId),
+      workspaceId: objectId(accessNow.workspaceId),
+      uploaderId: objectId(input.actor.userId),
+      authSessionId: objectId(input.actor.authSessionId),
+      'scope.channelId': objectId(input.channelId),
+      'scope.conversationId': objectId(input.conversationId),
+      'authorization.memberships.0.membershipId': objectId(accessNow.membershipId),
+      'authorization.memberships.0.incarnation': accessNow.membershipIncarnation,
+      'authorization.memberships.0.revision': accessNow.membershipRevision,
+      'authorization.channel.channelId': objectId(input.channelId),
+      'authorization.channel.revision': accessNow.channelRevision,
+      purpose: 'ATTACHMENT' as const,
+      storageBucket: bucket,
+      state: 'STAGED' as const,
+      objectState: 'STORED' as const,
+      reservedBytes: 0,
+      binding: null,
+      byteSize: { $gt: 0 },
+      expiresAt: { $gt: new Date() },
+    };
+  }
+
+  async function bindStagedAttachmentsHeld(
+    input: {
+      actor: AuthenticatedContext;
+      conversationId: string;
+      access: ChannelAccessSnapshot;
+      fileIds: readonly string[];
+      messageId: Types.ObjectId;
+    },
+    held: CoordinationContext,
+    session: ClientSession,
+    remaining: DatabaseDeadline,
+  ) {
+    held.assertHeld({ userId: input.actor.userId, workspaceId: input.access.workspaceId });
+    if (!session.inTransaction() || stopped || !options.ready())
+      throw new UploadError('DEPENDENCY_UNAVAILABLE');
+    if (Date.parse(input.actor.expiresAt) <= Date.now()) throw new UploadError('AUTH_REQUIRED');
+    if (input.access.channelType !== 'TEXT' || !input.access.canReadContent)
+      throw new UploadError('FORBIDDEN');
+    const attachments = [];
+    const scope = {
+      actor: input.actor,
+      channelId: input.access.channelId,
+      conversationId: input.conversationId,
+    };
+    for (const fileId of textAttachmentIdsSchema.parse(input.fileIds)) {
+      const row = await files().findOneAndUpdate(
+        stagedFilter(scope, input.access, fileId),
+        {
+          $set: {
+            state: 'READY',
+            binding: { kind: 'MESSAGE', messageId: input.messageId },
+            expiresAt: null,
+            cleanupAfter: null,
+          },
+        },
+        { session, returnDocument: 'after', ...databaseQueryOptions(remaining) },
+      );
+      if (!row) throw new UploadError('CONFLICT', 'Tệp tạm đã hết hạn, đổi quyền hoặc được gắn.');
+      attachments.push(
+        textAttachmentSchema.parse({
+          fileId,
+          originalName: row.originalName,
+          mimeType: row.mimeType,
+          byteSize: row.byteSize,
+        }),
+      );
+    }
+    return attachments;
   }
 
   return {
     status,
     upload,
     findStagedAttachmentHeld,
+    bindStagedAttachmentsHeld,
     fence(target: MessagingRevocationTarget) {
       const matches = [...active].filter((slot) => matchesTarget(slot, target));
       for (const slot of matches) slot.controller.abort(new UploadError('FORBIDDEN'));
