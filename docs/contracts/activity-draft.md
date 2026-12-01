@@ -2,7 +2,7 @@
 
 SCRUM-128 bổ sung bản chia nhóm trước khi bắt đầu hoạt động, dùng MAIN registry, participant authority và Workspace gate hiện hành. Nguồn nghiệp vụ: [group modes](../product/group-modes.md). Schema trong `packages/contracts/src/activity-draft.ts`.
 
-Draft chỉ là cấu hình chuẩn bị: không tạo membership/group runtime, chuyển người, đổi policy revision, thu media hay bắt đầu đồng hồ. Start/cancel thuộc SCRUM-129; UI chuẩn bị nhóm thuộc SCRUM-121.
+Draft chỉ là cấu hình chuẩn bị: không tạo membership/group runtime, chuyển người, đổi policy revision, thu media hay bắt đầu đồng hồ. [Start/cancel và rejoin](activity-lifecycle.md) thuộc SCRUM-129; UI chuẩn bị nhóm thuộc SCRUM-121.
 
 ## Socket API
 
@@ -93,6 +93,6 @@ Lỗi: VALIDATION_ERROR cho duration/roster/field sai, PAYLOAD_TOO_LARGE khi req
 
 Một draft hiện hành mỗi phiên; tối đa 128 room có draft và 512 replay trong process. Replay giữ 60 giây, đầy trả SERVER_BUSY. Đây là ngân sách RAM/admission, không phải giới hạn sản phẩm về số nhóm. Dữ liệu trả về được clone; lỗi kích thước không thay draft trước đó. Không thêm Mongo schema/index/env hoặc lưu bền draft; restart không khôi phục cấu hình hay quyền.
 
-M3 nối picker, preview/edit, loading/error/stale vào SCRUM-121. Chưa thêm UI giả hoặc random demo vào app. SCRUM-129 nối validator với start và lifecycle đóng DISCUSSION/chuyển nhóm; SCRUM-130 chốt deadline/kết thúc. PR SCRUM-128 không phụ thuộc implementation SCRUM-125; khi tích hợp host transfer sau này, role/revision/authority phải tiếp tục làm draft cũ stale.
+M3 nối picker, preview/edit, loading/error/stale vào SCRUM-121. Chưa thêm UI giả hoặc random demo vào app. SCRUM-129 nối validator với start, chốt deadline và lifecycle đóng DISCUSSION/chuyển nhóm; SCRUM-130 xử lý scheduler tự kết thúc tại deadline. PR SCRUM-128 không phụ thuộc implementation SCRUM-125; role/revision/authority tiếp tục làm draft cũ stale khi chuyển host.
 
 Kiểm nghiệm thu có unit/registry và `tests/integration/activity-draft.integration.ts` dùng production composition, MongoDB test riêng và Socket.IO thật. Kiểm roster xuyên scope, balanced/manual/CAS, từ chối member, validation, scope/participation không đổi và ACK bị loại khi participant hoặc auth host đổi. Chưa nghiệm thu thao tác preview trên browser, chưa chạy ACTIVITY/media nhóm từ task này.

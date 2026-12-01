@@ -21,3 +21,4 @@ export * from './workspace-members.js';
 export * from './session-discussion.js';
 export * from './activity-draft.js';
 export * from './workspace-invitations.js';
+export * from './activity-lifecycle.js';

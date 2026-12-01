@@ -59,6 +59,7 @@ export type SessionPolicyInput = {
   access: ChannelAccessStamp;
   session: Readonly<SessionPolicyState>;
   nowMs: number;
+  projectionVersion?: 2;
 };
 
 function unexpired(value: string, nowMs: number): boolean {
@@ -306,6 +307,8 @@ export function projectSessionFor(input: SessionPolicyInput) {
       sessionId: context.sessionId,
       epoch: context.epoch,
       phase: input.session.phase,
+      round: input.session.round ? { ...input.session.round } : null,
+      serverTime: new Date(input.nowMs).toISOString(),
       policyRevision: context.policyRevision,
       hostParticipantId: context.host?.participantId ?? null,
       viewer: {

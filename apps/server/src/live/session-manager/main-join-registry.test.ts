@@ -109,6 +109,7 @@ function setup(
   const revocationCohort = vi.fn(revokedAuthSessions ?? (() => [auth.authSessionId]));
   const publishTransferred = vi.fn();
   const registry = createMainJoinRegistry({
+    projectionVersion: () => 2,
     publishTransferred,
     coordinator,
     accessRevocations: {
@@ -244,6 +245,250 @@ async function discussionFixture(
   const groupId = created.data!.result.groupId!;
   return { ...f, host, member, context, joined, groupId, command, board, media };
 }
+
+describe('ACTIVITY runtime registry', () => {
+  async function prepared() {
+    const f = await discussionFixture();
+    await f.registry.discussion(f.member, 'join', {
+      ...(await f.command()),
+      payload: { groupId: f.groupId },
+    });
+    const saved = await f.registry.saveActivityDraft(f.host, {
+      ...(await f.command(f.host)),
+      payload: {
+        draftId: null,
+        expectedDraftRevision: null,
+        durationMinutes: 1,
+        assignment: {
+          mode: 'MANUAL',
+          groups: [{ name: 'Activity', participantIds: [f.joined.ack.data.result.participantId] }],
+        },
+      },
+    });
+    const draft = saved.data.result.draft!;
+    const start = {
+      ...(await f.command(f.host)),
+      payload: { draftId: draft.draftId, draftRevision: draft.draftRevision },
+    };
+    const state = async () => {
+      const result = await f.registry.resync(f.host, {
+        ...f.context,
+        callGeneration: 1,
+        requestId: randomUUID(),
+        payload: {},
+      });
+      return JSON.parse(result.parts.map((p) => p.fragment).join('')) as SessionProjection;
+    };
+    return { ...f, start, state };
+  }
+  it('mounts start/leave/rejoin with shared round, rejects wrong group/host and expired admission', async () => {
+    const f = await prepared();
+    const ack = await f.registry.activity(f.host, 'start', f.start);
+    expect(ack).toMatchObject({ data: { status: 'completed', result: { outcome: 'STARTED' } } });
+    const snapshot = await f.state();
+    const group = snapshot.groups.find((g) => g.mode === 'ACTIVITY')!;
+    expect(snapshot.round).toMatchObject({
+      roundId: expect.any(String),
+      deadline: expect.any(String),
+    });
+    const memberContext = await f.registry.withContext(f.member.socketId, f.context, (v) => v);
+    expect(memberContext).toMatchObject({
+      ok: true,
+      context: { scope: { type: 'GROUP', mode: 'ACTIVITY', groupId: group.groupId } },
+    });
+    const command = async () => ({
+      ...f.context,
+      requestId: randomUUID(),
+      expectedPolicyRevision: (await f.state()).policyRevision,
+      payload: { roundId: snapshot.round!.roundId, groupId: group.groupId },
+    });
+    await expect(
+      f.registry.activity(f.host, 'join', { ...(await command()), callGeneration: 1 }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await f.registry.activity(f.member, 'leave', await command());
+    expect(await f.registry.withContext(f.member.socketId, f.context, (v) => v)).toMatchObject({
+      ok: true,
+      context: { scope: { type: 'MAIN' } },
+    });
+    await expect(
+      f.registry.activity(f.member, 'join', {
+        ...(await command()),
+        payload: { roundId: snapshot.round!.roundId, groupId: randomUUID() },
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await f.registry.activity(f.member, 'join', await command());
+    f.advance(60_000);
+    expect(await f.registry.withContext(f.member.socketId, f.context, (v) => v)).toMatchObject({
+      ok: false,
+    });
+    await expect(f.registry.activity(f.member, 'join', await command())).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    expect((await f.state()).round).toEqual(snapshot.round);
+  });
+  it('cancels a pending start on host request, coalesces retry and never revives DISCUSSION', async () => {
+    const f = await prepared();
+    const held = deferred<SessionCleanupResult>();
+    f.board.mockImplementationOnce(() => held.promise);
+    const starting = f.registry.activity(f.host, 'start', f.start);
+    await vi.waitFor(() => expect(f.board).toHaveBeenCalled());
+    const during = await f.state();
+    expect(during.phase).toBe('ACTIVITY_STARTING');
+    const input = {
+      ...f.context,
+      callGeneration: 1,
+      requestId: randomUUID(),
+      expectedPolicyRevision: during.policyRevision,
+      payload: { roundId: during.round!.roundId },
+    };
+    const cancelling = f.registry.activity(f.host, 'cancel', input);
+    held.resolve(cleanupAck(f.board.mock.calls[0]![0]));
+    await Promise.all([starting, cancelling]);
+    await f.registry.sweepExpired();
+    const replay = await f.registry.activity(f.host, 'cancel', input);
+    expect(replay).toMatchObject({
+      requestId: input.requestId,
+      data: { status: 'completed', result: { outcome: 'CANCELLED' } },
+    });
+    expect(await f.state()).toMatchObject({ phase: 'GUIDANCE', round: null, groups: [] });
+    expect(await f.registry.withContext(f.member.socketId, f.context, (v) => v)).toMatchObject({
+      ok: true,
+      context: { scope: { type: 'MAIN' } },
+    });
+    expect(await f.registry.activity(f.host, 'start', f.start)).toMatchObject({
+      data: { result: { outcome: 'CANCELLED' } },
+    });
+  });
+  it('retains the assignment after grace but requires a fresh participant and explicit rejoin', async () => {
+    const f = await prepared();
+    await f.registry.activity(f.host, 'start', f.start);
+    const snapshot = await f.state(),
+      group = snapshot.groups.find((g) => g.mode === 'ACTIVITY')!;
+    await f.registry.disconnect(f.member.socketId);
+    f.advance(30_001);
+    await f.registry.sweepExpired();
+    const ticket = await f.issue(f.member.auth),
+      binding = f.binding(f.member.auth);
+    const joined = await f.registry.join(binding, {
+      requestId: randomUUID(),
+      ticket: ticket.ticket,
+    });
+    expect(projection(joined).viewer.scope).toEqual({ type: 'MAIN' });
+    expect(projection(joined).groups.find((g) => g.groupId === group.groupId)?.canJoin).toBe(true);
+    expect(joined.ack.data.result.participantId).not.toBe(f.joined.ack.data.result.participantId);
+    const result = await f.registry.activity(binding, 'join', {
+      ...f.context,
+      callGeneration: joined.ack.data.result.callGeneration,
+      requestId: randomUUID(),
+      expectedPolicyRevision: (await f.state()).policyRevision,
+      payload: { roundId: snapshot.round!.roundId, groupId: group.groupId },
+    });
+    expect(result).toMatchObject({ data: { result: { outcome: 'JOINED' } } });
+  });
+  it('serializes start against a racing DISCUSSION create instead of accepting both', async () => {
+    const f = await prepared(),
+      context = await f.command();
+    const results = await Promise.allSettled([
+      f.registry.activity(f.host, 'start', f.start),
+      f.registry.discussion(f.member, 'create', {
+        ...context,
+        payload: {
+          name: 'Racing group',
+          purpose: 'Study',
+          rosterParticipantIds: [f.joined.ack.data.result.participantId],
+        },
+      }),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const snapshot = await f.state();
+    if (snapshot.phase === 'ACTIVITY')
+      expect(snapshot.groups.every((g) => g.mode === 'ACTIVITY')).toBe(true);
+    else expect(snapshot.phase).toBe('GUIDANCE');
+  });
+  it('keeps a completed cancellation replay from modifying a later round', async () => {
+    const f = await prepared(),
+      held = deferred<SessionCleanupResult>();
+    f.board.mockImplementationOnce(() => held.promise);
+    const first = f.registry.activity(f.host, 'start', f.start);
+    await vi.waitFor(() => expect(f.board).toHaveBeenCalled());
+    const starting = await f.state();
+    const cancel = {
+      ...f.context,
+      callGeneration: 1,
+      requestId: randomUUID(),
+      expectedPolicyRevision: starting.policyRevision,
+      payload: { roundId: starting.round!.roundId },
+    };
+    const cancelling = f.registry.activity(f.host, 'cancel', cancel);
+    held.resolve(cleanupAck(f.board.mock.calls[0]![0]));
+    await Promise.all([first, cancelling]);
+    await f.registry.sweepExpired();
+    const previous = await f.registry.getActivityDraft(f.host, {
+      ...f.context,
+      callGeneration: 1,
+      requestId: randomUUID(),
+      payload: {},
+    });
+    const old = previous.data.result.draft!;
+    const draft = await f.registry.saveActivityDraft(f.host, {
+      ...(await f.command(f.host)),
+      payload: {
+        draftId: old.draftId,
+        expectedDraftRevision: old.draftRevision,
+        durationMinutes: 1,
+        assignment: {
+          mode: 'MANUAL',
+          groups: [{ name: 'Again', participantIds: [f.joined.ack.data.result.participantId] }],
+        },
+      },
+    });
+    const next = draft.data.result.draft!;
+    await f.registry.activity(f.host, 'start', {
+      ...(await f.command(f.host)),
+      payload: { draftId: next.draftId, draftRevision: next.draftRevision },
+    });
+    const current = await f.state();
+    expect(current.phase).toBe('ACTIVITY');
+    expect(current.round!.roundId).not.toBe(cancel.payload.roundId);
+    expect(await f.registry.activity(f.host, 'cancel', cancel)).toMatchObject({
+      data: { result: { outcome: 'CANCELLED' } },
+    });
+    expect((await f.state()).round).toEqual(current.round);
+    expect((await f.state()).phase).toBe('ACTIVITY');
+  });
+  it('does not restore an assignment after a membership revoke/regrant gap once old ownership expired', async () => {
+    const f = await prepared();
+    await f.registry.activity(f.host, 'start', f.start);
+    const snapshot = await f.state(),
+      group = snapshot.groups.find((g) => g.mode === 'ACTIVITY')!;
+    await f.registry.disconnect(f.member.socketId);
+    f.advance(30_001);
+    await f.registry.sweepExpired();
+    await f.registry.revoke({
+      operationId: randomUUID(),
+      kind: 'AUTH_SESSION',
+      authSessionId: f.member.auth.authSessionId,
+      revision: 1,
+    });
+    const auth = { ...f.member.auth, authSessionId: id() },
+      ticket = await f.issue(auth),
+      binding = f.binding(auth);
+    const joined = await f.registry.join(binding, {
+      requestId: randomUUID(),
+      ticket: ticket.ticket,
+    });
+    expect(projection(joined).groups.find((g) => g.groupId === group.groupId)?.canJoin).toBe(false);
+    await expect(
+      f.registry.activity(binding, 'join', {
+        ...f.context,
+        callGeneration: joined.ack.data.result.callGeneration,
+        requestId: randomUUID(),
+        expectedPolicyRevision: (await f.state()).policyRevision,
+        payload: { roundId: snapshot.round!.roundId, groupId: group.groupId },
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
 
 describe('official host transfer through MAIN registry', () => {
   it('expires completed host transfer replay at lookup without waiting for sweep', async () => {
