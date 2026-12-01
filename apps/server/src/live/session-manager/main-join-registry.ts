@@ -613,7 +613,11 @@ export function createMainJoinRegistry(options: {
       room.hostReturnAuthority = null;
       room.hostReturnUserId = null;
     }
-    if (room.state.hostParticipantId === participant.participantId) loseHost(room, participant);
+    if (
+      room.state.hostParticipantId === participant.participantId ||
+      hostTransfers.isPreviousHost(room, participant)
+    )
+      loseHost(room, participant);
     hostTransfers.detach(participant);
     discussion.detach(room, participant);
     if (participant.blocked) return;
@@ -1188,8 +1192,12 @@ export function createMainJoinRegistry(options: {
     committed(room, p, automatic) {
       const actual = room as Room;
       actual.hostReservation = null;
-      delete actual.lostHost;
-      delete actual.lostHostCleanup;
+      // A failed transfer can commit a vacant role. Keep the disconnect barrier
+      // until a successor has actually been granted after the full old cleanup.
+      if (p) {
+        delete actual.lostHost;
+        delete actual.lostHostCleanup;
+      }
       if (p && (!automatic || !actual.hostReturnAuthority)) {
         actual.hostReturnUserId = p.auth.userId;
         actual.hostReturnAuthority = {
@@ -1496,7 +1504,11 @@ export function createMainJoinRegistry(options: {
       };
       owner.reconnect = record;
       participant.connected = false;
-      if (!owner.transfer && room.state.hostParticipantId === participant.participantId)
+      if (
+        !owner.transfer &&
+        (room.state.hostParticipantId === participant.participantId ||
+          hostTransfers.isPreviousHost(room, participant))
+      )
         loseHost(room, participant);
       hostTransfers.detach(participant);
       discussion.detach(room, participant);

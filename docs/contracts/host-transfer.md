@@ -49,6 +49,8 @@ Lỗi chính: AUTH_REQUIRED; FORBIDDEN khi sai host/target mất quyền; CONFLI
 
 Thao tác không đổi Workspace role. Host cũ đã bàn giao rời bằng `session.leave`; người còn giữ host dùng `session.end` với END/HOST_LEAVE để kết thúc toàn phiên. Logout/revoke/disconnect vẫn đi qua lifecycle riêng.
 
+Trong lúc chuyển host, `hostParticipantId` tạm rỗng nhưng actor của operation vẫn xác định host cũ theo đúng participant/generation. Nếu actor disconnect hoặc mất quyền, registry giữ actor và handle cleanup toàn participant cho election tiếp theo. Transfer thất bại ghi host rỗng không xóa bằng chứng này; chỉ xóa sau khi đã cấp host mới. Election phải chờ cả HOST_ROLE và thu quyền/pending của toàn generation cũ, kể cả khi cleanup HOST_ROLE hoàn tất trước.
+
 Khi target mất quyền/kết nối và operation hoàn lại role cho host cũ còn hợp lệ, host cũ đang GROUP phải thu scope nhóm đó và về MAIN trước khi nhận lại role. Quy tắc này áp dụng cả khi người đó có membership ACTIVITY độc lập: membership cho phép ở nhóm với role member, nhưng không thay quyền help của host. Không tự mở lại lượt help cũ, không di chuyển người khác hoặc đổi round/deadline. Cleanup chưa xác nhận thì operation giữ pending và chưa cấp lại host.
 
 ## DB, retry và maintenance

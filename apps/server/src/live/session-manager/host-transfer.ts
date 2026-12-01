@@ -397,6 +397,14 @@ export function createHostTransfer(options: {
     accept,
     finish,
     busy: (room: Room) => active.has(room),
+    isPreviousHost(room: Room, participant: PolicyParticipant) {
+      const op = active.get(room);
+      return (
+        !!op &&
+        op.actor.participant === participant &&
+        op.actor.generation === participant.callGeneration
+      );
+    },
     elect(
       room: Room,
       target: PolicyParticipant,
