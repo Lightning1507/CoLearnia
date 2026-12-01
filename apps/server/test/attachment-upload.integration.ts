@@ -369,6 +369,53 @@ it('requires a live TEXT binding and current Workspace access before returning p
   await f.api.get(url).set('Cookie', f.host.cookie).set('Range', 'bytes=999-').expect(416);
 });
 
+it('cancels an attachment read on HTTP logout and gives the download slot back', async () => {
+  const body = Buffer.from('logout download fixture');
+  const readTo = vi
+    .fn<Parameters<typeof createAttachmentDownload>[0]['storage']['readTo']>()
+    .mockImplementationOnce(async (_key, _destination, signal) => {
+      if (!signal) throw new Error('Missing download cancellation signal');
+      if (!signal.aborted) await once(signal, 'abort');
+      signal.throwIfAborted();
+    })
+    .mockImplementation(async (_key, destination) => {
+      destination.end(body);
+    });
+  const f = await fixture(undefined, 'fixture-logout-download', true, { readTo });
+  const otherSession = await f.loginStandalone(f.host);
+  const upload = await f.upload(uploadId(), body, 'logout.txt', 'text/plain').expect(200);
+  const fileId = upload.body.data.fileId as string;
+  const url = '/api/v1/channels/' + f.general.id + '/files/' + fileId + '/content';
+  await f
+    .send({ clientMessageId: randomUUID(), text: 'Tài liệu', attachmentIds: [fileId] })
+    .expect(201);
+
+  const pending = f.api
+    .get(url)
+    .set('Cookie', f.host.cookie)
+    .then((response) => response);
+  try {
+    await vi.waitFor(() => expect(readTo).toHaveBeenCalledTimes(1));
+    await f.api.get(url).set('Cookie', otherSession.cookie).expect(503);
+
+    await f.http
+      .post('/api/v1/auth/logout')
+      .set('Origin', origin)
+      .set('Cookie', f.host.cookie)
+      .set('X-CSRF-Token', f.host.data.csrfToken)
+      .send({})
+      .expect(200);
+
+    expect(readTo.mock.calls[0]![2]?.aborted).toBe(true);
+    expect((await pending).status).toBe(404);
+    await f.api.get(url).set('Cookie', f.host.cookie).expect(401);
+    const downloaded = await f.api.get(url).set('Cookie', otherSession.cookie).expect(200);
+    expect(downloaded.text).toBe(body.toString());
+  } finally {
+    await pending;
+  }
+});
+
 it('rolls back a partial batch, rejects a changed authorization stamp and lets a file bind only once', async () => {
   const f = await fixture(undefined, 'fixture-text-atomicity', true);
   const staged = async () => {
