@@ -25,6 +25,7 @@ type Capture = {
   moved: boolean;
 };
 type Operation = {
+  automatic: boolean;
   room: Room;
   actor: Capture;
   target: Capture;
@@ -49,7 +50,7 @@ export function createHostTransfer(options: {
   changed(room: Room): void;
   detach(room: Room, participant: PolicyParticipant, gate: Gate): void;
   write(room: Room, participant: PolicyParticipant | null): Write;
-  committed(room: Room, participant: PolicyParticipant | null): void;
+  committed(room: Room, participant: PolicyParticipant | null, automatic: boolean): void;
   now(): number;
 }) {
   const records = new Map<string, Operation>();
@@ -131,7 +132,13 @@ export function createHostTransfer(options: {
       moved: shouldMove,
     };
   }
-  function accept(room: Room, actor: PolicyParticipant, raw: unknown, gate: Gate) {
+  function accept(
+    room: Room,
+    actor: PolicyParticipant,
+    raw: unknown,
+    gate: Gate,
+    automatic = false,
+  ) {
     gate.assertHeld();
     if (stopped) fail('DEPENDENCY_UNAVAILABLE');
     const input = hostTransferInputSchema.parse(raw);
@@ -152,10 +159,11 @@ export function createHostTransfer(options: {
     if (active.has(room)) fail('CONFLICT');
     if (!options.cleanup) fail('DEPENDENCY_UNAVAILABLE');
     if (
-      !gate.current(actor) ||
-      actor.blocked ||
-      actor.scopeTransitionPending ||
-      room.state.hostParticipantId !== actor.participantId
+      !automatic &&
+      (!gate.current(actor) ||
+        actor.blocked ||
+        actor.scopeTransitionPending ||
+        room.state.hostParticipantId !== actor.participantId)
     )
       fail('FORBIDDEN');
     if (
@@ -168,7 +176,7 @@ export function createHostTransfer(options: {
       PolicyParticipant | undefined;
     if (
       !target ||
-      target === actor ||
+      (!automatic && target === actor) ||
       !gate.current(target) ||
       target.blocked ||
       target.scopeTransitionPending ||
@@ -181,6 +189,7 @@ export function createHostTransfer(options: {
     )
       fail('SERVER_BUSY');
     const op: Operation = {
+      automatic,
       room,
       input,
       command,
@@ -208,16 +217,17 @@ export function createHostTransfer(options: {
     op.actor = capture(
       op,
       actor,
-      actor.scope.type === 'GROUP' && !!oldHelp && !independentGroup,
+      actor !== target && actor.scope.type === 'GROUP' && !!oldHelp && !independentGroup,
       gate,
     );
     op.target = capture(op, target, target.scope.type === 'GROUP', gate);
-    addHandle(
-      op,
-      actor,
-      { type: 'HOST_ROLE', participantId: actor.participantId, policyRevision: revision },
-      gate,
-    );
+    if (!automatic || actor !== target)
+      addHandle(
+        op,
+        actor,
+        { type: 'HOST_ROLE', participantId: actor.participantId, policyRevision: revision },
+        gate,
+      );
     bump(room);
     return op;
   }
@@ -323,16 +333,20 @@ export function createHostTransfer(options: {
           };
           base();
           const desired = () =>
-            identityCurrent(op, op.actor, gate)
+            op.automatic
               ? identityCurrent(op, op.target, gate)
                 ? op.target.participant
-                : op.actor.participant
-              : null;
+                : null
+              : identityCurrent(op, op.actor, gate)
+                ? identityCurrent(op, op.target, gate)
+                  ? op.target.participant
+                  : op.actor.participant
+                : null;
           const selected = desired();
           // Restoring the old role must not leave a host in GROUP without help.
           // Independent membership is valid as a member, but not as a host scope.
           // Rehome only this actor and confirm its old scope cleanup first.
-          if (selected === op.actor.participant && selected.scope.type === 'GROUP') {
+          if (selected && selected === op.actor.participant && selected.scope.type === 'GROUP') {
             op.actor = capture(op, selected, true, gate);
             op.clean = false;
             bump(op.room);
@@ -352,7 +366,7 @@ export function createHostTransfer(options: {
           if (desired() !== selected) return reply(op);
           releaseMoves(op);
           op.room.state.hostParticipantId = selected?.participantId ?? null;
-          options.committed(op.room, selected);
+          options.committed(op.room, selected, op.automatic || selected !== op.target.participant);
           if (selected !== op.target.participant) op.failure = 'FORBIDDEN';
           op.completed = true;
           active.delete(op.room);
@@ -382,6 +396,43 @@ export function createHostTransfer(options: {
   return {
     accept,
     finish,
+    busy: (room: Room) => active.has(room),
+    isPreviousHost(room: Room, participant: PolicyParticipant) {
+      const op = active.get(room);
+      return (
+        !!op &&
+        op.actor.participant === participant &&
+        op.actor.generation === participant.callGeneration
+      );
+    },
+    elect(
+      room: Room,
+      target: PolicyParticipant,
+      gate: Gate,
+      previous?: PolicyParticipant,
+      priorCleanup?: ReturnType<typeof beginSessionTransition>,
+    ) {
+      const actor =
+        previous ?? room.state.participants.get(room.state.hostParticipantId ?? '') ?? target;
+      const op = accept(
+        room,
+        actor,
+        {
+          requestId: randomUUID(),
+          sessionId: room.state.sessionId,
+          epoch: room.state.epoch,
+          callGeneration: actor.callGeneration,
+          expectedPolicyRevision: room.state.policyRevision,
+          payload: { targetParticipantId: target.participantId },
+        },
+        gate,
+        true,
+      );
+      if (priorCleanup) op.handles.push(priorCleanup);
+      else if (actor !== target && (actor.blocked || !actor.connected))
+        addHandle(op, actor, { type: 'PARTICIPANT', participantId: actor.participantId }, gate);
+      return op;
+    },
     hasRecord(room: Room, actor: PolicyParticipant, input: HostTransferInput) {
       return records.has(
         JSON.stringify([

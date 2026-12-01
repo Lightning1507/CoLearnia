@@ -684,7 +684,7 @@ describe('MAIN registry with real MongoDB and mediasoup Router', () => {
     expect(next.sessionId).not.toBe(stored._id.toHexString());
     expect(f.routers[1]!.closed).toBe(false);
   });
-  it('closes a native transport before resuming without rewriting participant metadata', async () => {
+  it('closes the host transport before restoring host without rewriting participant metadata', async () => {
     const media = vi.fn((request: SessionCleanupRequest) => {
       transport.close();
       return cleanupResult(request);
@@ -702,6 +702,10 @@ describe('MAIN registry with real MongoDB and mediasoup Router', () => {
       listenInfos: [{ protocol: 'udp', ip: '127.0.0.1' }],
     });
     const before = await models.LiveSession.findById(ticket.sessionId).lean().orFail();
+    const participantsBefore = await models.SessionParticipant.find({
+      sessionId: ticket.sessionId,
+    }).lean();
+    expect(participantsBefore).toHaveLength(1);
     const next = f.binding(user);
     const input = {
       requestId: randomUUID(),
@@ -713,13 +717,18 @@ describe('MAIN registry with real MongoDB and mediasoup Router', () => {
     await f.registry.disconnect(old.socketId);
     expect(transport.closed).toBe(true);
     const resumed = await f.registry.resume(next, input);
+    const restored = await models.LiveSession.findById(ticket.sessionId).lean().orFail();
+    expect(restored.hostUserId?.toHexString()).toBe(user.userId);
+    expect(restored.revision).toBe(before.revision + 1);
     const replay = await f.registry.resume(next, input);
     expect(resumed.ack.data.result.participantId).toBe(joined.ack.data.result.participantId);
     expect(replay.ack.data.result.callGeneration).toBe(resumed.ack.data.result.callGeneration);
     expect((await models.LiveSession.findById(ticket.sessionId).lean().orFail()).revision).toBe(
-      before.revision,
+      restored.revision,
     );
-    expect(await models.SessionParticipant.countDocuments({ sessionId: ticket.sessionId })).toBe(1);
+    expect(await models.SessionParticipant.find({ sessionId: ticket.sessionId }).lean()).toEqual(
+      participantsBefore,
+    );
     expect(await f.registry.withContext(old.socketId, input, (result) => result.ok)).toBe(false);
     const resync = await f.registry.resync(next, {
       requestId: randomUUID(),
