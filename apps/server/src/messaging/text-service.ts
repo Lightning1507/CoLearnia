@@ -11,6 +11,7 @@ import type {
 import {
   displayNameSchema,
   textMessageMaxCodePoints,
+  textAttachmentMaxCount,
   workspaceDocumentIdSchema,
 } from '@colearnia/contracts';
 import { z } from 'zod';
@@ -18,8 +19,10 @@ import type { Database } from '../lib/database.js';
 import { databaseQueryOptions, isDatabaseUnavailableError } from '../lib/database.js';
 import type { DatabaseDeadline } from '../lib/database.js';
 import { authModels } from '../auth/models.js';
+import { UploadError } from '../files/upload-error.js';
+import type { createUploadService } from '../files/upload-service.js';
 import { CoordinationError } from '../lib/operation-coordinator.js';
-import type { OperationCoordinator } from '../lib/operation-coordinator.js';
+import type { CoordinationContext, OperationCoordinator } from '../lib/operation-coordinator.js';
 import { channelModels } from '../workspaces/channel-models.js';
 import { WorkspaceAccessError } from '../workspaces/access-service.js';
 import type { createWorkspaceAccessService } from '../workspaces/access-service.js';
@@ -47,7 +50,8 @@ export function textErrorCode(error: unknown): CommonErrorCode {
     error instanceof TextError ||
     error instanceof TextSyncError ||
     error instanceof WorkspaceAccessError ||
-    error instanceof TextSendLedgerError
+    error instanceof TextSendLedgerError ||
+    error instanceof UploadError
   )
     return error.code;
   if (error instanceof z.ZodError) return 'VALIDATION_ERROR';
@@ -88,6 +92,7 @@ export function createTextService(
   syncReady: () => boolean = () => false,
   commitRecovery?: TextCommitRecovery,
   sendLedger?: TextSendLedger,
+  bindAttachments?: ReturnType<typeof createUploadService>['bindStagedAttachmentsHeld'],
 ) {
   const { Channel } = channelModels(database.connection);
   const { User } = authModels(database.connection);
@@ -156,6 +161,7 @@ export function createTextService(
     work: (
       scope: { channelId: string; conversationId: Types.ObjectId; access: ChannelAccessSnapshot },
       remaining: () => number,
+      held: CoordinationContext,
     ) => Promise<T>,
   ) {
     if (Date.parse(actor.expiresAt) <= Date.now()) throw new TextError('AUTH_REQUIRED');
@@ -243,6 +249,7 @@ export function createTextService(
           const result = await work(
             { channelId, conversationId: conversation._id, access: current },
             remaining,
+            held,
           );
           if (Date.parse(actor.expiresAt) <= Date.now()) throw new TextError('AUTH_REQUIRED');
           remaining();
@@ -263,7 +270,14 @@ export function createTextService(
   type Scope = { channelId: string; conversationId: Types.ObjectId };
   type Stored = Pick<
     Awaited<ReturnType<typeof messages.listRoots>>['items'][number],
-    '_id' | 'senderId' | 'clientMessageId' | 'text' | 'createdAt' | 'replyCount' | 'commitSeq'
+    | '_id'
+    | 'senderId'
+    | 'clientMessageId'
+    | 'text'
+    | 'attachments'
+    | 'createdAt'
+    | 'replyCount'
+    | 'commitSeq'
   >;
   async function senderNames(ids: readonly Types.ObjectId[], remaining: DatabaseDeadline) {
     if (!ids.length) return new Map<string, string>();
@@ -284,6 +298,7 @@ export function createTextService(
     scope: Scope,
     row: Stored,
     names: ReadonlyMap<string, string>,
+    includeAttachments = true,
   ): TextHistoryMessage {
     const senderId = row.senderId.toHexString();
     const senderDisplayName = names.get(senderId);
@@ -296,6 +311,7 @@ export function createTextService(
       ...(senderDisplayName && { senderDisplayName }),
       clientMessageId: row.clientMessageId,
       text: row.text,
+      ...(includeAttachments && row.attachments?.length && { attachments: row.attachments }),
       createdAt: row.createdAt.toISOString(),
       replyCount: row.replyCount ?? 0,
       ...(row.commitSeq == null ? {} : { commitSeq: row.commitSeq }),
@@ -409,7 +425,12 @@ export function createTextService(
     async send(
       actor: AuthenticatedContext,
       channelId: string,
-      input: { clientMessageId: string; text: string; rootMessageId?: string | undefined },
+      input: {
+        clientMessageId: string;
+        text: string;
+        rootMessageId?: string | undefined;
+        attachmentIds?: string[] | undefined;
+      },
     ) {
       if (input.rootMessageId !== undefined) throw new TextError('VALIDATION_ERROR');
       if (sendLedger && !syncReady()) throw new TextError('DEPENDENCY_UNAVAILABLE');
@@ -419,7 +440,7 @@ export function createTextService(
         channelId,
         Buffer.byteLength(JSON.stringify(input)),
         0,
-        async (scope, remaining) => {
+        async (scope, remaining, held) => {
           const senderId = new Types.ObjectId(actor.userId);
           // Resolve the display name before writing so this read cannot obscure a successful send.
           const names = await senderNames([senderId], remaining);
@@ -429,6 +450,22 @@ export function createTextService(
               senderId,
               clientMessageId: input.clientMessageId,
               text: input.text,
+              attachmentIds: input.attachmentIds,
+              bindAttachments(fileIds, messageId, session, deadline) {
+                if (!bindAttachments) throw new TextError('DEPENDENCY_UNAVAILABLE');
+                return bindAttachments(
+                  {
+                    actor,
+                    conversationId: scope.conversationId.toHexString(),
+                    access: scope.access,
+                    fileIds,
+                    messageId,
+                  },
+                  held,
+                  session,
+                  deadline,
+                );
+              },
               createdAt: new Date(),
               ...(authSessionFenceTrial ? { fenceAuthSessionId: actor.authSessionId } : {}),
               ...(sendLedger
@@ -457,6 +494,7 @@ export function createTextService(
       channelId: string,
       query: TextMessageHistoryQuery | { limit: number; cursor?: string | undefined },
       includeSenderNames = false,
+      includeAttachments = false,
     ) {
       return run(
         'history',
@@ -465,7 +503,11 @@ export function createTextService(
         Buffer.byteLength(JSON.stringify(query)),
         // Include the lookahead row and reserve for BSON, DTO and JSON serialization.
         // A supplementary scalar can need 12 bytes in escaped JSON.
-        4096 + (query.limit + 1) * (textMessageMaxCodePoints * 20 + 1024),
+        4096 +
+          (query.limit + 1) *
+            (textMessageMaxCodePoints * 20 +
+              1024 +
+              (includeAttachments ? textAttachmentMaxCount * 1280 : 0)),
         async (scope, remaining): Promise<TextMessageHistoryPage> => {
           const namesFor = (rows: Stored[]) =>
             senderNames(includeSenderNames ? rows.map((row) => row.senderId) : [], remaining);
@@ -498,7 +540,7 @@ export function createTextService(
                 scope: entry.scope,
                 throughCheckpoint: entry.throughCheckpoint,
                 items: page.items.map((row) => ({
-                  ...toDto(scope, row, names),
+                  ...toDto(scope, row, names, includeAttachments),
                   commitSeq: row.commitSeq!,
                 })),
                 nextCursor: page.more ? sync.cursor(entry, page.items.at(-1)!.commitSeq!) : null,
@@ -519,7 +561,7 @@ export function createTextService(
               mode: 'snapshot',
               scope: entry.scope,
               throughCheckpoint: entry.throughCheckpoint,
-              items: page.items.map((row) => toDto(scope, row, names)),
+              items: page.items.map((row) => toDto(scope, row, names, includeAttachments)),
               nextCursor: next
                 ? encodeCursor([
                     channelId,
@@ -547,7 +589,7 @@ export function createTextService(
           return {
             mode: 'history' as const,
             scope: { channelId, conversationId, rootMessageId: null },
-            items: page.items.map((row) => toDto(scope, row, names)),
+            items: page.items.map((row) => toDto(scope, row, names, includeAttachments)),
             nextCursor: next
               ? encodeCursor([
                   channelId,

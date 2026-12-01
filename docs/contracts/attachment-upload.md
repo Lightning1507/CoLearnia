@@ -2,6 +2,8 @@
 
 ## HTTP và cách đối soát
 
+- `GET /api/v1/channels/:channelId/uploads` trả `{ data: { ready }, requestId }` với cookie đăng nhập và `Cache-Control: no-store`. Đây là trạng thái admission toàn runtime, gồm cấu hình tắt hoặc preflight chưa sẵn sàng. PUT vẫn kiểm quyền, phạm vi và readiness khi nhận upload.
+
 - `PUT /api/v1/channels/:channelId/uploads/:uploadId` nhận đúng một part `file` dạng `multipart/form-data`. Dùng cookie đăng nhập, Origin hiện hành và `X-CSRF-Token`. `X-Upload-Bytes` là kích thước chính xác của tệp. `X-Upload-Sha256` là SHA-256 hex thường của chính các byte đó. Client tạo UUIDv7 và giữ nguyên ID cùng digest khi retry. Upload ID có tuổi tối đa 15 phút và dung sai đồng hồ tương lai một phút.
 - `GET /api/v1/channels/:channelId/uploads/:uploadId` dùng cookie cùng phiên. Khi mất phản hồi PUT, tra GET bằng cùng ID trước. `200 STAGED` trả metadata đã kiểm. `UPLOADING` báo lượt đang chạy. `CLEANUP_PENDING` báo lượt không thể cấp tệp và có thể vẫn giữ byte quota. Lặp PUT cùng ID và cùng tiêu đề nội dung chỉ trả trạng thái cũ, không mở writer thứ hai. Đổi nội dung hoặc stamp quyền thì trả `409`. `404` có thể là ID chưa reserve hoặc scope không còn nhìn thấy. Khi scope còn hợp lệ, retry dùng cùng ID.
 - Receipt STAGED gồm `uploadId, fileId, state, expiresAt, originalName, mimeType, byteSize, dimensions`. TXT có `mimeType: text/plain` và `dimensions: null`. Không trả khóa R2, digest, đường dẫn tạm, dữ liệu ACL hoặc URL tải. Khi trùng trong lúc xử lý, PUT có thể trả `202 UPLOADING`. Cả ba trạng thái dùng envelope `{ data, requestId }`.
@@ -21,7 +23,7 @@ Giai đoạn này nhận upload cho CHANNEL của kênh TEXT, gồm WORKSPACE v�
 
 ## Bàn giao consumer
 
-- S2-M2-02 dùng `fileId` của receipt STAGED. Provider nội bộ `findStagedAttachmentHeld` yêu cầu shared gate actor/Workspace, quyền TEXT và đúng conversation, uploader, auth session, revision, expiry và object STORED. Consumer chuyển STAGED sang READY và gắn đúng message trong cùng thao tác DB với CAS. Một file chỉ bind một đích.
+- [S2-M2-02](text-messaging.md#đính-kèm-tệp-vào-tin-gốc-text-s2-m2-02) dùng `fileId` của receipt STAGED. `bindStagedAttachmentsHeld` nhận snapshot quyền TEXT từ shared gate actor/Workspace hiện tại và MongoDB session của thao tác gửi, rồi chuyển STAGED sang READY cho đúng message bằng CAS. `findStagedAttachmentHeld` tiếp tục cung cấp tra STAGED đã kiểm quyền. Một file chỉ bind một đích.
 - Consumer tải chỉ đọc nguồn READY đã bind hợp lệ, tái kiểm ACL khi đọc và áp Content-Disposition attachment, no-store và nosniff.
 
 Đối chiếu [quy ước API](api-conventions.md), [vòng đời](../database/lifecycle.md), [giới hạn](../capacity.md) và [rollout](../runbooks/staging-configuration.md#upload-tệp-đính-kèm-s2-m2-01).

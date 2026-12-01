@@ -9,7 +9,13 @@ import sharp from 'sharp';
 import request from 'supertest';
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
-import { attachmentBytes, attachmentRequestBytes } from '@colearnia/contracts';
+import {
+  attachmentBytes,
+  attachmentRequestBytes,
+  textAttachmentsHeader,
+  textMessageSendResponseSchema,
+  textConversationSubscribeAckSchema,
+} from '@colearnia/contracts';
 import { createApp } from '../src/app.js';
 import { createHttpAuth } from '../src/auth/http-auth.js';
 import { createSessionReader } from '../src/auth/read-session.js';
@@ -23,6 +29,7 @@ import { createR2Storage } from '../src/object-storage/r2-storage.js';
 import { verifyPrivateUploadBucket } from '../src/files/upload-privacy.js';
 import { createWorkspaceAccessService } from '../src/workspaces/access-service.js';
 import { channelModels } from '../src/workspaces/channel-models.js';
+import { createTextSendLedger, textSendLedgerIndex } from '../src/messaging/text-send-ledger.js';
 import {
   closeDatabase,
   config,
@@ -32,6 +39,8 @@ import {
   origin,
   registerDisposer,
   setup,
+  Message,
+  Conversation,
 } from './main-auth-media-harness.js';
 
 function uploadId() {
@@ -49,6 +58,9 @@ beforeAll(async () => {
     await db.collection(collection).createIndex(key, options);
   }
   expect((await preflightIndexes(database.connection, attachmentUploadIndexes)).ready).toBe(true);
+  const { collection, name, key, unique } = textSendLedgerIndex;
+  await db.createCollection(collection);
+  await db.collection(collection).createIndex(key, { name, unique });
 });
 afterEach(disposeFixtures);
 afterAll(closeDatabase);
@@ -56,8 +68,17 @@ afterAll(closeDatabase);
 async function fixture(
   store?: Parameters<typeof createUploadService>[0]['storage'],
   bucket = 'fixture-private-bucket',
+  bind = false,
 ) {
-  const f = await setup({ text: true });
+  const ledger = bind ? createTextSendLedger(database, 2) : undefined;
+  if (ledger) await ledger.start(() => 2500);
+  const f = await setup({
+    text: true,
+    ...(ledger && {
+      textSendLedger: ledger,
+      bindAttachments: (...args) => service.bindStagedAttachmentsHeld(...args),
+    }),
+  });
   const scratchRoot = await mkdtemp(join(tmpdir(), 'colearnia-upload-test-'));
   const readSession = createSessionReader(database, () => true);
   const httpAuth = createHttpAuth(origin, config.SESSION_SECRET!, readSession);
@@ -118,7 +139,7 @@ async function fixture(
     undefined,
     undefined,
     {
-      router: createUploadRouter(httpAuth, () => service),
+      router: createUploadRouter(httpAuth, () => service, ready),
       ready,
     },
   );
@@ -152,6 +173,18 @@ async function fixture(
       .set('X-Upload-Sha256', createHash('sha256').update(body).digest('hex'))
       .attach('file', body, { filename, contentType });
   }
+  const messagesPath = `/api/v1/channels/${general.id}/messages`;
+  function send(
+    payload: { clientMessageId: string; text: string; attachmentIds: string[] },
+    channelId = general.id,
+  ) {
+    return f.http
+      .post(`/api/v1/channels/${channelId}/messages`)
+      .set('Origin', origin)
+      .set('Cookie', f.host.cookie)
+      .set('X-CSRF-Token', f.host.data.csrfToken)
+      .send(payload);
+  }
   return {
     ...f,
     app,
@@ -166,6 +199,8 @@ async function fixture(
     files,
     scratchRoot,
     service,
+    send,
+    messagesPath,
     async restartSweeper() {
       await service.stop();
       const restarted = createUploadService(serviceOptions);
@@ -182,6 +217,11 @@ it('reserves and verifies an image, reconciles replay and denies a user outside 
     .png()
     .toBuffer();
   await f.api.get('/health/uploads').expect(200);
+  const availability = `/api/v1/channels/${f.general.id}/uploads`;
+  await f.api.get(availability).expect(401);
+  const status = await f.api.get(availability).set('Cookie', f.host.cookie).expect(200);
+  expect(status.body.data).toEqual({ ready: true });
+  expect(status.headers['cache-control']).toBe('no-store');
   const result = await f.upload(id, png, 'hello.png', 'image/png').expect(200);
   expect(result.body.data).toMatchObject({
     uploadId: id,
@@ -227,6 +267,120 @@ it('reserves and verifies an image, reconciles replay and denies a user outside 
     .expect(404);
 });
 
+it('binds verified image and file with the message and replays the same receipt after an ignored ACK', async () => {
+  const f = await fixture(undefined, 'fixture-text-attachments', true);
+  const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#448866' } })
+    .png()
+    .toBuffer();
+  const image = await f.upload(uploadId(), png, 'image.png', 'image/png').expect(200);
+  const file = await f
+    .upload(uploadId(), Buffer.from('test attachment'), 'notes.txt', 'text/plain')
+    .expect(200);
+  const attachmentIds = [image.body.data.fileId as string, file.body.data.fileId as string];
+  const payload = { clientMessageId: randomUUID(), text: 'Tài liệu buổi học', attachmentIds };
+  const socket = await f.connect(f.host, { textAttachments: true });
+  const subscribed = textConversationSubscribeAckSchema.parse(
+    await socket.timeout(5000).emitWithAck('conversation.subscribe', {
+      requestId: randomUUID(),
+      payload: { channelId: f.general.id, rootMessageId: null },
+    }),
+  );
+  expect(subscribed).not.toHaveProperty('error');
+  const delivered = vi.fn();
+  socket.once('message.created', delivered);
+  await f.send(payload).expect(201);
+  const replay = textMessageSendResponseSchema.parse((await f.send(payload).expect(200)).body).data;
+  expect(replay).toMatchObject({
+    outcome: 'existing',
+    message: {
+      attachments: [
+        { fileId: attachmentIds[0], originalName: 'image.png', mimeType: 'image/png' },
+        { fileId: attachmentIds[1], originalName: 'notes.txt', mimeType: 'text/plain' },
+      ],
+    },
+  });
+  await f.send({ ...payload, attachmentIds: [...attachmentIds].reverse() }).expect(409);
+  const { message } = replay;
+  await vi.waitFor(() =>
+    expect(delivered).toHaveBeenCalledWith(expect.objectContaining({ message })),
+  );
+  expect(await Message.countDocuments({ conversationId: message.conversationId })).toBe(1);
+  const rows = await f.files
+    .find({ _id: { $in: attachmentIds.map((id) => new Types.ObjectId(id)) } })
+    .toArray();
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    expect(row).toMatchObject({
+      state: 'READY',
+      expiresAt: null,
+      cleanupAfter: null,
+      binding: { kind: 'MESSAGE' },
+    });
+    expect(row.binding?.messageId.toHexString()).toBe(message.id);
+  }
+  expect(f.put).toHaveBeenCalledTimes(2);
+  const latest = () => f.http.get(f.messagesPath).set('Cookie', f.host.cookie);
+  const history = await latest().set(textAttachmentsHeader, '1').expect(200);
+  expect(history.body.data.items[0]).toEqual(message);
+  expect((await latest().expect(200)).body.data.items[0]).not.toHaveProperty('attachments');
+});
+
+it('rolls back a partial batch, rejects a changed authorization stamp and lets a file bind only once', async () => {
+  const f = await fixture(undefined, 'fixture-text-atomicity', true);
+  const staged = async () => {
+    const response = await f
+      .upload(uploadId(), Buffer.from('rollback fixture'), 'doc.txt', 'text/plain')
+      .expect(200);
+    return response.body.data.fileId as string;
+  };
+  const send = (attachmentIds: string[]) =>
+    f.send({ clientMessageId: randomUUID(), text: 'Gửi tài liệu', attachmentIds });
+  const first = await staged();
+  const conversation = await Conversation.findOne({ 'scope.channelId': f.general.id }).orFail();
+  await send([first, new Types.ObjectId().toHexString()]).expect(409);
+  expect(await f.files.findOne({ _id: new Types.ObjectId(first) })).toMatchObject({
+    state: 'STAGED',
+    binding: null,
+  });
+  expect(await Message.countDocuments({ conversationId: conversation.id })).toBe(0);
+  expect((await Conversation.findById(conversation.id).orFail()).lastMessageCommitSeq ?? 0).toBe(0);
+
+  const { Channel } = channelModels(database.connection);
+  const otherChannel = await Channel.create({
+    workspaceId: f.workspaceId,
+    name: 'Other TEXT',
+    type: 'TEXT',
+    accessMode: 'WORKSPACE',
+  });
+  const otherConversation = await Conversation.create({
+    workspaceId: f.workspaceId,
+    kind: 'CHANNEL',
+    scope: { channelId: otherChannel.id },
+  });
+  await f
+    .send(
+      { clientMessageId: randomUUID(), text: 'Sai hội thoại', attachmentIds: [first] },
+      otherChannel.id,
+    )
+    .expect(409);
+  expect(await Message.countDocuments({ conversationId: otherConversation.id })).toBe(0);
+  await f.coordinator.run({ workspaceId: f.workspaceId }, async () => {
+    await Channel.updateOne({ _id: f.general.id }, { $inc: { revision: 1 } });
+  });
+  await send([first]).expect(409);
+  expect(await f.files.findOne({ _id: new Types.ObjectId(first) })).toMatchObject({
+    state: 'STAGED',
+    binding: null,
+  });
+  const fileId = await staged();
+  const attempts = await Promise.all([send([fileId]), send([fileId])]);
+  expect(attempts.map((response) => response.status).sort()).toEqual([201, 409]);
+  const message = await Message.findOne({ conversationId: conversation.id }).orFail();
+  expect(await Message.countDocuments({ conversationId: conversation.id })).toBe(1);
+  expect(message.attachmentIds.map((id) => id.toHexString())).toEqual([fileId]);
+  expect(message.commitSeq).toBe(1);
+});
+
 it('rejects spoofed and damaged images, pixels over budget, and unconfigured admission', async () => {
   const f = await fixture();
   const fake = uploadId();
@@ -244,6 +398,11 @@ it('rejects spoofed and damaged images, pixels over budget, and unconfigured adm
   expect(f.put).not.toHaveBeenCalled();
   expect(await readdir(f.scratchRoot)).toEqual([]);
   f.ready.mockReturnValue(false);
+  const availability = await f.api
+    .get(`/api/v1/channels/${f.general.id}/uploads`)
+    .set('Cookie', f.host.cookie)
+    .expect(200);
+  expect(availability.body.data).toEqual({ ready: false });
   await f.api.get('/health/uploads').expect(503);
   await f.upload(uploadId(), Buffer.from('text'), 'doc.txt', 'text/plain').expect(503);
 });
@@ -516,7 +675,7 @@ it('stops the multipart writer and cleans scratch when the HTTP client disconnec
 });
 
 it.runIf(process.env.COLEARNIA_UPLOAD_TEST_BUCKET !== undefined)(
-  'stores and removes a synthetic product upload in an explicitly designated private R2 test bucket',
+  'uploads, binds and removes a synthetic attachment in an explicitly designated private R2 test bucket',
   async () => {
     const r2 = loadR2Config();
     expect(r2.bucket).toBe(process.env.COLEARNIA_UPLOAD_TEST_BUCKET);
@@ -525,7 +684,7 @@ it.runIf(process.env.COLEARNIA_UPLOAD_TEST_BUCKET !== undefined)(
     if (!account || !token) throw new Error('The private R2 test needs its privacy token');
     await verifyPrivateUploadBucket(account, r2.bucket, token, AbortSignal.timeout(5000));
     const storage = createR2Storage(r2);
-    const f = await fixture(storage, r2.bucket);
+    const f = await fixture(storage, r2.bucket, true);
     const id = uploadId();
     const body = Buffer.from('Synthetic upload through the authenticated product route.');
     try {
@@ -543,11 +702,29 @@ it.runIf(process.env.COLEARNIA_UPLOAD_TEST_BUCKET !== undefined)(
         }),
       );
       expect(Buffer.concat(read)).toEqual(body);
+      const result = await f
+        .send({
+          clientMessageId: randomUUID(),
+          text: 'Synthetic R2 attachment bind',
+          attachmentIds: [row!._id.toHexString()],
+        })
+        .expect(201);
+      expect(
+        textMessageSendResponseSchema.parse(result.body).data.message.attachments,
+      ).toHaveLength(1);
+      expect(await f.files.findOne({ uploadId: id })).toMatchObject({ state: 'READY' });
     } finally {
       try {
         await f.files.updateOne(
           { uploadId: id },
-          { $set: { expiresAt: new Date(0), cleanupAfter: new Date(0) } },
+          {
+            $set: {
+              state: 'DELETE_PENDING',
+              binding: null,
+              expiresAt: new Date(0),
+              cleanupAfter: new Date(0),
+            },
+          },
         );
         await f.service.sweep();
         expect(await f.files.findOne({ uploadId: id })).toBeNull();

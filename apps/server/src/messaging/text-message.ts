@@ -1,14 +1,19 @@
-import { createHash } from 'node:crypto';
 import { mongo, Schema, Types } from 'mongoose';
 import { setTimeout as wait } from 'node:timers/promises';
 import type { ClientSession, Connection } from 'mongoose';
-import { textHistoryMaxLimit, textMessageSendBodySchema } from '@colearnia/contracts';
+import {
+  textAttachmentSchema,
+  textHistoryMaxLimit,
+  textMessageSendBodySchema,
+} from '@colearnia/contracts';
+import type { TextHistoryMessage } from '@colearnia/contracts';
 import type { IndexRequirement } from '../lib/database-preflight.js';
 import { authModels } from '../auth/models.js';
 import { DatabaseDeadlineError, databaseQueryOptions } from '../lib/database.js';
 import type { createDatabase, DatabaseDeadline, RecoverCommit } from '../lib/database.js';
 import { conversationModel } from './conversation.js';
 import type { TextSendLedger, TextSendScope } from './text-send-ledger.js';
+import { textSendFingerprint } from './text-send-ledger.js';
 
 export const textMessageIndexes = [
   {
@@ -33,6 +38,15 @@ export const textSyncIndexes = [
 ] as const satisfies readonly IndexRequirement[];
 
 const bodySchema = textMessageSendBodySchema.omit({ rootMessageId: true });
+const attachmentSchema = new Schema(
+  {
+    fileId: { type: String, required: true },
+    originalName: { type: String, required: true },
+    mimeType: { type: String, required: true, enum: textAttachmentSchema.shape.mimeType.options },
+    byteSize: { type: Number, required: true },
+  },
+  { _id: false },
+);
 const schema = new Schema(
   {
     conversationId: { type: Schema.Types.ObjectId, required: true },
@@ -41,6 +55,7 @@ const schema = new Schema(
     text: { type: String, required: true },
     rootMessageId: { type: Schema.Types.ObjectId, default: null, immutable: true },
     attachmentIds: { type: [Schema.Types.ObjectId], default: [] },
+    attachments: { type: [attachmentSchema], default: undefined },
     replyCount: { type: Number, default: 0, min: 0, validate: Number.isSafeInteger },
     commitSeq: { type: Number, min: 1, validate: Number.isSafeInteger },
     createdAt: { type: Date, required: true, immutable: true },
@@ -49,15 +64,27 @@ const schema = new Schema(
 );
 
 schema.pre('validate', function () {
-  const result = bodySchema.safeParse({ clientMessageId: this.clientMessageId, text: this.text });
+  const ids = this.attachmentIds?.map((id) => id.toHexString()) ?? [];
+  const result = bodySchema.safeParse({
+    clientMessageId: this.clientMessageId,
+    text: this.text,
+    ...(ids.length > 0 && { attachmentIds: ids }),
+  });
   if (result.success) {
     this.clientMessageId = result.data.clientMessageId;
   } else {
     for (const issue of result.error.issues) this.invalidate(String(issue.path[0]), issue.message);
   }
   if (this.rootMessageId !== null) this.invalidate('rootMessageId', 'Expected a root message');
-  if (!Array.isArray(this.attachmentIds) || this.attachmentIds.length) {
-    this.invalidate('attachmentIds', 'Expected an empty attachment list');
+  const attachments = this.toObject().attachments ?? [];
+  if (
+    ids.length !== attachments.length ||
+    attachments.some(
+      (attachment, index) =>
+        attachment.fileId !== ids[index] || !textAttachmentSchema.safeParse(attachment).success,
+    )
+  ) {
+    this.invalidate('attachmentIds', 'Attachment metadata must match the ordered file IDs');
   }
 });
 for (const index of [...textMessageIndexes, ...textSyncIndexes]) {
@@ -136,7 +163,7 @@ export function createTextMessageRepository(
         rootMessageId: null,
         commitSeq: { $gt: after, $lte: through },
       })
-        .select('_id senderId clientMessageId text createdAt replyCount commitSeq')
+        .select('_id senderId clientMessageId text attachments createdAt replyCount commitSeq')
         .sort({ commitSeq: 1 })
         .limit(limit + 1)
         .readConcern('majority')
@@ -150,6 +177,13 @@ export function createTextMessageRepository(
         senderId: Types.ObjectId;
         clientMessageId: string;
         text: string;
+        attachmentIds?: readonly string[] | undefined;
+        bindAttachments?: (
+          fileIds: readonly string[],
+          id: Types.ObjectId,
+          session: ClientSession,
+          remaining: DatabaseDeadline,
+        ) => Promise<NonNullable<TextHistoryMessage['attachments']>>;
         createdAt: Date;
         fenceAuthSessionId?: string;
         sendScope?: TextSendScope;
@@ -157,13 +191,18 @@ export function createTextMessageRepository(
       remaining?: DatabaseDeadline,
     ) {
       const { conversationId, senderId, createdAt } = input;
-      const { clientMessageId, text } = bodySchema.parse({
+      const {
+        clientMessageId,
+        text,
+        attachmentIds = [],
+      } = bodySchema.parse({
         clientMessageId: input.clientMessageId,
         text: input.text,
+        attachmentIds: input.attachmentIds,
       });
       const key = conversationId.toString();
       const sender = senderId.toString();
-      const fingerprint = recovery && createHash('sha256').update(text).digest('hex');
+      const fingerprint = recovery && textSendFingerprint(text, attachmentIds);
       const findReceipt = (receiptId: Types.ObjectId, deadline: DatabaseDeadline) =>
         Message.findOne({ _id: receiptId, conversationId, senderId, clientMessageId })
           .readConcern('majority')
@@ -211,6 +250,7 @@ export function createTextMessageRepository(
           },
           text,
           remaining,
+          attachmentIds,
         );
       }
       const scope = { _id: conversationId, kind: 'CHANNEL', closedAt: null };
@@ -229,8 +269,10 @@ export function createTextMessageRepository(
           .setOptions(databaseQueryOptions(queryTime))
           .lean();
         if (existing) {
+          const existingFiles = existing.attachmentIds ?? [];
           return existing.rootMessageId == null &&
-            (existing.attachmentIds?.length ?? 0) === 0 &&
+            existingFiles.length === attachmentIds.length &&
+            existingFiles.every((fileId, index) => fileId.toHexString() === attachmentIds[index]) &&
             existing.text === text
             ? ({ outcome: 'existing', message: existing } as const)
             : ({ outcome: 'conflict' } as const);
@@ -265,12 +307,19 @@ export function createTextMessageRepository(
             ...databaseQueryOptions(queryTime),
           },
         ).orFail();
+        let attachments: TextHistoryMessage['attachments'];
+        if (attachmentIds.length) {
+          if (!input.bindAttachments) throw new Error('Attachment binding is required');
+          attachments = await input.bindAttachments(attachmentIds, id, session, queryTime);
+        }
         const message = new Message({
           _id: id,
           conversationId,
           senderId,
           clientMessageId,
           text,
+          attachmentIds,
+          attachments,
           createdAt,
           commitSeq: updated.lastMessageCommitSeq,
         });
@@ -370,7 +419,7 @@ export function createTextMessageRepository(
           ],
         }),
       })
-        .select('_id senderId clientMessageId text createdAt replyCount commitSeq')
+        .select('_id senderId clientMessageId text attachments createdAt replyCount commitSeq')
         .sort({ createdAt: -1, _id: -1 })
         .limit(limit + 1)
         .readConcern('majority')

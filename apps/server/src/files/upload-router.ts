@@ -31,8 +31,13 @@ function sendFailure(res: AuthResponse, error: unknown) {
 export function createUploadRouter(
   auth: ReturnType<typeof createHttpAuth>,
   service: () => ReturnType<typeof createUploadService> | undefined,
+  ready: () => boolean,
 ) {
   const router = Router();
+  router.get('/:channelId/uploads', auth.requireAuth, (_req, res: AuthResponse) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ data: { ready: ready() }, requestId: res.locals.requestId });
+  });
   const url = '/:channelId/uploads/:uploadId';
   router.get(url, auth.requireAuth, async (req, res: AuthResponse) => {
     const actor = requireVerifiedSession(res)?.context;
