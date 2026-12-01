@@ -1,3 +1,5 @@
+import { createInvitationService } from '../src/workspaces/invitation-service.js';
+import type { InvitationKeys } from '../src/workspaces/invitation-crypto.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createWorker } from 'mediasoup';
 export { discussionCommandAckSchema, sessionEligibilityAckSchema } from '@colearnia/contracts';
@@ -160,6 +162,7 @@ export async function setup(
     productionRuntime?: boolean;
     text?: boolean;
     members?: boolean;
+    invitations?: InvitationKeys;
     textHistoryLeaseMs?: number;
     textSendLedger?: TextSendLedger;
     bindAttachments?: NonNullable<Parameters<typeof createTextService>[12]>;
@@ -212,6 +215,15 @@ export async function setup(
         cursorSecret: config.SESSION_SECRET!,
       })
     : undefined;
+  const invitations = options.invitations
+    ? createInvitationService({
+        database,
+        coordinator,
+        access,
+        indexesReady: () => true,
+        keys: options.invitations,
+      })
+    : undefined;
   const workspaces = options.text
     ? createWorkspaceRouter(
         httpAuth,
@@ -219,6 +231,7 @@ export async function setup(
         access,
         createChannelCreator(creation),
         members,
+        invitations,
       )
     : undefined;
   const textHandler = {
@@ -422,6 +435,18 @@ export async function setup(
     transports.attach(liveSocket);
     bootstrap.attachSocket(liveSocket, readAuth);
   });
+  if (invitations) {
+    const { Invitation } = workspaceModels(database.connection);
+    await Invitation.createCollection();
+    await Invitation.createIndexes();
+    await database.connection.db!.command({
+      collMod: 'invitations',
+      validator: workspaceCollectionValidators.invitations,
+      validationLevel: 'strict',
+      validationAction: 'error',
+    });
+    await invitations.start();
+  }
   if (members) {
     await database.connection.db!.command({
       collMod: 'memberships',

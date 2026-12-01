@@ -1,3 +1,4 @@
+import { WorkspaceAdministration } from '../workspaces/WorkspaceAdministration';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -11,7 +12,6 @@ import type {
   WorkspaceSummary,
 } from '@colearnia/contracts';
 import { WorkspaceShell } from '../workspaces/WorkspaceShell';
-import { WorkspaceMembers } from '../workspaces/WorkspaceMembers';
 import { WorkspaceIcon } from '../workspaces/WorkspaceIcon';
 import type { WorkspacePanel } from '../workspaces/shell-contract';
 import { sessionKey, sessionOptions } from '../auth/session';
@@ -334,12 +334,13 @@ export function ChannelWorkspace({
       }
       chatPanel={selectedPanel}
       membersPanel={
-        <WorkspaceMembers
+        <WorkspaceAdministration
           key={`${userId}:${expiresAt}:${workspace.id}`}
           workspaceId={workspace.id}
           workspaceName={workspace.name}
           userId={userId}
           expiresAt={expiresAt}
+          canManage={canManage}
           onAccessLost={() => onAccessLost('Quyền Workspace đã thay đổi.')}
         />
       }

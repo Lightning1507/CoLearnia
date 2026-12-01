@@ -139,6 +139,16 @@ const encryptedTokenSchema = new Schema(
   },
   { _id: false, strict: 'throw' },
 );
+const invitationReceiptSchema = new Schema(
+  {
+    operationId: encoded('^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}' + end),
+    actorUserId: { ...reference },
+    fingerprint: encoded(hashPattern),
+    action: { type: String, enum: ['CREATE', 'DISABLE', 'ROTATE'], required: true },
+    resultRevision: integer(0),
+  },
+  { _id: false, strict: 'throw' },
+);
 const invitationSchema = new Schema(
   {
     workspaceId: { ...reference, immutable: true },
@@ -146,6 +156,7 @@ const invitationSchema = new Schema(
     tokenHash: { ...encoded(hashPattern), select: false },
     encryptedToken: { type: encryptedTokenSchema, required: true, select: false },
     enabled: { type: Boolean, required: true, default: true, cast: false },
+    receipt: { type: invitationReceiptSchema, default: undefined, select: false },
     revision: { ...integer(0), default: 0 },
   },
   { collection: 'invitations', strict: 'throw', timestamps: true, versionKey: false },
@@ -153,6 +164,7 @@ const invitationSchema = new Schema(
 function redactInvitation(_document: unknown, value: Record<string, unknown>) {
   delete value.tokenHash;
   delete value.encryptedToken;
+  delete value.receipt;
   return value;
 }
 invitationSchema.set('toJSON', { transform: redactInvitation });
@@ -299,6 +311,20 @@ export const workspaceCollectionValidators = {
             iv: encodedProperty(bytes12),
             ciphertext: encodedProperty(bytes32),
             authTag: encodedProperty(bytes16),
+          },
+        },
+        receipt: {
+          bsonType: 'object',
+          additionalProperties: false,
+          required: ['operationId', 'actorUserId', 'fingerprint', 'action', 'resultRevision'],
+          properties: {
+            operationId: encodedProperty(
+              '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}' + end,
+            ),
+            actorUserId: objectId,
+            fingerprint: encodedProperty(hashPattern),
+            action: { enum: ['CREATE', 'DISABLE', 'ROTATE'] },
+            resultRevision: safeInteger(0),
           },
         },
         enabled: { bsonType: 'bool' },

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { io } from 'socket.io-client';
 import { textConversationSubscribeAckSchema } from '@colearnia/contracts';
@@ -49,6 +49,15 @@ async function checkApplication(sendEnabled: boolean) {
     validationLevel: 'strict',
     validationAction: 'error',
   });
+  const { Invitation } = workspaceModels(database.connection);
+  await Invitation.createCollection();
+  await Invitation.createIndexes();
+  await db.command({
+    collMod: 'invitations',
+    validator: workspaceCollectionValidators.invitations,
+    validationLevel: 'strict',
+    validationAction: 'error',
+  });
   if (sendEnabled) {
     const { collection, name, key, unique } = textSendLedgerIndex;
     await db.createCollection(collection);
@@ -82,6 +91,10 @@ async function checkApplication(sendEnabled: boolean) {
       PORT: String(port),
       APP_ORIGIN: origin,
       SESSION_SECRET: config.SESSION_SECRET!,
+      INVITATION_ACTIVE_KEY_ID: 'main-entry-test',
+      INVITATION_KEYS_JSON: JSON.stringify({
+        'main-entry-test': randomBytes(32).toString('base64url'),
+      }),
       MONGO_URI: database.connection.getClient().options.hosts.length
         ? `mongodb://127.0.0.1:${process.env.COLEARNIA_DB_TEST_PORT ?? '27017'}/${database.connection.name}?replicaSet=rs0&directConnection=true`
         : '',
@@ -157,6 +170,19 @@ async function checkApplication(sendEnabled: boolean) {
     .send({ requestId: randomUUID(), name: 'TEXT entry integration' })
     .expect(201);
   const workspaceId = workspace.body.data.id;
+  const invitationPath = `/api/v1/workspaces/${workspaceId}/invitations`;
+  const invitation = await http
+    .post(invitationPath)
+    .set('Origin', origin)
+    .set('Cookie', f.host.cookie)
+    .set('X-CSRF-Token', f.host.data.csrfToken)
+    .send({ operationId: randomUUID() })
+    .expect(200);
+  expect(invitation.body.data.status).toBe('confirmed');
+  expect(invitation.body.data.current.status).toBe('enabled');
+  const invitationRead = await http.get(invitationPath).set('Cookie', f.host.cookie).expect(200);
+  expect(invitationRead.body.data.token).toBe(invitation.body.data.current.token);
+
   const members = await http
     .get(`/api/v1/workspaces/${workspaceId}/members`)
     .set('Cookie', f.host.cookie)
