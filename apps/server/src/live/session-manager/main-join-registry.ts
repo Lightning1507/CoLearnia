@@ -2577,12 +2577,15 @@ export function createMainJoinRegistry(options: {
                     continue;
                   const existing = captured.find((value) => value.owner === owner);
                   if (existing) continue;
+                  if (
+                    room.state.hostParticipantId === participant.participantId ||
+                    hostTransfers.isPreviousHost(room, participant)
+                  )
+                    loseHost(room, participant);
                   hostTransfers.detach(participant);
                   activities.detach(participant);
                   discussion.detach(room, participant);
                   participant.blocked = true;
-                  if (room.state.hostParticipantId === participant.participantId)
-                    loseHost(room, participant);
                   room.shareLeases.closeFor(
                     {
                       session: room.state,

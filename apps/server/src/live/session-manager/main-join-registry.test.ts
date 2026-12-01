@@ -728,58 +728,69 @@ describe('automatic host succession through MAIN registry', () => {
     expect((await f.state(b)).viewer.role).toBe('HOST');
     expect((await f.resume(a)).viewer.role).toBe('HOST');
   });
-  it('keeps disconnect cleanup attached when the old host disconnects during official transfer', async () => {
-    const f = await fixture(2),
-      a = f.peers[0]!,
-      b = f.peers[1]!;
-    const snapshot = await f.state(a);
-    const held = deferred<SessionCleanupResult>();
-    f.board.mockImplementationOnce(() => held.promise);
-    const transfer = f.registry.transferHost(a.binding, {
-      sessionId: snapshot.sessionId,
-      epoch: snapshot.epoch,
-      callGeneration: a.joined.ack.data.result.callGeneration,
-      requestId: randomUUID(),
-      expectedPolicyRevision: snapshot.policyRevision,
-      payload: { targetParticipantId: b.joined.ack.data.result.participantId },
-    });
-    await vi.waitFor(() => expect(f.board).toHaveBeenCalled());
-    const roleRequest = f.board.mock.calls[0]![0];
-    expect(roleRequest.target.type).toBe('HOST_ROLE');
-    f.media.mockImplementation((r) =>
-      r.target.type === 'PARTICIPANT'
-        ? {
-            ...cleanupAck(r),
-            outcome: {
-              permissionRevoked: false,
-              pendingInvalidated: false,
-              cleanupPending: true,
-              errorCode: 'DEPENDENCY_UNAVAILABLE',
-              retryable: false,
-            },
-          }
-        : cleanupAck(r),
-    );
-    await f.drop(a);
-    held.resolve(cleanupAck(roleRequest));
-    await transfer;
-    await f.registry.sweepExpired();
-    await f.registry.sweepExpired();
-    expect((await f.state(b)).hostParticipantId).toBeNull();
-    const writes = f.repository.changeHost.mock.calls.length;
-    f.media.mockImplementation(cleanupAck);
-    await f.registry.sweepExpired();
-    expect((await f.state(b)).viewer.role).toBe('HOST');
-    expect(f.repository.changeHost.mock.calls.length).toBeGreaterThan(writes);
-    expect(
-      f.media.mock.calls
-        .filter(([r]) => r.target.type === 'PARTICIPANT')
-        .every(
-          ([r]) =>
-            'callGeneration' in r && r.callGeneration === a.joined.ack.data.result.callGeneration,
-        ),
-    ).toBe(true);
-  }, 15000);
+  it.each(['disconnect', 'revoke'] as const)(
+    'keeps full old-host cleanup attached during official transfer after %s',
+    async (loss) => {
+      const f = await fixture(2),
+        a = f.peers[0]!,
+        b = f.peers[1]!;
+      const snapshot = await f.state(a);
+      const held = deferred<SessionCleanupResult>();
+      f.board.mockImplementationOnce(() => held.promise);
+      const transfer = f.registry.transferHost(a.binding, {
+        sessionId: snapshot.sessionId,
+        epoch: snapshot.epoch,
+        callGeneration: a.joined.ack.data.result.callGeneration,
+        requestId: randomUUID(),
+        expectedPolicyRevision: snapshot.policyRevision,
+        payload: { targetParticipantId: b.joined.ack.data.result.participantId },
+      });
+      await vi.waitFor(() => expect(f.board).toHaveBeenCalled());
+      const roleRequest = f.board.mock.calls[0]![0];
+      expect(roleRequest.target.type).toBe('HOST_ROLE');
+      f.media.mockImplementation((r) =>
+        r.target.type === 'PARTICIPANT'
+          ? {
+              ...cleanupAck(r),
+              outcome: {
+                permissionRevoked: false,
+                pendingInvalidated: false,
+                cleanupPending: true,
+                errorCode: 'DEPENDENCY_UNAVAILABLE',
+                retryable: false,
+              },
+            }
+          : cleanupAck(r),
+      );
+      if (loss === 'disconnect') await f.drop(a);
+      else
+        await f.registry.revoke({
+          operationId: randomUUID(),
+          kind: 'AUTH_SESSION',
+          authSessionId: a.binding.auth.authSessionId,
+          revision: 1,
+        });
+      held.resolve(cleanupAck(roleRequest));
+      await transfer;
+      await f.registry.sweepExpired();
+      await f.registry.sweepExpired();
+      expect((await f.state(b)).hostParticipantId).toBeNull();
+      const writes = f.repository.changeHost.mock.calls.length;
+      f.media.mockImplementation(cleanupAck);
+      await f.registry.sweepExpired();
+      expect((await f.state(b)).viewer.role).toBe('HOST');
+      expect(f.repository.changeHost.mock.calls.length).toBeGreaterThan(writes);
+      expect(
+        f.media.mock.calls
+          .filter(([r]) => r.target.type === 'PARTICIPANT')
+          .every(
+            ([r]) =>
+              'callGeneration' in r && r.callGeneration === a.joined.ack.data.result.callGeneration,
+          ),
+      ).toBe(true);
+    },
+    15000,
+  );
   it('keeps the grant pending while HOST_ROLE cleanup has not revoked permission', async () => {
     const f = await fixture(2),
       a = f.peers[0]!,
