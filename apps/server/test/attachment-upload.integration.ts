@@ -139,7 +139,7 @@ async function fixture(
     undefined,
     undefined,
     {
-      router: createUploadRouter(httpAuth, () => service),
+      router: createUploadRouter(httpAuth, () => service, ready),
       ready,
     },
   );
@@ -217,6 +217,11 @@ it('reserves and verifies an image, reconciles replay and denies a user outside 
     .png()
     .toBuffer();
   await f.api.get('/health/uploads').expect(200);
+  const availability = `/api/v1/channels/${f.general.id}/uploads`;
+  await f.api.get(availability).expect(401);
+  const status = await f.api.get(availability).set('Cookie', f.host.cookie).expect(200);
+  expect(status.body.data).toEqual({ ready: true });
+  expect(status.headers['cache-control']).toBe('no-store');
   const result = await f.upload(id, png, 'hello.png', 'image/png').expect(200);
   expect(result.body.data).toMatchObject({
     uploadId: id,
@@ -393,6 +398,11 @@ it('rejects spoofed and damaged images, pixels over budget, and unconfigured adm
   expect(f.put).not.toHaveBeenCalled();
   expect(await readdir(f.scratchRoot)).toEqual([]);
   f.ready.mockReturnValue(false);
+  const availability = await f.api
+    .get(`/api/v1/channels/${f.general.id}/uploads`)
+    .set('Cookie', f.host.cookie)
+    .expect(200);
+  expect(availability.body.data).toEqual({ ready: false });
   await f.api.get('/health/uploads').expect(503);
   await f.upload(uploadId(), Buffer.from('text'), 'doc.txt', 'text/plain').expect(503);
 });

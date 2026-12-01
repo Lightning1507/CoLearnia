@@ -34,7 +34,7 @@ Server kiểm quyền kênh và hội thoại hiện hành dưới gate User/Wor
 
 ACK gửi có attachment trả `message.attachments` theo đúng thứ tự. Mỗi item chỉ có `fileId`, `originalName`, `mimeType` và `byteSize`, được chụp từ file đã bind trong transaction. History/snapshot/catch-up dùng `X-CoLearnia-Text-Attachments: 1` và socket `message.created` dùng handshake `textAttachments: true` để nhận cùng metadata. Tin cũ và client chưa opt in giữ DTO trước đây. Metadata tin nhắn không cấp quyền tải. S2-M2-03 đọc file READY đã bind và kiểm quyền hiện hành trước khi phát byte.
 
-UI tạo và giữ `uploadId` theo kênh, đối soát GET trước khi thử lại PUT, và chỉ gửi `fileId` đã nhận receipt STAGED. Bản nháp tệp giữ trong RAM theo panel, hủy request khi panel bị thu quyền hoặc đóng. Mất ACK tin nhắn giữ payload gốc trong outbox, đối soát qua event/lịch sử hoặc thử lại đúng ID. Tệp stale cần chọn lại cho intent mới.
+UI kiểm readiness trước khi cho chọn tệp. Khi upload chưa khả dụng, vẫn gửi được tin văn bản. Bản nháp giữ `uploadId` và receipt STAGED trong RAM theo scope kênh. Đóng panel hủy request đang chạy và bỏ tham chiếu byte local. Mở lại có thể tra cùng `uploadId`. Nếu server chưa có tệp và byte local đã bỏ, người dùng cần bỏ mục đó và chọn lại. Thu quyền dọn cả bản nháp tệp cùng bản nháp text. Mất ACK tin nhắn giữ payload gốc trong outbox, đối soát qua event/lịch sử hoặc thử lại đúng ID. Tệp stale cần chọn lại cho intent mới.
 
 Admission vẫn dùng các cổng TEXT send và [upload private](attachment-upload.md), gồm ledger/preflight, quota, validator/index và bucket private. Không thêm env hoặc migration. Mỗi tin giữ tối đa bốn snapshot metadata nhỏ. History opt-in dự trù thêm tối đa `4 × 1280` byte mỗi tin trong budget hiện hành.
 

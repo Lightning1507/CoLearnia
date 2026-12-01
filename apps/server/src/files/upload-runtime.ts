@@ -70,7 +70,7 @@ export function createUploadRuntime(input: {
   }
   return {
     ready,
-    router: createUploadRouter(input.httpAuth, () => service),
+    router: createUploadRouter(input.httpAuth, () => service, ready),
     bindStagedAttachmentsHeld: service?.bindStagedAttachmentsHeld,
     fence: (target: Parameters<NonNullable<typeof service>['fence']>[0]) =>
       service?.fence(target) ?? Promise.resolve(),

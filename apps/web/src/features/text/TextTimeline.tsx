@@ -56,10 +56,11 @@ export function TextTimeline({
 }) {
   const [fallbackMemory] = useState(createTextMemory);
   const conversation = memory ?? fallbackMemory;
-  const { draft, outbox } = useStore(
-    conversation.store,
-    (records) => records.get(scope) ?? emptyConversation,
-  );
+  const {
+    draft,
+    outbox,
+    attachments: attachmentDraft,
+  } = useStore(conversation.store, (records) => records.get(scope) ?? emptyConversation);
   const [messages, setMessages] = useState<TextHistoryMessage[]>([]);
   const [historyState, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const state = projection ? 'ready' : historyState;
@@ -70,7 +71,13 @@ export function TextTimeline({
   const visibleDraftNotice = useTransientNotice(draftNotice);
   const draftLength = [...draft].length;
   const composerId = useId();
-  const attachments = useTextAttachments(attachmentApi);
+  const attachments = useTextAttachments(
+    conversation,
+    scope,
+    attachmentDraft,
+    attachmentApi,
+    visible && connected && state === 'ready',
+  );
   const attachmentsReady = attachments.entries.every(({ state }) => state === 'staged');
   const input = useRef<HTMLTextAreaElement>(null);
   const history = useRef<HTMLDivElement>(null);
@@ -214,7 +221,6 @@ export function TextTimeline({
     }
     const intent = newTextIntent(draft, staged);
     conversation.update(scope, (current) => ({ draft: '', outbox: [...current.outbox, intent] }));
-    attachments.clear();
     setDraftNotice('');
     setValidation('');
     void send(intent);
@@ -407,7 +413,7 @@ export function TextTimeline({
           submit();
         }}
       >
-        {attachmentApi && (
+        {(attachmentApi || attachments.entries.length > 0) && (
           <div className="text-attachments">
             <label htmlFor={`${composerId}-files`}>Đính kèm tệp</label>
             <input
@@ -417,6 +423,7 @@ export function TextTimeline({
               disabled={
                 state !== 'ready' ||
                 !connected ||
+                attachments.availability !== 'ready' ||
                 attachments.busy ||
                 attachments.entries.length >= textAttachmentMaxCount
               }
@@ -427,11 +434,18 @@ export function TextTimeline({
                 setValidation('');
               }}
             />
+            {attachments.availability !== 'ready' && (
+              <small role="status">
+                {attachments.availability === 'checking'
+                  ? 'Đang kiểm tra trạng thái tải tệp…'
+                  : 'Tải tệp hiện chưa khả dụng.'}
+              </small>
+            )}
             {attachments.entries.length > 0 && (
               <ul className="text-attachment-list" aria-label="Tệp đã chọn">
                 {attachments.entries.map((entry) => (
                   <li key={entry.id}>
-                    <span>{entry.file.name}</span>{' '}
+                    <span>{entry.name}</span>{' '}
                     <small role="status">
                       {entry.state === 'staged'
                         ? 'Sẵn sàng gửi'
@@ -444,7 +458,9 @@ export function TextTimeline({
                     {(entry.state === 'pending' || entry.state === 'failed') && (
                       <button
                         type="button"
-                        disabled={attachments.busy || !connected}
+                        disabled={
+                          attachments.busy || !connected || attachments.availability !== 'ready'
+                        }
                         onClick={() => attachments.retry(entry)}
                       >
                         Kiểm tra lại

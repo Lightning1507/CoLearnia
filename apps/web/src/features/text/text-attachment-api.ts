@@ -25,8 +25,26 @@ function receipt(status: number, body: unknown) {
 }
 
 export function createTextAttachmentApi(base: string, channelId: string, csrfToken: string) {
-  const url = (id: string) => `${base}/channels/${encodeURIComponent(channelId)}/uploads/${id}`;
+  const uploads = `${base}/channels/${encodeURIComponent(channelId)}/uploads`;
+  const url = (id: string) => `${uploads}/${id}`;
   return {
+    async available(signal: AbortSignal) {
+      const response = await fetch(uploads, {
+        credentials: 'include',
+        cache: 'no-store',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+      });
+      const body: unknown = response.ok ? await response.json() : null;
+      return Boolean(
+        body &&
+        typeof body === 'object' &&
+        'data' in body &&
+        body.data &&
+        typeof body.data === 'object' &&
+        'ready' in body.data &&
+        body.data.ready === true,
+      );
+    },
     async check(id: string, signal: AbortSignal) {
       const response = await fetch(url(id), {
         credentials: 'include',
