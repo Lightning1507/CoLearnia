@@ -478,6 +478,8 @@ it('explicit provisioning check is read-only and apply only installs the reviewe
   const { resolve } = await import('node:path');
   const previous = structuredClone(workspaceCollectionValidators.memberships);
   delete (previous.$and[0]!.$jsonSchema!.properties as Record<string, unknown>)['memberOperation'];
+  // Historical pre-SCRUM-102 baseline predates both receipt extensions.
+  delete (previous.$and[0]!.$jsonSchema!.properties as Record<string, unknown>)['joinReceipt'];
   await db.connection.db!.command({
     collMod: 'memberships',
     validator: previous,

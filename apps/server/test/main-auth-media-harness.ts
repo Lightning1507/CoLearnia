@@ -1,3 +1,5 @@
+import { createInvitationJoinService } from '../src/workspaces/invitation-join-service.js';
+import { createInvitationJoinRouter } from '../src/workspaces/invitation-join-routes.js';
 import { createInvitationService } from '../src/workspaces/invitation-service.js';
 import type { InvitationKeys } from '../src/workspaces/invitation-crypto.js';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -225,6 +227,15 @@ export async function setup(
         keys: options.invitations,
       })
     : undefined;
+  const invitationJoins = invitations
+    ? createInvitationJoinService({
+        database,
+        coordinator,
+        barrier: revocations.barrier,
+        invitations,
+        indexesReady: () => true,
+      })
+    : undefined;
   const workspaces = options.text
     ? createWorkspaceRouter(
         httpAuth,
@@ -285,6 +296,8 @@ export async function setup(
       mediaRouter,
       textService && createTextRouter(httpAuth, textService),
       liveChannelRouter,
+      undefined,
+      invitationJoins ? createInvitationJoinRouter(httpAuth, invitationJoins) : undefined,
     ),
   );
   const io = createRealtime(
@@ -451,6 +464,13 @@ export async function setup(
       validationAction: 'error',
     });
     await invitations.start();
+    await database.connection.db!.command({
+      collMod: 'memberships',
+      validator: workspaceCollectionValidators.memberships,
+      validationLevel: 'strict',
+      validationAction: 'error',
+    });
+    await invitationJoins!.start();
   }
   if (members) {
     await database.connection.db!.command({
