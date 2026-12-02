@@ -724,10 +724,11 @@ export function createActivityLifecycle(options: {
     accept,
     finish,
     reconcileHeld,
-    async reconcile(room: Room, maintenance = false) {
+    reconcile(room: Room, maintenance = false) {
       if (!room.state.round || Date.parse(room.state.round.deadline) > options.now()) return;
-      const op = await options.run(room, (gate) => reconcileHeld(room, gate), maintenance);
-      if (op) return finish(op, maintenance);
+      return options
+        .run(room, (gate) => reconcileHeld(room, gate), maintenance)
+        .then((op) => (op ? finish(op, maintenance) : undefined));
     },
     adopt(room: Room, p: PolicyParticipant, gate: Gate) {
       gate.assertHeld();

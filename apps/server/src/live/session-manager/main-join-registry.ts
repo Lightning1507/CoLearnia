@@ -1382,7 +1382,9 @@ export function createMainJoinRegistry(options: {
     const auth = identity(rawBinding.auth);
     const owner = ownerships.get(auth.userId);
     if (!owner) fail('CONFLICT');
-    await activities.reconcile(owner.room);
+    // Keep admission synchronous when there is no due ACTIVITY round.
+    const expiry = activities.reconcile(owner.room);
+    if (expiry) await expiry;
     return run(auth, owner.room.state, async (held) => {
       const current = await authority(auth, owner.room.state, held);
       if (!allowUncertain) usable(owner.room);
@@ -1873,7 +1875,9 @@ export function createMainJoinRegistry(options: {
       const auth = identity(rawBinding.auth);
       const owner = ownerships.get(auth.userId);
       if (!owner) fail('CONFLICT');
-      await activities.reconcile(owner.room);
+      // Keep admission synchronous when there is no due ACTIVITY round.
+      const expiry = activities.reconcile(owner.room);
+      if (expiry) await expiry;
       return run(
         auth,
         { workspaceId: owner.room.state.workspaceId, channelId: owner.room.state.channelId },
@@ -3038,7 +3042,9 @@ export function createMainJoinRegistry(options: {
     ): Promise<T> {
       const owner = [...ownerships.values()].find((value) => value.binding.socketId === socketId);
       if (!owner || owner.transfer) return use({ ok: false, errorCode: 'CONFLICT' });
-      await activities.reconcile(owner.room);
+      // Keep admission synchronous when there is no due ACTIVITY round.
+      const expiry = activities.reconcile(owner.room);
+      if (expiry) await expiry;
       return run(
         owner.participant.auth,
         { workspaceId: owner.room.state.workspaceId, channelId: owner.room.state.channelId },
