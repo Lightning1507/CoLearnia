@@ -4,6 +4,10 @@ packages:
 
 saveExact: true
 strictPeerDependencies: true
+overrides:
+  'ws@>=8.0.0 <8.23.0': 8.23.1
+  # mediasoup's installer is patched below for tar 8's promise API.
+  'mediasoup>tar': 8.0.5
 allowBuilds:
   argon2: false
   mediasoup: true
@@ -14,3 +18,7 @@ allowBuilds:
 auditConfig:
   ignoreGhsas:
     - GHSA-fc5q-39xc-vjpf
+patchedDependencies:
+  mediasoup@3.32.2: patches/mediasoup@3.32.2.patch
+minimumReleaseAgeExclude:
+  - tar@8.0.5

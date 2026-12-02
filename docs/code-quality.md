@@ -28,7 +28,7 @@ Tests harness dùng repo/fixture tạm để thử nguồn thiếu, link hỏng,
 
 ### Khi nào chạy Docker smoke
 
-- Tự chạy khi thay Dockerfile, Compose, `.dockerignore`, nội dung `infra/`, package manifests/lockfile, cấu hình Node/pnpm/TypeScript, `.env.example`, script cài hooks hoặc chính cấu hình CI/bộ lọc Docker.
+- Tự chạy khi thay Dockerfile, Compose, `.dockerignore`, nội dung `infra/`, `patches/`, package manifests/lockfile, cấu hình Node/pnpm/TypeScript, `.env.example`, script cài hooks hoặc chính cấu hình CI/bộ lọc Docker.
 - PR so sánh từ điểm chung với nhánh gốc; push vào main so sánh toàn bộ khoảng commit vừa đẩy. Thay đổi chỉ ở source nghiệp vụ, giao diện hoặc tài liệu bỏ qua build Docker. Các check source và bảo mật vẫn chạy.
 - Job `Docker smoke` vẫn xuất hiện và thành công khi không cần build; lỗi xác định thay đổi sẽ làm job thất bại, không âm thầm bỏ qua.
 - Có thể chạy đầy đủ bằng GitHub Actions → CI → Run workflow, chọn nhánh cần kiểm tra. Nút này xuất hiện sau khi workflow được merge vào main.
@@ -54,6 +54,7 @@ Policy/media phải có review chéo. Chưa gán CODEOWNERS khi nhóm chưa cung
 ## Dependency và secrets
 
 - Audit kiểm cả development tools. Không tự chạy audit --fix hoặc thêm ignore rộng chỉ để check xanh.
+- `pnpm-workspace.yaml` ghim bản vá gián tiếp của `ws` và `mediasoup>tar`. Patch [mediasoup](../patches/mediasoup@3.32.2.patch) chuyển hai thao tác tạo/giải nén archive của installer sang API Promise của tar 8; giữ nguyên runtime media. Khi nâng mediasoup, kiểm upstream đã hỗ trợ tar 8 để bỏ override/patch tương ứng. Docker phải sao chép `patches/` trước `pnpm install`; thay patch cần kiểm cài worker và native media smoke, không chỉ audit.
 - Gitleaks quét lịch sử Git với output đã che giá trị. Khi phát hiện secret thật: thu hồi/rotate, không chỉ xóa dòng ở commit mới.
 - Dữ liệu mẫu trong test phải rõ là giả; với ID chỉ kiểm định dạng, ưu tiên giá trị đơn giản như `'1'.repeat(24)` thay chuỗi ngẫu nhiên dễ bị nhận nhầm là secret. Khi thêm fixture auth/token, chạy Gitleaks cùng phiên bản CI trước khi push; `pnpm check` không gồm secret scan.
 - Chỉ thêm ngoại lệ vào `.gitleaksignore` sau khi xác minh là cảnh báo nhầm, ghi lý do và dùng fingerprint chính xác của commit/file/rule/dòng; không bỏ qua toàn file test hoặc tắt rule. Quét lại toàn lịch sử và kiểm rằng cùng dữ liệu ở vị trí khác vẫn bị phát hiện.
