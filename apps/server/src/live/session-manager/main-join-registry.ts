@@ -783,6 +783,7 @@ export function createMainJoinRegistry(options: {
           owner.binding === binding &&
           participant.callGeneration === callGeneration &&
           binding.isConnected();
+        const projectedRound = room.state.round;
         try {
           await registry.withContext(
             binding.socketId,
@@ -822,8 +823,8 @@ export function createMainJoinRegistry(options: {
             ((error instanceof MainJoinError &&
               ['DEPENDENCY_UNAVAILABLE', 'SERVER_BUSY'].includes(error.code)) ||
               error instanceof CoordinationError) &&
-            room.state.round &&
-            Date.parse(room.state.round.deadline) <= clock()
+            ((projectedRound && Date.parse(projectedRound.deadline) <= clock()) ||
+              (room.state.round && Date.parse(room.state.round.deadline) <= clock()))
           ) {
             options.reportMaintenanceFailure?.('DEPENDENCY_UNAVAILABLE');
             continue;

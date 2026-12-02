@@ -17,6 +17,15 @@ beforeAll(initializeDatabase);
 afterEach(disposeFixtures);
 afterAll(closeDatabase);
 
+type ClientSocket = Awaited<ReturnType<Awaited<ReturnType<typeof setup>>['connect']>>;
+async function request(socket: ClientSocket, event: string, input: unknown, timeout = 5000) {
+  try {
+    return await socket.timeout(timeout).emitWithAck(event, input);
+  } catch (cause) {
+    throw new Error(`Socket ACK failed: ${event}; connected=${socket.connected}`, { cause });
+  }
+}
+
 async function prepared() {
   let offset = 0;
   const f = await setup({ productionRuntime: true, now: () => Date.now() + offset });
@@ -42,7 +51,7 @@ async function prepared() {
     };
     peer.socket.on('session.snapshot', receive);
     try {
-      const ack = await peer.socket.timeout(5000).emitWithAck('session.resync', {
+      const ack = await request(peer.socket, 'session.resync', {
         ...identity,
         requestId,
         callGeneration: peer.joined.result.callGeneration,
@@ -65,7 +74,7 @@ async function prepared() {
   const hostPeer = { socket: host, joined: hostJoin };
   const command = async (peer = hostPeer) => {
     const eligibility = sessionEligibilityAckSchema.parse(
-      await peer.socket.timeout(5000).emitWithAck('session.eligibility', {
+      await request(peer.socket, 'session.eligibility', {
         ...identity,
         requestId: randomUUID(),
         callGeneration: peer.joined.result.callGeneration,
@@ -81,7 +90,7 @@ async function prepared() {
     };
   };
   const saved = activityDraftAckSchema.parse(
-    await host.timeout(5000).emitWithAck('activity.draft.save', {
+    await request(host, 'activity.draft.save', {
       ...(await command()),
       payload: {
         draftId: null,
@@ -100,7 +109,7 @@ async function prepared() {
   if ('error' in saved || !saved.data.result.draft) throw new Error('Missing draft');
   const draft = saved.data.result.draft;
   const started = activityLifecycleAckSchema.parse(
-    await host.timeout(5000).emitWithAck('activity.start', {
+    await request(host, 'activity.start', {
       ...(await command()),
       payload: { draftId: draft.draftId, draftRevision: draft.draftRevision },
     }),
@@ -108,7 +117,7 @@ async function prepared() {
   expect(started).toMatchObject({ data: { status: 'completed', result: { outcome: 'STARTED' } } });
   const transport = async (peer: typeof a) => {
     const ack = mediaTransportCreateAckSchema.parse(
-      await peer.socket.timeout(5000).emitWithAck('media.transport.create', {
+      await request(peer.socket, 'media.transport.create', {
         ...(await command(peer)),
         payload: { direction: 'SEND' },
       }),
@@ -120,7 +129,7 @@ async function prepared() {
     const t = await transport(peer),
       produce = vi.spyOn(t.native, 'produce');
     const ack = mediaProducerCreateAckSchema.parse(
-      await peer.socket.timeout(5000).emitWithAck('media.producer.create', {
+      await request(peer.socket, 'media.producer.create', {
         ...(await command(peer)),
         payload: {
           transportId: t.ack.data.result.transportId,
