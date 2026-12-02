@@ -121,6 +121,7 @@ function fixture() {
     drafts,
     cleanup: { media: { revoke: media }, messaging: async (r) => ack(r), board },
     run: run as Parameters<typeof createActivityLifecycle>[0]['run'],
+    fence: run as Parameters<typeof createActivityLifecycle>[0]['fence'],
     report,
     changed() {},
     beforeMove,

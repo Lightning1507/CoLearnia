@@ -89,6 +89,7 @@ export function createActivityLifecycle(options: {
   drafts: ReturnType<typeof createActivityDrafts>;
   cleanup?: SessionTransitionAdapters | undefined;
   run<T>(room: Room, work: (gate: Gate) => T | Promise<T>, maintenance?: boolean): Promise<T>;
+  fence<T>(room: Room, work: (gate: Gate) => T, maintenance?: boolean): Promise<T>;
   changed(room: Room): void;
   beforeMove(room: Room, p: PolicyParticipant, gate: Gate): void;
   beforeExpiryMove?(room: Room, p: PolicyParticipant, gate: Gate): void;
@@ -101,7 +102,6 @@ export function createActivityLifecycle(options: {
   const rounds = new Map<Room, { epoch: string; roundId: string; actor: PolicyParticipant }>();
   const expirations = new Map<Room, Operation>();
   let stopped = false;
-  let discoveryFirst = true;
   function fail(code: CommonErrorCode): never {
     return options.fail(code);
   }
@@ -726,9 +726,13 @@ export function createActivityLifecycle(options: {
     reconcileHeld,
     reconcile(room: Room, maintenance = false) {
       if (!room.state.round || Date.parse(room.state.round.deadline) > options.now()) return;
-      return options
-        .run(room, (gate) => reconcileHeld(room, gate), maintenance)
-        .then((op) => (op ? finish(op, maintenance) : undefined));
+      return options.fence(
+        room,
+        (gate) => {
+          reconcileHeld(room, gate);
+        },
+        maintenance,
+      );
     },
     adopt(room: Room, p: PolicyParticipant, gate: Gate) {
       gate.assertHeld();
@@ -814,7 +818,7 @@ export function createActivityLifecycle(options: {
           rounds.set(room, round);
           if (deferred.has(room.state.workspaceId)) continue;
           try {
-            await options.run(room, (gate) => reconcileHeld(room, gate), true);
+            await options.fence(room, (gate) => reconcileHeld(room, gate), true);
           } catch {
             deferred.add(room.state.workspaceId);
             options.report?.('DEPENDENCY_UNAVAILABLE');
@@ -843,12 +847,8 @@ export function createActivityLifecycle(options: {
           if (performance.now() >= until) break;
         }
       }
-      // Alternate priority so slow discovery cannot starve already accepted cleanup,
-      // and slow cleanup cannot permanently prevent discovery of another due round.
-      const first = discoveryFirst;
-      discoveryFirst = !discoveryFirst;
-      if (!first) await progress();
-      if (first || performance.now() < until) await discover();
+      // Install due scope fences before any authority/adapter I/O can occupy this pass.
+      await discover();
       if (performance.now() < until) await progress();
       return deferred;
     },

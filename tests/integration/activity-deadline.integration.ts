@@ -227,9 +227,13 @@ it('the real gate invalidates an awaited native create across the deadline befor
   const native = p.f.native.at(-1)!;
   p.advance(60_000);
   // Resync reconciles at the real gate, even ahead of the next scheduler tick.
-  expect(await p.read(p.main)).toMatchObject({ phase: 'GUIDANCE', round: null });
+  expect(await p.read(p.main)).toMatchObject({ phase: 'ACTIVITY_ENDING' });
   p.f.release();
   expect(await pending).toHaveProperty('error');
   await vi.waitFor(() => expect(native.closed).toBe(true));
+  await vi.waitFor(
+    async () => expect(await p.read(p.main)).toMatchObject({ phase: 'GUIDANCE', round: null }),
+    { timeout: 6000 },
+  );
   expect(await p.read(p.a)).toMatchObject({ viewer: { scope: { type: 'MAIN' } } });
 });

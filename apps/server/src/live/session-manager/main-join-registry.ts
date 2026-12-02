@@ -1354,6 +1354,12 @@ export function createMainJoinRegistry(options: {
     now: clock,
     fail,
     changed: (room) => scheduleProjection(room as Room),
+    fence: (room, work, maintenance = false) =>
+      options.coordinator.run(
+        { workspaceId: room.state.workspaceId },
+        (held) => work(activityGate(held, room as Room)),
+        maintenance ? { noWait: true } : {},
+      ),
     run: (room, work, maintenance = false) =>
       options.coordinator.run(
         { workspaceId: room.state.workspaceId },

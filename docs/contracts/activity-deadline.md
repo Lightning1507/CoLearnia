@@ -6,6 +6,8 @@ TIMER-01 dùng `roundId/deadline` do server chốt tại start. Không có comma
 
 Deadline lượt, auth và reconnect dùng thời gian ngày giờ của server. Budget admission/đọc authority dùng `performance.now()` để đo thời gian thực đã trôi qua; đồng hồ ngày giờ thay đổi không được làm cạn hoặc gia hạn budget I/O. Deadline admission được giữ nguyên qua các lần đọc và retry trong cùng operation.
 
+Reconcile tại request chỉ cài fence và thu native GROUP dưới Workspace gate, không chờ authority I/O hay ACK cleanup GROUP. Người vốn MAIN tiếp tục đọc/dùng context trong ACTIVITY_ENDING; người đang chuyển scope chưa được cấp MAIN. Maintenance khám phá các lượt đến hạn và cài fence trước khi tiến hành đọc authority/chờ cleanup, để một Workspace đọc chậm không trì hoãn việc thu native ở Workspace khác. Gate đang bận được hoãn riêng; cùng pass không chờ lấy gate đó.
+
 | Mốc                             | Hành vi                                                                                                                                                                                                    |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Chưa đến hạn                    | ACTIVITY giữ cùng deadline cho MAIN và mọi nhóm. Người về MAIN sớm không đổi thời hạn.                                                                                                                     |
