@@ -163,6 +163,7 @@ export async function setup(
     text?: boolean;
     members?: boolean;
     heartbeatMs?: number;
+    now?: () => number;
     invitations?: InvitationKeys;
     textHistoryLeaseMs?: number;
     textSendLedger?: TextSendLedger;
@@ -357,6 +358,7 @@ export async function setup(
           createRegistry(input) {
             const value = createMainJoinRegistry({
               ...input,
+              ...(options.now ? { now: options.now } : {}),
               coordinator,
               accessRevocations: revocations,
             });

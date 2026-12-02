@@ -2,7 +2,7 @@
 
 ## Phạm vi và entry
 
-MAIN production composition gắn `activity.start`, `activity.cancel`, `activity.join` và `activity.leave` vào socket đã xác thực. Dùng cùng registry, Workspace gate, authority và cleanup adapters với DISCUSSION/media. Không tạo Workspace/channel hoặc Router riêng cho từng nhóm. UI tổ chức/tham gia nhóm thuộc SCRUM-121; scheduler tự kết thúc lượt thuộc SCRUM-130.
+MAIN production composition gắn `activity.start`, `activity.cancel`, `activity.join` và `activity.leave` vào socket đã xác thực. Dùng cùng registry, Workspace gate, authority và cleanup adapters với DISCUSSION/media. Không tạo Workspace/channel hoặc Router riêng cho từng nhóm. UI tổ chức/tham gia nhóm thuộc SCRUM-121; scheduler tự kết thúc lượt theo [contract SCRUM-130](activity-deadline.md).
 
 Start dùng [draft validator](activity-draft.md) trên cùng instance sau authority refresh. Draft chỉ là cấu hình; roster hợp lệ ở ACK save không thay kiểm tra tại start. Các thay đổi participant/scope/role/revision làm draft stale, yêu cầu host đọc và lưu lại trước khi start.
 
@@ -75,8 +75,8 @@ Phân công được giữ riêng với membership hiện diện. Resume nhận 
 
 ## Projection và bàn giao
 
-Production snapshot/event có `round: { roundId, deadline } | null` và `serverTime` chung ở top level cho MAIN và nhóm. Schema nhận thiếu hai field để đọc các snapshot đời cũ trong thời gian chuyển tiếp; runtime hiện hành luôn phát cả hai. Không lấy deadline chỉ từ viewer.scope hoặc gửi raw runtime/auth/access stamp. Khi đang STARTING/CANCELLING, UI hiển thị đang xử lý và resync; không suy deadline đang hiện thành nhóm đã được cấp quyền.
+Client khai báo `auth.sessionProjectionVersion: 2` nhận `round: { roundId, deadline } | null` và `serverTime` chung ở top level cho MAIN và nhóm. Schema mới nhận thiếu hai field để đọc server cũ; socket thiếu capability vẫn nhận định dạng cũ. Không lấy deadline chỉ từ viewer.scope hoặc gửi raw runtime/auth/access stamp. Khi đang STARTING/CANCELLING, UI hiển thị đang xử lý và resync; không suy deadline đang hiện thành nhóm đã được cấp quyền.
 
-M3 dùng schema mới để dựng countdown và gọi command/resync. Phần tự thu toàn lượt và chuyển GUIDANCE tại deadline được nghiệm thu trong SCRUM-130; bản này chỉ bảo đảm admission/policy deny nhóm quá hạn. Không tuyên bố ACTIVITY đầy đủ trước khi scheduler/consumer tương ứng hoàn tất.
+M3 dùng schema mới để dựng countdown và gọi command/resync. Phần tự thu toàn lượt và chuyển GUIDANCE tại deadline được mô tả trong SCRUM-130; mọi admission/policy vẫn deny nhóm quá hạn ngay tại gate. Không tuyên bố ACTIVITY đầy đủ trước khi consumer và gate tương ứng hoàn tất.
 
 Media closer thật đã được composition gọi qua transition. Chat/board/frame đang dùng artifact guard của domain: nếu có artifact chưa có closer thật thì giữ deny/pending; không giả lập cleanup thành công. M2/M5 nối hot/cold closer khi mở consumer của mình. Kiểm native Producer/transport và socket/DB không thay browser mic/camera, hai mạng, TURN hoặc nghiệm thu board/chat riêng tư đầu cuối.

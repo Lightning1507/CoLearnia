@@ -4,7 +4,7 @@
 
 Link mời Workspace: [quản trị link, receipt và bàn giao SCRUM-101](workspace-invitations.md) — SCRUM-100.
 
-**Vòng đời ACTIVITY (SCRUM-129):** [start/cancel, self-return/rejoin, cleanup và projection round](activity-lifecycle.md). Scheduler tự kết thúc lượt ở SCRUM-130.
+**Vòng đời ACTIVITY:** [start/cancel, self-return/rejoin và projection round (SCRUM-129)](activity-lifecycle.md); [deadline, thu scope và về MAIN (SCRUM-130)](activity-deadline.md).
 
 **Chuyển host trực tiếp (SCRUM-125):** [socket command, role cleanup, CAS và projection](host-transfer.md). Kế vị tự động tiếp tục ở SCRUM-126; UI chọn host ở SCRUM-120.
 

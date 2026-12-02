@@ -692,6 +692,7 @@ export function createMainJoinRegistry(options: {
         blockPeer(room, participant);
       }
     }
+    activities.reconcileHeld(room, activityGate(held, room));
   }
   function policyInput(owner: Ownership, current: Authority): SessionPolicyInput {
     owner.participant.currentAccess = { ...current.access };
@@ -723,6 +724,8 @@ export function createMainJoinRegistry(options: {
     usable(owner.room);
     fencePeers(owner.room, held);
     const input = policyInput(owner, current);
+    if (owner.participant.scopeTransitionPending && owner.room.state.phase === 'ACTIVITY_ENDING')
+      fail('DEPENDENCY_UNAVAILABLE');
     const cursor = createSessionProjectionCursor(input);
     if (!cursor.ok) fail(cursor.errorCode);
     cursor.cursor.projectionSequence = owner.projectionSequence ?? 0;
@@ -811,7 +814,20 @@ export function createMainJoinRegistry(options: {
               owner.projectionRevision = next.nextCursor.policyRevision;
             },
           );
-        } catch {
+        } catch (error) {
+          // Expiry can overtake a projection's bounded authority read. Leave the
+          // cursor dirty for the closing/closed projection; never turn that
+          // transient read failure into loss of an otherwise valid MAIN call.
+          if (
+            ((error instanceof MainJoinError &&
+              ['DEPENDENCY_UNAVAILABLE', 'SERVER_BUSY'].includes(error.code)) ||
+              error instanceof CoordinationError) &&
+            room.state.round &&
+            Date.parse(room.state.round.deadline) <= clock()
+          ) {
+            options.reportMaintenanceFailure?.('DEPENDENCY_UNAVAILABLE');
+            continue;
+          }
           if (current() && !participant.blocked && room.state.state === 'ACTIVE')
             options.projectionFailed?.(binding.socketId);
         }
@@ -1328,6 +1344,7 @@ export function createMainJoinRegistry(options: {
     return !!record;
   }
   const activities = createActivityLifecycle({
+    beforeExpiryMove: (_room, p) => hostTransfers.detach(p),
     report: options.reportMaintenanceFailure,
     drafts: activityDrafts,
     cleanup: options.reconnectCleanup,
@@ -1338,6 +1355,8 @@ export function createMainJoinRegistry(options: {
       options.coordinator.run(
         { workspaceId: room.state.workspaceId },
         async (held) => {
+          // Install expiry deny/native cleanup before fallible authority I/O.
+          activities.reconcileHeld(room, activityGate(held, room as Room));
           await refreshPeers(room as Room, held);
           fencePeers(room as Room, held);
           return work(activityGate(held, room as Room));
@@ -1363,6 +1382,7 @@ export function createMainJoinRegistry(options: {
     const auth = identity(rawBinding.auth);
     const owner = ownerships.get(auth.userId);
     if (!owner) fail('CONFLICT');
+    await activities.reconcile(owner.room);
     return run(auth, owner.room.state, async (held) => {
       const current = await authority(auth, owner.room.state, held);
       if (!allowUncertain) usable(owner.room);
@@ -1821,6 +1841,7 @@ export function createMainJoinRegistry(options: {
             owner.participant.access = { ...current.access };
             owner.participant.currentAccess = { ...current.access };
             hostTransfers.detach(owner.participant);
+            activities.detach(owner.participant);
             owner.participant.callGeneration = ++nextGeneration;
             delete owner.projectionSequence;
             delete owner.projectionRevision;
@@ -1852,6 +1873,7 @@ export function createMainJoinRegistry(options: {
       const auth = identity(rawBinding.auth);
       const owner = ownerships.get(auth.userId);
       if (!owner) fail('CONFLICT');
+      await activities.reconcile(owner.room);
       return run(
         auth,
         { workspaceId: owner.room.state.workspaceId, channelId: owner.room.state.channelId },
@@ -2251,6 +2273,7 @@ export function createMainJoinRegistry(options: {
               owner.participant.access = { ...current.access };
               owner.participant.currentAccess = { ...current.access };
               hostTransfers.detach(owner.participant);
+              activities.detach(owner.participant);
               owner.participant.callGeneration = ++nextGeneration;
               owner.participant.scope = { type: 'MAIN' };
               owner.participant.connected = true;
@@ -3015,6 +3038,7 @@ export function createMainJoinRegistry(options: {
     ): Promise<T> {
       const owner = [...ownerships.values()].find((value) => value.binding.socketId === socketId);
       if (!owner || owner.transfer) return use({ ok: false, errorCode: 'CONFLICT' });
+      await activities.reconcile(owner.room);
       return run(
         owner.participant.auth,
         { workspaceId: owner.room.state.workspaceId, channelId: owner.room.state.channelId },

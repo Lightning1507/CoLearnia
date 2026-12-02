@@ -48,7 +48,7 @@ type Operation = {
   room: Room;
   actor: PolicyParticipant;
   actorGeneration: number;
-  action: Exclude<ActivityAction, 'cancel'>;
+  action: Exclude<ActivityAction, 'cancel'> | 'expire';
   requestId: string;
   epoch: string;
   round: { roundId: string; deadline: string };
@@ -62,9 +62,11 @@ type Operation = {
   clean: boolean;
   expires: number;
   cursor: number;
+  prepared?: boolean;
+  cleanupTargets?: Set<string>;
   task?: Promise<Reply>;
 };
-type Outcome = 'STARTING' | 'STARTED' | 'CANCELLING' | 'CANCELLED' | 'JOINED' | 'LEFT';
+type Outcome = 'STARTING' | 'STARTED' | 'CANCELLING' | 'CANCELLED' | 'JOINED' | 'LEFT' | 'EXPIRED';
 type Reply = {
   requestId: string;
   data: {
@@ -89,13 +91,17 @@ export function createActivityLifecycle(options: {
   run<T>(room: Room, work: (gate: Gate) => T | Promise<T>, maintenance?: boolean): Promise<T>;
   changed(room: Room): void;
   beforeMove(room: Room, p: PolicyParticipant, gate: Gate): void;
+  beforeExpiryMove?(room: Room, p: PolicyParticipant, gate: Gate): void;
   report?: ((code: 'DEPENDENCY_UNAVAILABLE') => void) | undefined;
 }) {
   const records = new Map<string, Replay>(),
     active = new Map<Room, Operation>();
   const tokens = new WeakMap<PolicyParticipant, Operation>();
   const assignments = new Map<Room, { roundId: string; entries: Assignment[] }>();
+  const rounds = new Map<Room, { epoch: string; roundId: string; actor: PolicyParticipant }>();
+  const expirations = new Map<Room, Operation>();
   let stopped = false;
+  let discoveryFirst = true;
   function fail(code: CommonErrorCode): never {
     return options.fail(code);
   }
@@ -105,11 +111,27 @@ export function createActivityLifecycle(options: {
     options.changed(room);
   }
   function prune() {
+    for (const [room, round] of rounds)
+      if (
+        room.state.state !== 'ACTIVE' ||
+        room.state.epoch !== round.epoch ||
+        room.state.round?.roundId !== round.roundId
+      ) {
+        rounds.delete(room);
+        expirations.delete(room);
+      }
     for (const [key, { op }] of records)
       if (op.completed && op.clean && op.expires <= options.now()) records.delete(key);
     for (const [room, stored] of assignments)
       if (room.state.state !== 'ACTIVE' || room.state.round?.roundId !== stored.roundId)
         assignments.delete(room);
+  }
+  function rotate(op: Operation) {
+    for (const [key, replay] of [...records])
+      if (replay.op === op) {
+        records.delete(key);
+        records.set(key, replay);
+      }
   }
   function reply(op: Operation): Reply {
     return {
@@ -119,17 +141,20 @@ export function createActivityLifecycle(options: {
         result: {
           round: { ...op.round },
           serverTime: new Date(options.now()).toISOString(),
-          outcome: op.cancelling
-            ? op.completed
-              ? 'CANCELLED'
-              : 'CANCELLING'
-            : op.action === 'start'
-              ? op.completed
-                ? 'STARTED'
-                : 'STARTING'
-              : op.action === 'join'
-                ? 'JOINED'
-                : 'LEFT',
+          outcome:
+            op.action === 'expire'
+              ? 'EXPIRED'
+              : op.cancelling
+                ? op.completed
+                  ? 'CANCELLED'
+                  : 'CANCELLING'
+                : op.action === 'start'
+                  ? op.completed
+                    ? 'STARTED'
+                    : 'STARTING'
+                  : op.action === 'join'
+                    ? 'JOINED'
+                    : 'LEFT',
           policyRevision: op.room.state.policyRevision,
           cleanupPending: !op.clean,
         },
@@ -165,6 +190,9 @@ export function createActivityLifecycle(options: {
       target.type === 'SCOPE'
         ? { ...base, target }
         : { ...base, target, callGeneration: p!.callGeneration };
+    const key = JSON.stringify([target, p?.callGeneration]);
+    op.cleanupTargets ??= new Set();
+    if (op.cleanupTargets.has(key)) return;
     op.handles.push(
       beginSessionTransition(
         request,
@@ -173,6 +201,7 @@ export function createActivityLifecycle(options: {
         { userId: op.actor.auth.userId, timing: createSessionTransitionTiming() },
       ),
     );
+    op.cleanupTargets.add(key);
   }
   function move(
     op: Operation,
@@ -243,6 +272,7 @@ export function createActivityLifecycle(options: {
           ? activityCancelInputSchema
           : activityMembershipInputSchema
     ).parse(raw);
+    reconcileHeld(room, gate);
     prune();
     const key = JSON.stringify([
       room.state.sessionId,
@@ -392,6 +422,7 @@ export function createActivityLifecycle(options: {
         fail('CONFLICT');
       records.set(key, { command, op });
       active.set(room, op);
+      rounds.set(room, { epoch: room.state.epoch, roundId: round.roundId, actor });
       room.state.phase = 'ACTIVITY_STARTING';
       room.state.round = round;
       for (const g of op.closing) g.state = 'CLOSING';
@@ -419,6 +450,128 @@ export function createActivityLifecycle(options: {
     bump(room);
     return op;
   }
+  // Called under the same Workspace gate as permission checks, including between
+  // cleanup awaits. The existing runtime sweep is the scheduler; no client timer.
+  function reconcileHeld(room: Room, gate: Gate): Operation | undefined {
+    gate.assertHeld();
+    const round = room.state.round;
+    if (
+      stopped ||
+      room.state.state !== 'ACTIVE' ||
+      !round ||
+      Date.parse(round.deadline) > options.now()
+    )
+      return;
+    const starting = active.get(room);
+    if (starting?.action === 'start' && !starting.completed) {
+      cancel(starting, gate);
+      return starting;
+    }
+    let op = expirations.get(room);
+    if (op && (op.epoch !== room.state.epoch || op.round.roundId !== round.roundId)) return;
+    if (!op) {
+      if (room.state.phase !== 'ACTIVITY') return;
+      const tracked = rounds.get(room);
+      if (!tracked || tracked.epoch !== room.state.epoch || tracked.roundId !== round.roundId)
+        return;
+      if (!options.cleanup) fail('DEPENDENCY_UNAVAILABLE');
+      const groups = [...room.state.groups.values()].filter(
+        (g) => g.mode === 'ACTIVITY' && g.roundId === round.roundId,
+      ) as PolicyGroup[];
+      if (
+        room.state.policyRevision > Number.MAX_SAFE_INTEGER - room.state.participants.size - 4 ||
+        [...room.state.participants.values()].some(
+          (p) =>
+            ((p.scope.type === 'GROUP' &&
+              groups.some(
+                (g) => g.groupId === (p.scope.type === 'GROUP' ? p.scope.groupId : ''),
+              )) ||
+              tokens.get(p as PolicyParticipant)?.round.roundId === round.roundId) &&
+            p.audienceEpoch >= Number.MAX_SAFE_INTEGER,
+        )
+      )
+        fail('SERVER_BUSY');
+      op = {
+        room,
+        actor: tracked.actor,
+        actorGeneration: tracked.actor.callGeneration,
+        action: 'expire',
+        requestId: randomUUID(),
+        epoch: room.state.epoch,
+        round: { ...round },
+        groups: [],
+        closing: groups,
+        moves: [],
+        handles: [],
+        cancelling: false,
+        startFailed: false,
+        completed: false,
+        clean: false,
+        expires: Infinity,
+        cursor: 0,
+        prepared: false,
+      };
+      // Retain old mandatory handles before taking ownership of pending moves.
+      for (const prior of new Set([...records.values()].map((r) => r.op)))
+        if (
+          prior.room === room &&
+          prior.epoch === op.epoch &&
+          prior.round.roundId === round.roundId &&
+          !prior.completed
+        )
+          op.handles.push(...prior.handles);
+      expirations.set(room, op);
+      active.set(room, op);
+      records.set(`expire:${room.state.sessionId}:${op.epoch}:${round.roundId}`, {
+        command: 'expire',
+        op,
+      });
+      room.state.phase = 'ACTIVITY_ENDING';
+      room.state.helpingGroupId = null;
+      for (const g of groups) g.state = 'CLOSING';
+      assignments.delete(room);
+      bump(room);
+    }
+    if (op.prepared || op.completed) return op;
+    for (const g of op.closing)
+      begin(op, { type: 'SCOPE', scope: { type: 'GROUP', groupId: g.groupId } }, gate);
+    for (const p of room.state.participants.values()) {
+      const peer = p as PolicyParticipant,
+        previous = tokens.get(peer);
+      const inGroup =
+        peer.scope.type === 'GROUP' &&
+        op.closing.some(
+          (g) => g.groupId === (peer.scope.type === 'GROUP' ? peer.scope.groupId : ''),
+        );
+      const pending =
+        previous &&
+        previous !== op &&
+        previous.room === room &&
+        previous.epoch === op.epoch &&
+        previous.round.roundId === round.roundId;
+      if (previous === op) {
+        if (
+          op.moves.some(
+            (m) =>
+              m.p === peer &&
+              m.generation === peer.callGeneration &&
+              m.audience === peer.audienceEpoch,
+          )
+        )
+          options.beforeMove(room, peer, gate);
+        continue;
+      }
+      if (!inGroup && !pending) continue;
+      if (pending) {
+        tokens.delete(peer);
+        delete peer.scopeTransitionPending;
+      }
+      options.beforeExpiryMove?.(room, peer, gate);
+      move(op, peer, { type: 'MAIN' }, gate);
+    }
+    op.prepared = true;
+    return op;
+  }
   async function finish(op: Operation, maintenance = false): Promise<Reply> {
     if (op.completed && op.clean) return reply(op);
     if (op.task) return op.task;
@@ -426,6 +579,7 @@ export function createActivityLifecycle(options: {
       await options.run(
         op.room,
         (gate) => {
+          reconcileHeld(op.room, gate);
           // Inspect before retry: successful cleanup must never erase a failed start.
           if (
             op.action === 'start' &&
@@ -460,6 +614,8 @@ export function createActivityLifecycle(options: {
       return options.run(
         op.room,
         (gate) => {
+          reconcileHeld(op.room, gate);
+          if (op.action === 'expire' && !op.prepared) return reply(op);
           if (
             op.action === 'start' &&
             !op.cancelling &&
@@ -508,7 +664,7 @@ export function createActivityLifecycle(options: {
             cancel(op, gate);
             return reply(op);
           }
-          if (op.action !== 'start' && !valid) op.cancelling = true;
+          if (op.action !== 'start' && op.action !== 'expire' && !valid) op.cancelling = true;
           for (const m of op.moves) {
             if (
               tokens.get(m.p) !== op ||
@@ -544,6 +700,13 @@ export function createActivityLifecycle(options: {
                 ),
               });
           }
+          if (op.action === 'expire' && live) {
+            op.room.state.phase = 'GUIDANCE';
+            op.room.state.round = null;
+            assignments.delete(op.room);
+            rounds.delete(op.room);
+            expirations.delete(op.room);
+          }
           op.completed = true;
           op.expires = op.clean ? options.now() + 60_000 : Infinity;
           if (active.get(op.room) === op) active.delete(op.room);
@@ -560,6 +723,12 @@ export function createActivityLifecycle(options: {
   return {
     accept,
     finish,
+    reconcileHeld,
+    async reconcile(room: Room, maintenance = false) {
+      if (!room.state.round || Date.parse(room.state.round.deadline) > options.now()) return;
+      const op = await options.run(room, (gate) => reconcileHeld(room, gate), maintenance);
+      if (op) return finish(op, maintenance);
+    },
     adopt(room: Room, p: PolicyParticipant, gate: Gate) {
       gate.assertHeld();
       prune();
@@ -629,30 +798,57 @@ export function createActivityLifecycle(options: {
       prune();
       const deferred = new Set<string>();
       const until = performance.now() + sessionControlBudget.cleanupAttemptTimeoutMs;
-      const operations = [...new Set([...records.values()].map((r) => r.op))]
-        .filter((op) => !op.completed || !op.clean)
-        .slice(0, 8);
-      for (const op of operations) {
-        if (deferred.has(op.room.state.workspaceId)) continue;
-        try {
-          await finish(op, true);
-        } catch (e) {
-          if (e instanceof CoordinationError && ['BUSY', 'TIMEOUT'].includes(e.code))
-            deferred.add(op.room.state.workspaceId);
-          else {
-            deferred.add(op.room.state.workspaceId);
+      const visited = new Set<Operation>();
+      async function discover() {
+        for (const [room, round] of [...rounds]
+          .filter(
+            ([room]) =>
+              !expirations.has(room) &&
+              room.state.phase !== 'ACTIVITY_ENDING' &&
+              room.state.round &&
+              Date.parse(room.state.round.deadline) <= options.now(),
+          )
+          .slice(0, 8)) {
+          rounds.delete(room);
+          rounds.set(room, round);
+          if (deferred.has(room.state.workspaceId)) continue;
+          try {
+            await options.run(room, (gate) => reconcileHeld(room, gate), true);
+          } catch {
+            deferred.add(room.state.workspaceId);
             options.report?.('DEPENDENCY_UNAVAILABLE');
           }
+          if (performance.now() >= until) break;
         }
-        // Rotate all aliases of this operation together; cancellation requests
-        // share the start operation and must not consume the next pass twice.
-        for (const [key, replay] of [...records])
-          if (replay.op === op) {
-            records.delete(key);
-            records.set(key, replay);
-          }
-        if (performance.now() >= until) break;
       }
+      async function progress() {
+        const operations = [...new Set([...records.values()].map((r) => r.op))]
+          .filter((op) => (!op.completed || !op.clean) && !visited.has(op))
+          .slice(0, Math.max(0, 8 - visited.size));
+        for (const op of operations) {
+          visited.add(op);
+          if (deferred.has(op.room.state.workspaceId)) {
+            rotate(op);
+            continue;
+          }
+          try {
+            await finish(op, true);
+          } catch (e) {
+            deferred.add(op.room.state.workspaceId);
+            if (!(e instanceof CoordinationError) || !['BUSY', 'TIMEOUT'].includes(e.code))
+              options.report?.('DEPENDENCY_UNAVAILABLE');
+          }
+          rotate(op);
+          if (performance.now() >= until) break;
+        }
+      }
+      // Alternate priority so slow discovery cannot starve already accepted cleanup,
+      // and slow cleanup cannot permanently prevent discovery of another due round.
+      const first = discoveryFirst;
+      discoveryFirst = !discoveryFirst;
+      if (!first) await progress();
+      if (first || performance.now() < until) await discover();
+      if (performance.now() < until) await progress();
       return deferred;
     },
     close() {
@@ -660,6 +856,8 @@ export function createActivityLifecycle(options: {
       records.clear();
       active.clear();
       assignments.clear();
+      rounds.clear();
+      expirations.clear();
     },
   };
 }

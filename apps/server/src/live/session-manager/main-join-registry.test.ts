@@ -304,6 +304,21 @@ describe('ACTIVITY runtime registry', () => {
       ),
     ).toBe(true);
   });
+  it('revokes group media at deadline before a failing authority dependency can block cleanup', async () => {
+    const f = await prepared();
+    await f.registry.activity(f.host, 'start', f.start);
+    const initialCalls = f.media.mock.calls.length;
+    const resolve = f.resolveAuthority.getMockImplementation()!;
+    f.resolveAuthority.mockRejectedValue(new Error('authority unavailable'));
+    f.advance(60_000);
+    await f.registry.sweepExpired();
+    expect(f.media.mock.calls.slice(initialCalls).some(([r]) => r.target.type === 'SCOPE')).toBe(
+      true,
+    );
+    f.resolveAuthority.mockImplementation(resolve);
+    await f.registry.sweepExpired();
+    expect(await f.state()).toMatchObject({ phase: 'GUIDANCE', round: null });
+  });
   it('mounts start/leave/rejoin with shared round, rejects wrong group/host and expired admission', async () => {
     const f = await prepared();
     const ack = await f.registry.activity(f.host, 'start', f.start);
@@ -342,12 +357,13 @@ describe('ACTIVITY runtime registry', () => {
     await f.registry.activity(f.member, 'join', await command());
     f.advance(60_000);
     expect(await f.registry.withContext(f.member.socketId, f.context, (v) => v)).toMatchObject({
-      ok: false,
+      ok: true,
+      context: { scope: { type: 'MAIN' } },
     });
     await expect(f.registry.activity(f.member, 'join', await command())).rejects.toMatchObject({
       code: 'CONFLICT',
     });
-    expect((await f.state()).round).toEqual(snapshot.round);
+    expect(await f.state()).toMatchObject({ phase: 'GUIDANCE', round: null });
   });
   it('cancels a pending start on host request, coalesces retry and never revives DISCUSSION', async () => {
     const f = await prepared();
