@@ -1,0 +1,72 @@
+diff --git a/npm-scripts.mjs b/npm-scripts.mjs
+index 648139e986bca22868ef8581258a9d0c5659eb01..c0ca894b30599c59af93b50bacaff520a19bd540 100644
+--- a/npm-scripts.mjs
++++ b/npm-scripts.mjs
+@@ -661,25 +661,16 @@ async function prebuildWorker() {
+ 	const workerPrebuildTarPath = `${WORKER_PREBUILD_DIR}/${workerPrebuildTar}`;
+ 
+ 	try {
+-		await new Promise((resolve, reject) => {
+-			// Generate a gzip file which just contains mediasoup-worker binary
+-			// without any folder.
+-			tar
+-				.create(
+-					{
+-						cwd: WORKER_RELEASE_DIR,
+-						gzip: true,
+-						strict: true,
+-					},
+-					[WORKER_RELEASE_BIN]
+-				)
+-				// This is needed for the case in which tar.create() fails before
+-				// invoking pipe() on its result.
+-				.on('error', reject)
+-				.pipe(fs.createWriteStream(workerPrebuildTarPath))
+-				.on('finish', resolve)
+-				.on('error', reject);
+-		});
++		// tar 8 writes the archive through its promise API rather than a Node stream.
++		await tar.create(
++			{
++				cwd: WORKER_RELEASE_DIR,
++				gzip: true,
++				strict: true,
++				file: workerPrebuildTarPath,
++			},
++			[WORKER_RELEASE_BIN]
++		);
+ 	} catch (error) {
+ 		logError(
+ 			'prebuildWorker() | failed to create mediasoup-worker prebuilt tar file:',
+@@ -739,15 +730,13 @@ async function downloadPrebuiltWorker() {
+ 
+ 	return new Promise(resolve => {
+ 		// Extract mediasoup-worker in the official mediasoup-worker path.
+-		res.body
+-			.pipe(
+-				tar.extract({
+-					cwd: WORKER_RELEASE_DIR,
+-					newer: false,
+-					strict: true,
+-				})
+-			)
+-			.on('finish', () => {
++		tar.extract({
++			input: res.body,
++			cwd: WORKER_RELEASE_DIR,
++			newer: false,
++			strict: true,
++		})
++			.then(() => {
+ 				logInfo(
+ 					'downloadPrebuiltWorker() | got mediasoup-worker prebuilt binary'
+ 				);
+@@ -801,7 +790,7 @@ async function downloadPrebuiltWorker() {
+ 					}
+ 				}
+ 			})
+-			.on('error', error => {
++			.catch(error => {
+ 				logError(
+ 					`downloadPrebuiltWorker() | failed to extract downloaded mediasoup-worker prebuilt binary:`,
+ 					error

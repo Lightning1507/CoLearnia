@@ -4,6 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
+import { affectsDeployment } from './docker-smoke-required.mjs';
 import {
   checkHarness,
   configFiles,
@@ -12,6 +13,16 @@ import {
   root,
   sources,
 } from './check-harness.mjs';
+
+test('dependency patches trigger Docker smoke and are copied before frozen installs', async () => {
+  assert.equal(affectsDeployment('patches/mediasoup@3.32.2.patch'), true);
+  for (const file of ['apps/server/Dockerfile', 'apps/web/Dockerfile']) {
+    const dockerfile = await readFile(resolve(root, file), 'utf8');
+    const copy = dockerfile.indexOf('COPY patches/ patches/');
+    const install = dockerfile.indexOf('RUN pnpm install --frozen-lockfile');
+    assert.ok(copy >= 0 && copy < install, `${file} must copy patches before installation`);
+  }
+});
 
 async function fixture(t) {
   const base = await mkdtemp(join(tmpdir(), 'colearnia-harness-'));
