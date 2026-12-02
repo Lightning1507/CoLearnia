@@ -14,7 +14,7 @@ Các lệnh ghi dùng envelope `{ requestId, sessionId, epoch, callGeneration, e
 | `discussion.close`    | `{ groupId }`                             | Host hiện hành đóng một DISCUSSION                                                                                                                                     |
 | `discussion.closeAll` | `{}`                                      | Host hiện hành đóng toàn bộ DISCUSSION còn mở                                                                                                                          |
 
-Host không vào DISCUSSION để hỗ trợ. Tạo nhóm không tự di chuyển roster hoặc cấp quyền đọc riêng. Không có approve/reject, sửa roster hay chuyển người khác. Chuyển scope phải xử lý tài nguyên cũ trước; mic/camera không tự bật lại.
+Host không vào DISCUSSION để hỗ trợ. Tạo nhóm không tự di chuyển roster hoặc cấp quyền đọc riêng. Không có approve/reject, sửa roster hay chuyển người khác. Chuyển scope phải xử lý tài nguyên cũ trước; thiết bị đang tắt không tự bật lại. Theo policy và xác nhận consumer SCRUM-117 ngày 02/12, DISCUSSION về MAIN tắt mic nhưng giữ camera đã bật bằng capture hiện có; không tự xin track mới.
 
 Ví dụ tạo nhóm:
 
@@ -85,3 +85,19 @@ Maintenance DISCUSSION thử Workspace gate theo chế độ không chờ. BUSY/
 - M2/M5 nối hot closer và cold provider thật trước khi bật conversation/frame bền. M3 nối UI nhóm và media DISCUSSION trong task consumer; PR backend không chứng minh trình duyệt đã trao đổi mic/camera giữa các nhóm.
 
 Kiểm tích hợp tại `tests/integration/discussion-lifecycle.integration.ts` dùng production composition, Socket.IO, auth/ACL MongoDB và native media. Các ca artifact chat/frame thật và browser media xuyên nhóm phải được bổ sung khi consumer mở domain.
+
+## Consumer media SCRUM-117
+
+Entry web `MainCallProvider` mount `DiscussionControls` trong panel Người tham gia. `DiscussionRuntime` gửi command trên socket cuộc gọi đang có, giữ nguyên requestId/envelope khi ACK chưa rõ hoặc pending. Completed + cleanupPending không khóa thao tác như pending; ACK chỉ kích hoạt đối soát projection, không tự cấp scope. Picker tối thiểu dùng participant metadata đang được projection cho phép nhìn thấy; danh sách này không thay kiểm roster tại server. UI đầy đủ dùng `session.eligibility` khi cần chọn participant xuyên scope.
+
+`initializeMainMedia` tiếp tục sở hữu một Device, tối đa một SEND và một RECV cùng source registry cho generation hiện hành. Consumer nhận MAIN hoặc GROUP từ **đúng descriptor trong snapshot đã lọc theo audience**; không tự xin nguồn theo roster. `MediaSnapshotRuntime` kiểm lại binding khi attach/ready và đóng Consumer/track cũ khi audience đổi. Backend thu transport scope cũ trước khi cấp scope mới; client tạo lại transport cần thiết bằng context mới. Server vẫn kiểm share DISCUSSION, kể cả client gửi trực tiếp.
+
+`SessionProjectionRuntime.getMediaBinding()` giữ authority media đã nhận qua metadata resync thông thường, không dùng projection UI đang null để giả revoke. Audience mới hoặc terminal xóa binding ngay trước notify; UI cache vẫn bị xóa khi đồng bộ. `getMediaTransition()` chỉ cho biết đang đối soát DISCUSSION về MAIN, không cấp quyền đích. Camera đã bật được disable track và đóng Producer cũ, rồi chỉ publish lại cùng track sau khi nhận binding MAIN mới của cùng generation và quyền camera hợp lệ. Mic tắt; camera đang tắt không capture lại. Hủy/tắt camera, revoke, disconnect/logout, generation khác hoặc hết foregroundTransitionTimeoutMs dừng capture giữ tạm; callback cũ không hồi nó. ACTIVITY không dùng cơ chế này.
+
+Tile nhóm bổ sung host MAIN khi có camera hoặc trạng thái mic từ nguồn media đã được phép nhận; không thêm mọi participant MAIN hoặc dùng roster làm quyền nhận. Khi host đổi hoặc audience chưa đồng bộ, nguồn cũ không giữ tile/viền. Tên host ngoài metadata nhóm dùng nhãn “Host”, không tự mở endpoint metadata riêng.
+
+Bootstrap theo dõi media binding: đổi socket/session/epoch/participant/generation/audience/scope hủy proof, HTTP và lịch refresh cũ, rồi reissue và duy trì lịch mới. Đổi riêng policyRevision không dựng controller/transport khác. Nếu đổi binding trong bootstrap ban đầu, initializer chờ binding mới và tiếp tục cùng Device; Abort của toàn call vẫn kết thúc. HTTP đến muộn không cập nhật transport mới; callback `transportclose` của Producer cũ không tắt thiết bị scope mới. Close Producer ghi đúng transportId cũ, không đọc transport đích mới từ map lúc callback đến muộn. Abort cuộc gọi gỡ subscription/timer.
+
+M5 dùng `MainMediaView.stream` và `media.getScreenTrack()` để mượn track SCREEN đã được registry chấp nhận; chưa ready hoặc paused thì không cung cấp track. M5 không sở hữu/stop track hoặc tạo Consumer riêng; quyền vẽ vẫn kiểm theo board contract, không suy từ việc có track.
+
+Kiểm mới tại `tests/integration/discussion-media-client.integration.ts` chạy endpoint proof/bootstrap/ICE, nguồn riêng/nguồn MAIN, deny share và promote host qua production composition. [Bàn giao SCRUM-117](../test-evidence/2026-12-02-scrum-117-discussion-media.md) phân biệt test thật với phần còn chờ browser/media nghiệm thu. Không đổi schema/index/cấu hình production hoặc mở ACTIVITY/help trong delta này.

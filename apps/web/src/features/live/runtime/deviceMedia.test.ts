@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DeviceMedia } from './deviceMedia';
 import type { DeviceMediaContext } from './deviceMedia';
+import { sessionControlBudget } from '@colearnia/contracts';
 
 const context: DeviceMediaContext = {
   sessionId: '1'.repeat(24),
@@ -30,6 +31,101 @@ function deferred<T>() {
 }
 
 describe('DeviceMedia', () => {
+  it('republishes only the existing enabled camera after the new MAIN grant and old close settle', async () => {
+    const camera = media('video');
+    const close = deferred<void>();
+    const group = { ...context, scope: { type: 'GROUP' as const, groupId: crypto.randomUUID() } };
+    const main = { ...context, audienceEpoch: 1 };
+    const capture = vi.fn(async () => camera.stream);
+    const publish = vi
+      .fn<ConstructorParameters<typeof DeviceMedia>[1]>(async () => ({ close: async () => {} }))
+      .mockResolvedValueOnce({ close: () => close.promise });
+    const devices = new DeviceMedia(capture, publish);
+    devices.updateContext(group);
+    devices.setDiscussionGroup(group.scope.groupId);
+    await devices.start('camera');
+    devices.invalidateContext(group);
+    expect(camera.track.enabled).toBe(false);
+    expect(camera.track.stop).not.toHaveBeenCalled();
+    devices.updateContext(main);
+    expect(publish).toHaveBeenCalledTimes(1);
+    close.resolve();
+    await vi.waitFor(() => expect(devices.getSnapshot().camera.phase).toBe('on'));
+    expect(capture).toHaveBeenCalledOnce();
+    expect(publish.mock.calls[1]?.[0]).toBe(camera.track);
+    expect(camera.track.enabled).toBe(true);
+    devices.invalidateContext(group);
+    expect(camera.track.stop).not.toHaveBeenCalled();
+    devices.dispose();
+  });
+
+  it.each(['cancel', 'permission', 'generation', 'timeout', 'ended'] as const)(
+    'never revives a retained camera after %s',
+    async (reason) => {
+      vi.useFakeTimers();
+      const camera = media('video');
+      const close = deferred<void>();
+      const group = { ...context, scope: { type: 'GROUP' as const, groupId: crypto.randomUUID() } };
+      const publish = vi.fn(async () => ({ close: () => close.promise }));
+      const devices = new DeviceMedia(async () => camera.stream, publish);
+      try {
+        devices.updateContext(group);
+        devices.setDiscussionGroup(group.scope.groupId);
+        await devices.start('camera');
+        devices.updateContext(null, true);
+        if (reason === 'cancel') await devices.stop('camera');
+        if (reason === 'permission') devices.setPermissions({ microphone: true, camera: false });
+        if (reason === 'generation')
+          devices.updateContext({ ...context, callGeneration: 2, audienceEpoch: 1 });
+        if (reason === 'timeout')
+          await vi.advanceTimersByTimeAsync(sessionControlBudget.foregroundTransitionTimeoutMs);
+        if (reason === 'ended') camera.track.dispatchEvent(new Event('ended'));
+        close.resolve();
+        devices.updateContext({ ...context, audienceEpoch: 1 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(camera.track.stop).toHaveBeenCalledOnce();
+        expect(publish).toHaveBeenCalledOnce();
+        expect(devices.getSnapshot().camera.phase).toBe('off');
+      } finally {
+        close.resolve();
+        devices.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('does not capture a camera that was off before returning from DISCUSSION', async () => {
+    const capture = vi.fn();
+    const devices = new DeviceMedia(capture, vi.fn());
+    const group = { ...context, scope: { type: 'GROUP' as const, groupId: crypto.randomUUID() } };
+    devices.updateContext(group);
+    devices.setDiscussionGroup(group.scope.groupId);
+    devices.updateContext(null, true);
+    devices.updateContext({ ...context, audienceEpoch: 1 });
+    expect(capture).not.toHaveBeenCalled();
+    expect(devices.getSnapshot().camera.phase).toBe('off');
+    devices.dispose();
+  });
+  it('ignores a closed transport from the previous scope without disabling the current devices', async () => {
+    const camera = media('video');
+    const capture = vi.fn(async () => camera.stream);
+    const devices = new DeviceMedia(capture, async () => ({ close: async () => {} }));
+    devices.updateContext(context);
+    const discussion = {
+      ...context,
+      audienceEpoch: 1,
+      scope: { type: 'GROUP' as const, groupId: crypto.randomUUID() },
+    };
+    devices.updateContext(discussion);
+    devices.invalidateContext(context);
+    expect(devices.getSnapshot().available).toBe(true);
+    await devices.start('camera');
+    expect(devices.getSnapshot().camera.phase).toBe('on');
+    devices.invalidateContext(discussion);
+    expect(devices.getSnapshot().available).toBe(false);
+    expect(camera.track.stop).toHaveBeenCalled();
+    devices.dispose();
+  });
   it('revokes only the denied device and never recaptures on permission restoration', async () => {
     const microphone = media('audio');
     const camera = media('video');

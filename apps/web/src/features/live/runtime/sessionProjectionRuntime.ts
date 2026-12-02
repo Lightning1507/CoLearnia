@@ -97,6 +97,11 @@ export class SessionProjectionRuntime {
     cursor: null,
   }));
   #minimum: SessionProjectionCursor;
+  #mediaBinding: Readonly<{
+    cursor: SessionProjectionCursor;
+    projection: SessionProjection;
+  }> | null = null;
+  #mediaTransition: SessionProjectionCursor | null = null;
   #requiredSequence = 0;
   #requiredRevision = 0;
   #attempt: Attempt | undefined;
@@ -128,6 +133,10 @@ export class SessionProjectionRuntime {
   }
 
   getSnapshot = () => this.#state.getState();
+  // Metadata resync is not revocation. Keep only the last accepted media authority,
+  // and clear it synchronously at the audience/terminal deny boundary.
+  getMediaBinding = () => this.#mediaBinding;
+  getMediaTransition = () => this.#mediaTransition;
   subscribe = (listener: () => void) => this.#state.subscribe(listener);
 
   bindResync(port: SessionResyncPort) {
@@ -212,7 +221,15 @@ export class SessionProjectionRuntime {
         projectionSequence: this.#minimum.projectionSequence,
         policyRevision: Math.max(value.policyRevision, this.#minimum.policyRevision),
       };
+      this.#mediaTransition =
+        current &&
+        this.#mediaBinding?.projection.viewer.scope.type === 'GROUP' &&
+        this.#mediaBinding.projection.viewer.scope.mode === 'DISCUSSION' &&
+        value.scope.type === 'MAIN'
+          ? cursorOf(value)
+          : null;
       this.cache.invalidate();
+      this.#mediaBinding = null;
       this.media.updateContext(null);
       this.#clearBuffer();
       this.#state.setState({ status: 'syncing', projection: null, cursor: null }, true);
@@ -354,6 +371,8 @@ export class SessionProjectionRuntime {
       !sameSessionScope(previous.scope, cursor.scope)
     )
       this.cache.activate(cursor);
+    this.#mediaBinding = { cursor: cursorOf(cursor), projection };
+    this.#mediaTransition = null;
     this.media.updateContext(cursorOf(cursor));
     this.#state.setState({ status: 'ready', projection, cursor: cursorOf(cursor) }, true);
   }
@@ -397,7 +416,11 @@ export class SessionProjectionRuntime {
     // MediaSnapshotRuntime fences and reconciles its own sequence. Ordinary
     // metadata resync must not revoke/regrant an unchanged accepted media cursor.
     // Audience changes revoke immediately in #observe; teardown always revokes.
-    if (status === 'closed') this.media.updateContext(null);
+    if (status === 'closed') {
+      this.#mediaBinding = null;
+      this.#mediaTransition = null;
+      this.media.updateContext(null);
+    }
     this.#state.setState({ status, projection: null, cursor: null }, true);
   }
 }

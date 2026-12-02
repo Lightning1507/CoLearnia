@@ -16,6 +16,8 @@ import { bindScreenShareSocket } from './screenShareSocket';
 import { receiveMainSource } from './receiveMainAudio';
 import { mainCommand, MainCallError, waitForMain } from './mainConnection';
 import { summarizeAudioStats } from './audioDiagnostics';
+import { sameDeviceBinding } from './deviceMedia';
+import { DiscussionRuntime } from './discussionRuntime';
 
 export type MainMediaView = {
   projection: SessionProjection | null;
@@ -47,9 +49,19 @@ export async function initializeMainMedia({
   const lifetime = new AbortController();
   signal = AbortSignal.any([signal, lifetime.signal]);
   const device = new Device();
-  const bootstrap = bindMediaBootstrapSocket(socket, () => projection.getSnapshot().cursor, {
+  const discussion = new DiscussionRuntime(
+    projection,
+    (event, input) => mainCommand(socket, event, input, signal),
     signal,
-  });
+  );
+  const bootstrap = bindMediaBootstrapSocket(
+    socket,
+    () => projection.getMediaBinding()?.cursor ?? null,
+    {
+      signal,
+      subscribeContext: projection.subscribe,
+    },
+  );
   const unbindMedia = bindMediaSourceSocket(media, socket, signal);
   const transports = new Map<'SEND' | 'RECV', MediaTypes.Transport>();
   const pending = new Map<'SEND' | 'RECV', Promise<MediaTypes.Transport>>();
@@ -61,8 +73,8 @@ export async function initializeMainMedia({
   };
   const envelope = () => {
     current();
-    const cursor = projection.getSnapshot().cursor;
-    if (projection.getSnapshot().status !== 'ready' || !cursor) throw new MainCallError('CONFLICT');
+    const cursor = projection.getMediaBinding()?.cursor;
+    if (!cursor) throw new MainCallError('CONFLICT');
     return {
       sessionId: identity.sessionId,
       epoch: identity.epoch,
@@ -72,7 +84,6 @@ export async function initializeMainMedia({
   };
   type ProduceListener = Parameters<typeof bindScreenShareSocket>[4];
   const produceListeners = new Set<ProduceListener>();
-  let iceServers: RTCIceServer[] = [];
   const ensureTransport = (direction: 'SEND' | 'RECV') => {
     current();
     const existing = transports.get(direction);
@@ -80,21 +91,41 @@ export async function initializeMainMedia({
     const job = pending.get(direction);
     if (job) return job;
     const request = (async () => {
+      const binding = projection.getMediaBinding()?.cursor;
+      if (!binding) throw new MainCallError('CONFLICT');
+      const servers = await bootstrap.getIceServers();
+      const beforeCreate = projection.getMediaBinding()?.cursor;
+      if (!beforeCreate || !sameDeviceBinding(binding, beforeCreate))
+        throw new DOMException('Transport binding changed', 'AbortError');
       const input = { ...envelope(), requestId: crypto.randomUUID(), payload: { direction } };
       const ack = mediaTransportCreateAckSchema.parse(
         await mainCommand(socket, 'media.transport.create', input, signal),
       );
       current();
       if ('error' in ack) throw new MainCallError(ack.error.code);
+      const latest = projection.getMediaBinding()?.cursor;
+      if (!latest || !sameDeviceBinding(binding, latest))
+        throw new DOMException('Transport binding changed', 'AbortError');
       const { transportId, ...parameters } = ack.data.result;
-      const options = { ...parameters, id: transportId, iceServers } as MediaTypes.TransportOptions;
+      const options = {
+        ...parameters,
+        id: transportId,
+        iceServers: servers,
+      } as MediaTypes.TransportOptions;
       const transport =
         direction === 'SEND'
           ? device.createSendTransport(options)
           : device.createRecvTransport(options);
+      const assertBinding = () => {
+        current();
+        const cursor = projection.getMediaBinding()?.cursor;
+        if (!cursor || !sameDeviceBinding(binding, cursor))
+          throw new DOMException('Transport binding changed', 'AbortError');
+      };
       transports.set(direction, transport);
       transport.on('connect', ({ dtlsParameters }, callback, errback) => {
         void (async () => {
+          assertBinding();
           const command = {
             ...envelope(),
             requestId: crypto.randomUUID(),
@@ -103,7 +134,7 @@ export async function initializeMainMedia({
           const connected = mediaTransportConnectAckSchema.parse(
             await mainCommand(socket, 'media.transport.connect', command, signal),
           );
-          current();
+          assertBinding();
           if ('error' in connected || connected.data.result.transportId !== transportId)
             throw new MainCallError('CONFLICT');
           callback();
@@ -114,6 +145,8 @@ export async function initializeMainMedia({
       transport.on('connectionstatechange', (state) => {
         if (state === 'failed') {
           transport.close();
+          const cursor = projection.getMediaBinding()?.cursor;
+          if (signal.aborted || !cursor || !sameDeviceBinding(binding, cursor)) return;
           media.resync();
           onError(new MainCallError('DEPENDENCY_UNAVAILABLE'));
         }
@@ -180,14 +213,21 @@ export async function initializeMainMedia({
     });
   };
   const updateView = () => {
-    const snapshot = projection.getSnapshot();
-    const accepted = snapshot.status === 'ready' ? snapshot.projection : null;
-    const cursor = snapshot.status === 'ready' ? snapshot.cursor : null;
-    devices.setPermissions({
-      microphone: !!accepted?.permissions.publishMic,
-      camera: !!accepted?.permissions.publishCamera,
-    });
-    devices.updateContext(cursor);
+    const binding = projection.getMediaBinding();
+    const accepted = binding?.projection;
+    const cursor = binding?.cursor ?? null;
+    if (accepted)
+      devices.setPermissions({
+        microphone: !!accepted?.permissions.publishMic,
+        camera: !!accepted?.permissions.publishCamera,
+      });
+    devices.updateContext(cursor, !!projection.getMediaTransition());
+    if (accepted)
+      devices.setDiscussionGroup(
+        accepted.viewer.scope.type === 'GROUP' && accepted.viewer.scope.mode === 'DISCUSSION'
+          ? accepted.viewer.scope.groupId
+          : undefined,
+      );
     picker.updateContext(cursor && accepted ? { ...cursor, projection: accepted } : null);
     renderView();
   };
@@ -293,22 +333,30 @@ export async function initializeMainMedia({
   };
   signal.addEventListener('abort', dispose, { once: true });
   try {
-    await waitForMain(
-      () =>
-        projection.getSnapshot().status === 'ready'
-          ? (projection.getSnapshot().cursor ?? undefined)
-          : undefined,
-      projection.subscribe,
-      signal,
-    );
-    await bootstrap.loadDevice(device);
-    current();
-    iceServers = await bootstrap.getIceServers();
-    current();
+    for (;;) {
+      await waitForMain(
+        () => projection.getMediaBinding() ?? undefined,
+        projection.subscribe,
+        signal,
+      );
+      try {
+        if (!device.loaded) await bootstrap.loadDevice(device);
+        current();
+        await bootstrap.getIceServers();
+        current();
+        break;
+      } catch (error) {
+        current();
+        // A new audience can arrive while bootstrap is in flight. The old HTTP
+        // job is aborted; retry the current binding without replacing the call.
+        if (!(error instanceof DOMException && error.name === 'AbortError')) throw error;
+      }
+    }
     initialized = true;
     stopRefresh = bootstrap.maintainIceServers(() => [...transports.values()], onError);
     changed();
     return {
+      discussion,
       devices,
       picker,
       dispose,

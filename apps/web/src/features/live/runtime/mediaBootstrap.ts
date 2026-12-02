@@ -71,6 +71,7 @@ export function createMediaBootstrapRuntime({
   signal,
   api = createMediaBootstrapApi(),
   now = () => performance.now(),
+  subscribeContext,
 }: {
   getContext: () => Context | null;
   getCsrfToken?: (signal: AbortSignal) => string | Promise<string>;
@@ -78,14 +79,30 @@ export function createMediaBootstrapRuntime({
   signal: AbortSignal;
   api?: ReturnType<typeof createMediaBootstrapApi>;
   now?: () => number;
+  subscribeContext?: (listener: () => void) => () => void;
 }) {
+  let binding: { stamp: string; abort: AbortController } | undefined;
+  const synchronizeBinding = () => {
+    const context = getContext();
+    const stamp = context ? key(context) : undefined;
+    if (binding?.stamp !== stamp) {
+      binding?.abort.abort();
+      binding = stamp ? { stamp, abort: new AbortController() } : undefined;
+      proof = undefined;
+      ice = undefined;
+    }
+    return binding;
+  };
   function capture() {
     signal.throwIfAborted();
     const context = getContext();
     if (!context) throw new MediaBootstrapApiError('FORBIDDEN');
     const stamp = key(context);
+    const active = synchronizeBinding();
+    if (!active) throw new MediaBootstrapApiError('FORBIDDEN');
+    const requestSignal = AbortSignal.any([signal, active.abort.signal]);
     function readCurrent() {
-      signal.throwIfAborted();
+      requestSignal.throwIfAborted();
       const current = getContext();
       if (!current || stamp !== key(current))
         throw new DOMException('Media context changed', 'AbortError');
@@ -93,6 +110,7 @@ export function createMediaBootstrapRuntime({
     }
     return {
       stamp,
+      signal: requestSignal,
       identity: {
         sessionId: context.sessionId,
         epoch: context.epoch,
@@ -114,11 +132,15 @@ export function createMediaBootstrapRuntime({
   };
   let proof: { stamp: string; job: Promise<Proof>; value?: Proof } | undefined;
   let ice: IceIntent | undefined;
+  // Bootstrap can still be in flight before the refresh manager starts.
+  const unsubscribeBinding = subscribeContext?.(synchronizeBinding);
   signal.addEventListener(
     'abort',
     () => {
       proof = undefined;
       ice = undefined;
+      binding?.abort.abort();
+      unsubscribeBinding?.();
     },
     { once: true },
   );
@@ -131,7 +153,7 @@ export function createMediaBootstrapRuntime({
     )
       return proof.job;
     const started = now();
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(4000)]);
+    const deadline = AbortSignal.any([context.signal, AbortSignal.timeout(4000)]);
     const requestProof = async (expectedPolicyRevision: number) => {
       const requestId = crypto.randomUUID();
       deadline.throwIfAborted();
@@ -232,10 +254,10 @@ export function createMediaBootstrapRuntime({
     const started = now();
     const job = withProof(context, async (token) => {
       const send = async () => {
-        const csrf = await getCsrfToken(signal);
+        const csrf = await getCsrfToken(context.signal);
         context.assertCurrent();
         try {
-          return await api(sessionId, 'ice-credentials', token, signal, {
+          return await api(sessionId, 'ice-credentials', token, context.signal, {
             method: 'POST',
             body: intent.body,
             headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
@@ -286,7 +308,7 @@ export function createMediaBootstrapRuntime({
         context,
         async (token) =>
           mediaBootstrapResponseSchema.parse(
-            await api(sessionId, `bootstrap?${query}`, token, signal),
+            await api(sessionId, `bootstrap?${query}`, token, context.signal),
           ).data,
       );
       context.assertCurrent();
@@ -309,73 +331,97 @@ export function createMediaBootstrapRuntime({
       getTransports: () => readonly Transport[],
       onError: (error: unknown) => void,
     ) {
-      const context = capture();
-      const refreshLifetime = new AbortController();
-      let timer: ReturnType<typeof setTimeout>;
-      let retryMs = 1000;
-      let waitingForRevision: number | undefined;
-      const stop = () => {
-        refreshLifetime.abort();
-        clearTimeout(timer);
-        signal.removeEventListener('abort', stop);
+      let stopCurrent = () => {};
+      let activeStamp: string | undefined;
+      let disposed = false;
+      const restart = () => {
+        if (disposed || signal.aborted) return;
+        const current = synchronizeBinding();
+        if (current?.stamp === activeStamp) return;
+        stopCurrent();
+        activeStamp = current?.stamp;
+        if (current) stopCurrent = start();
       };
-      const refresh = async () => {
-        try {
-          context.assertCurrent();
-          if (
-            waitingForRevision !== undefined &&
-            context.getPolicyRevision() <= waitingForRevision
-          ) {
-            scheduleRetry();
-            return;
-          }
-          waitingForRevision = undefined;
-          const deadline = await updateTransports(
-            {
-              ...context,
-              assertCurrent() {
-                refreshLifetime.signal.throwIfAborted();
-                context.assertCurrent();
+      const start = () => {
+        const context = capture();
+        const refreshLifetime = new AbortController();
+        let timer: ReturnType<typeof setTimeout>;
+        let retryMs = 1000;
+        let waitingForRevision: number | undefined;
+        const stop = () => {
+          refreshLifetime.abort();
+          clearTimeout(timer);
+          signal.removeEventListener('abort', stop);
+        };
+        const refresh = async () => {
+          try {
+            context.assertCurrent();
+            if (
+              waitingForRevision !== undefined &&
+              context.getPolicyRevision() <= waitingForRevision
+            ) {
+              scheduleRetry();
+              return;
+            }
+            waitingForRevision = undefined;
+            const deadline = await updateTransports(
+              {
+                ...context,
+                assertCurrent() {
+                  refreshLifetime.signal.throwIfAborted();
+                  context.assertCurrent();
+                },
               },
-            },
-            getTransports(),
-          );
-          retryMs = 1000;
-          if (!refreshLifetime.signal.aborted)
-            timer = setTimeout(
-              () => void refresh(),
-              Math.max(1000, deadline - now() - refreshMarginMs),
+              getTransports(),
             );
-        } catch (error) {
-          if (
-            refreshLifetime.signal.aborted ||
-            (error instanceof DOMException && error.name === 'AbortError')
-          ) {
+            retryMs = 1000;
+            if (!refreshLifetime.signal.aborted)
+              timer = setTimeout(
+                () => void refresh(),
+                Math.max(1000, deadline - now() - refreshMarginMs),
+              );
+          } catch (error) {
+            if (
+              refreshLifetime.signal.aborted ||
+              (error instanceof DOMException && error.name === 'AbortError')
+            ) {
+              stop();
+              return;
+            }
+            if (
+              isTemporary(error) ||
+              error instanceof RejectedIceReplay ||
+              error instanceof StaleProofRevision
+            ) {
+              const firstFailure = retryMs === 1000;
+              if (error instanceof StaleProofRevision) waitingForRevision = error.revision;
+              scheduleRetry();
+              if (firstFailure) onError(error);
+              return;
+            }
             stop();
-            return;
+            onError(error);
           }
-          if (
-            isTemporary(error) ||
-            error instanceof RejectedIceReplay ||
-            error instanceof StaleProofRevision
-          ) {
-            const firstFailure = retryMs === 1000;
-            if (error instanceof StaleProofRevision) waitingForRevision = error.revision;
-            scheduleRetry();
-            if (firstFailure) onError(error);
-            return;
-          }
-          stop();
-          onError(error);
+        };
+        function scheduleRetry() {
+          timer = setTimeout(() => void refresh(), retryMs);
+          retryMs = Math.min(retryMs * 2, maxRefreshRetryMs);
         }
+        signal.addEventListener('abort', stop, { once: true });
+        void refresh();
+        return stop;
       };
-      function scheduleRetry() {
-        timer = setTimeout(() => void refresh(), retryMs);
-        retryMs = Math.min(retryMs * 2, maxRefreshRetryMs);
-      }
-      signal.addEventListener('abort', stop, { once: true });
-      void refresh();
-      return stop;
+      const unsubscribe = subscribeContext?.(restart);
+      const dispose = () => {
+        if (disposed) return;
+        disposed = true;
+        unsubscribe?.();
+        stopCurrent();
+        signal.removeEventListener('abort', dispose);
+      };
+      signal.addEventListener('abort', dispose, { once: true });
+      restart();
+      return dispose;
     },
   };
 }

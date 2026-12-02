@@ -70,7 +70,7 @@ function fixture(replaySucceeds: boolean) {
       epoch: crypto.randomUUID(),
       callGeneration: 1,
       policyRevision: 0,
-      payload: { ownProducers: [] },
+      payload: { ownProducers: [], sources: [source] },
     } as unknown as Input['snapshot'],
     source,
     transport: {
@@ -85,6 +85,18 @@ function fixture(replaySucceeds: boolean) {
 }
 
 describe('MAIN audio ready acknowledgement', () => {
+  it('consumes a DISCUSSION source present in the accepted snapshot through the same registry', async () => {
+    const f = fixture(true);
+    f.input.source.scope = { type: 'GROUP', groupId: crypto.randomUUID() };
+    await expect(receiveMainAudio(f.input)).resolves.toBe(f.consumer);
+    expect(f.media.attachConsumer).toHaveBeenCalledOnce();
+  });
+  it('rejects a private source absent from the audience snapshot before requesting a Consumer', async () => {
+    const f = fixture(true);
+    f.input.snapshot.payload.sources = [];
+    await expect(receiveMainAudio(f.input)).rejects.toThrow('accepted media snapshot');
+    expect(f.command).not.toHaveBeenCalled();
+  });
   it.each([false, true])(
     'keeps both real runtime bindings across ready resync, overlapping C event and pending B=%s',
     async (overlapping) => {
