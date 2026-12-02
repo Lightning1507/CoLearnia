@@ -108,6 +108,7 @@ function setup(
   const revocations = createAccessRevocationCoordinator({ coordinator });
   const revocationCohort = vi.fn(revokedAuthSessions ?? (() => [auth.authSessionId]));
   const publishTransferred = vi.fn();
+  const elapsedNow = vi.fn(() => time);
   const registry = createMainJoinRegistry({
     projectionVersion: () => 2,
     publishTransferred,
@@ -122,6 +123,7 @@ function setup(
     isAuthorityCurrent,
     createRouter,
     now: () => time,
+    elapsedNow,
     limits,
     ...(leaveParticipant ? { leaveParticipant } : {}),
     ...(revocationCleanup ? { revocationCleanup } : {}),
@@ -146,6 +148,7 @@ function setup(
     registry.issue(identity, destination, { requestId });
   return {
     registry,
+    elapsedNow,
     publishTransferred,
     coordinator,
     revocations,
@@ -3130,6 +3133,33 @@ describe('SCRUM-82 MAIN join registry', () => {
     });
     await expect(task).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(f.registry.stats().ownerships).toBe(0);
+  });
+
+  it('does not spend the operation budget when wall time jumps during an authority read', async () => {
+    const f = setup();
+    f.elapsedNow.mockReturnValue(0);
+    const ticket = await f.issue();
+    const socket = f.binding();
+    const joined = await f.registry.join(socket, {
+      ticket: ticket.ticket,
+      requestId: randomUUID(),
+    });
+    const original = f.resolveAuthority.getMockImplementation()!;
+    f.resolveAuthority.mockImplementationOnce(async (auth, target) => {
+      f.advance(60_000);
+      return original(auth, target);
+    });
+    expect(
+      await f.registry.withContext(
+        socket.socketId,
+        {
+          sessionId: ticket.sessionId,
+          epoch: ticket.epoch,
+          callGeneration: joined.ack.data.result.callGeneration,
+        },
+        (result) => result.ok,
+      ),
+    ).toBe(true);
   });
 
   it('keeps the grant denied when a DB await crosses the operation deadline', async () => {

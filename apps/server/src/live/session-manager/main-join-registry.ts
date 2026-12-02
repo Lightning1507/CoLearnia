@@ -236,6 +236,7 @@ export function createMainJoinRegistry(options: {
   revocationCleanup?: Parameters<typeof beginSessionTransition>[2];
   reconnectCleanup?: SessionTransitionAdapters;
   now?: () => number;
+  elapsedNow?: () => number;
   limits?: Partial<typeof defaults>;
 }) {
   if (options.accessRevocations.coordinator !== options.coordinator)
@@ -248,6 +249,7 @@ export function createMainJoinRegistry(options: {
   )
     throw new TypeError('Invalid join limits');
   const now = options.now ?? Date.now;
+  const elapsedNow = options.elapsedNow ?? (() => performance.now());
   const rooms = new Map<string, Room>();
   const projectionJobs = new Set<Room>();
   const ownerships = new Map<string, Ownership>();
@@ -300,7 +302,7 @@ export function createMainJoinRegistry(options: {
     const userCount = queuedUsers.get(auth.userId) ?? 0;
     const channelCount = queuedChannels.get(destination.channelId) ?? 0;
     if (userCount >= 4 || channelCount >= 64 || queued >= 512) fail('SERVER_BUSY');
-    const deadline = clock() + 10_000;
+    const deadline = elapsedNow() + 10_000;
     const operation = Symbol();
     inFlight.set(operation, { auth, target: destination });
     queued++;
@@ -346,15 +348,15 @@ export function createMainJoinRegistry(options: {
     };
     held.assertHeld(required);
     assertRunning();
-    if (clock() >= (deadlines.get(held) ?? Number.POSITIVE_INFINITY))
+    if (elapsedNow() >= (deadlines.get(held) ?? Number.POSITIVE_INFINITY))
       fail('DEPENDENCY_UNAVAILABLE');
     if (Date.parse(auth.expiresAt) <= clock()) fail('AUTH_REQUIRED');
     let result: Authority;
     // Retain the original admission deadline across every peer/authority read.
     // Maintenance contexts without an admitted request receive a bounded read budget.
-    const deadline = deadlines.get(held) ?? clock() + 10_000;
+    const deadline = deadlines.get(held) ?? elapsedNow() + 10_000;
     const remaining = () => {
-      const budget = Math.min(5000, Math.floor(deadline - clock()));
+      const budget = Math.min(5000, Math.floor(deadline - elapsedNow()));
       if (budget < 1) fail('DEPENDENCY_UNAVAILABLE');
       return budget;
     };
@@ -366,7 +368,7 @@ export function createMainJoinRegistry(options: {
     }
     held.assertHeld(required);
     assertRunning();
-    if (clock() >= (deadlines.get(held) ?? Number.POSITIVE_INFINITY))
+    if (elapsedNow() >= (deadlines.get(held) ?? Number.POSITIVE_INFINITY))
       fail('DEPENDENCY_UNAVAILABLE');
     const currentAuth = identity(result.auth);
     const stamp = channelAccessStampSchema.parse(result.access);
@@ -1927,12 +1929,12 @@ export function createMainJoinRegistry(options: {
 
     async issue(rawAuth: AuthenticatedContext, rawTarget: Target, raw: unknown) {
       const timing = createSessionTransitionTiming();
-      const deadline = clock() + 10_000;
+      const deadline = elapsedNow() + 10_000;
       const auth = identity(rawAuth);
       const destination = target(rawTarget);
       const input = sessionJoinTicketInputSchema.parse(raw);
       for (let pass = 0; pass < 2; pass++) {
-        if (clock() >= deadline) fail('DEPENDENCY_UNAVAILABLE');
+        if (elapsedNow() >= deadline) fail('DEPENDENCY_UNAVAILABLE');
         const outcome = await run(auth, destination, async (held) => {
           deadlines.set(held, deadline);
           sweep();
@@ -1948,7 +1950,7 @@ export function createMainJoinRegistry(options: {
             await settleMetadata(pendingRoom);
             current = await authority(auth, destination, held);
           }
-          if (clock() >= deadline) fail('DEPENDENCY_UNAVAILABLE');
+          if (elapsedNow() >= deadline) fail('DEPENDENCY_UNAVAILABLE');
           const key = JSON.stringify([auth.userId, auth.authSessionId, input.requestId]);
           const existing = intents.get(key);
           if (existing) {
@@ -1980,7 +1982,7 @@ export function createMainJoinRegistry(options: {
               limits.perUserIntents
           )
             fail('SERVER_BUSY');
-          if (clock() >= deadline) fail('DEPENDENCY_UNAVAILABLE');
+          if (elapsedNow() >= deadline) fail('DEPENDENCY_UNAVAILABLE');
           const ending = retireOrphan(rooms.get(destination.channelId), held, timing);
           if (ending) return { ending };
           let room = rooms.get(destination.channelId);

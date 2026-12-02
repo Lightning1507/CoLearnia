@@ -4,6 +4,8 @@
 
 TIMER-01 dùng `roundId/deadline` do server chốt tại start. Không có command expiry, kết thúc ACTIVITY thủ công, pause hoặc gia hạn. MAIN runtime gọi maintenance mỗi giây; lifecycle ACTIVITY kiểm lượt đến hạn dưới Workspace gate. Các đường đọc/cấp context, resync, lệnh nhóm và commit sau await cũng reconcile để không cấp GROUP khi callback maintenance chưa tới. Host mất mạng hoặc browser background không dừng thời hạn. Không thêm collection hay phục hồi media sau restart.
 
+Deadline lượt, auth và reconnect dùng thời gian ngày giờ của server. Budget admission/đọc authority dùng `performance.now()` để đo thời gian thực đã trôi qua; đồng hồ ngày giờ thay đổi không được làm cạn hoặc gia hạn budget I/O. Deadline admission được giữ nguyên qua các lần đọc và retry trong cùng operation.
+
 | Mốc                             | Hành vi                                                                                                                                                                                                    |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Chưa đến hạn                    | ACTIVITY giữ cùng deadline cho MAIN và mọi nhóm. Người về MAIN sớm không đổi thời hạn.                                                                                                                     |

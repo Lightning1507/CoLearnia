@@ -134,6 +134,8 @@ function setup(
     ...(reconnectCleanup ? { reconnectCleanup } : {}),
     repository: customRepository,
     now: () => time,
+    // This fixture advances both clocks to simulate elapsed operation time.
+    elapsedNow: () => time,
     ...(limits ? { limits } : {}),
     // M1 authority is a fixture; DB session writes and native Routers are real.
     resolveAuthority: async (identity, destination, held) => {
