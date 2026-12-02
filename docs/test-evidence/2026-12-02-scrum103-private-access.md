@@ -43,3 +43,17 @@ ADD mới cho grant còn hiệu lực cùng incarnation trả CONFLICT trước 
 Regression DB kiểm cả receipt hiện hành và grant legacy chưa có receipt; HTTP upload → ADD thừa trả 409 → gửi attachment vẫn 201. Ca revoke/re-add tiếp tục chặn STAGED cũ. DOM kiểm không gửi ADD mới cho thành viên đã có grant. Năm suite DB chạy lại đạt 48, một ca kho R2 thật vẫn chưa chạy. Container test riêng đã dọn, không áp dụng migration lên DB ứng dụng.
 
 Lượt `pnpm check` đầu sau sửa bị sandbox chặn bind loopback (`EPERM`); chạy lại nguyên lệnh với quyền loopback phù hợp, không sửa test/guard để né lỗi môi trường.
+
+## Sửa theo review M4 trên PR #180
+
+Đối chiếu comment `discussion_r4768866704` tại nền `bf705a5`: CLI `check` trước đây in `not ready` nhưng thoát 0. Nay trả exit 1 nếu index hoặc validator chưa sẵn sàng; chỉ trả 0 khi cả hai đạt. Giữ nguyên tính chỉ đọc và nhánh `apply` có xác nhận operator. Runbook ghi rõ exit status để chặn rollout khi chưa đạt.
+
+Regression mới `apps/server/test/private-access-preflight.integration.ts` gọi đúng CLI bằng subprocess, Mongo 8.0.16 replica set test riêng, database UUID và container không volume tại loopback 27039:
+
+- Thiếu cả index/validator, chỉ thiếu validator, chỉ thiếu index: exit 1.
+- Chạy CLI `apply` thật trong database test rồi `check`: exit 0.
+- Mỗi lần `check` đối chiếu collection metadata, index và grant trước/sau để xác nhận không ghi; `apply` không đổi grant.
+
+Lệnh `COLEARNIA_DB_TEST_PORT=27039 pnpm exec vitest run --config vitest.database.config.ts apps/server/test/private-access-preflight.integration.ts apps/server/test/private-access.integration.ts tests/integration/private-access-runtime.integration.ts`: **3 suites /12 tests đạt**. Lượt đầu fixture mới có tên DB vượt giới hạn 63 ký tự, đã rút ngắn prefix và chạy lại đầy đủ; không đổi cổng kiểm hoặc bỏ assertion.
+
+`pnpm check`: **exit 0**, harness 55 tests; format/lint/typecheck/build đạt, **109 files /1366 unit và DOM tests đạt**. Cảnh báo Vite chunk >500 kB vẫn còn. Container test đã dọn; không áp dụng provision lên DB local/staging của người dùng. Không sửa media runtime trong lượt này; kết quả không bổ sung bằng chứng R2/browser/TURN hoặc đóng các giới hạn consumer đã nêu ở trên.
