@@ -99,3 +99,15 @@ của nó. Các lệnh browser ở trên cần môi trường test riêng, khôn
   UI/auth/model 59 ca đều exit 0. Mongo test tạm đã dừng/xóa, không áp validator lên DB người dùng.
 - G01 browser hai tài khoản vẫn chưa hoàn tất như phần trên. Không nhận regression DB/DOM
   là bằng chứng browser hoặc phiên thực đang giữ media. Bằng chứng ghi trước commit/push; trạng thái bàn giao được theo dõi trên PR.
+
+## Sửa Dependency audit trên PR #181
+
+CI run `46860705128` tại `b09cbcf` chỉ lỗi job Dependency audit: 18 High và 1 Moderate, thuộc `ws` và `tar` transitive. Job check (gồm DB integration và media smoke), secret scan và commit messages đạt; Docker smoke chưa chạy stack ở lượt đó.
+
+- Override các bản `ws` 8 bị ảnh hưởng lên 8.23.1; riêng `mediasoup>tar` lên 8.0.4. Giữ nguyên mediasoup 3.32.2 và phiên bản Node/pnpm. Không thêm audit ignore hoặc ngoại lệ tuổi phát hành; ngoại lệ cũ trong workspace không đổi.
+- `tar` 8 bỏ Node stream API nên kèm patch installer mediasoup: create archive bằng promise/file, extract bằng input/promise; giữ xác minh worker, xử lý lỗi và fallback hiện có. Hai Dockerfile copy patch trước frozen install.
+- Tham chiếu: [ws advisory](https://github.com/advisories/GHSA-37g9-w4hg-h9qr), [tar 8 migration](https://github.com/isaacs/node-tar/releases/tag/v8.0.0). Không lấy override phiên bản thay bằng chứng tương thích installer.
+- `pnpm install --frozen-lockfile`: đạt; `pnpm audit --audit-level=high`: exit 0. Audit JSON ngày 02/12/2026: 0 info/low/moderate/high/critical.
+- Chạy trực tiếp `npm-scripts.mjs postinstall` và `worker:prebuild` trong package mediasoup đã patch: tải/giải nén prebuilt worker macOS arm64, xác minh binary và tạo archive đạt. `pnpm media:smoke`: native worker/Router Opus/VP8 đạt; không chứng minh browser/TURN.
+
+G01 vẫn chưa kiểm hoàn tất như phần giới hạn ở trên; sửa CI không bổ sung bằng chứng hành trình hai tài khoản.
