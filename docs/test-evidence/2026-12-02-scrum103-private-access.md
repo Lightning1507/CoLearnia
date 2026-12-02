@@ -57,3 +57,14 @@ Regression mới `apps/server/test/private-access-preflight.integration.ts` gọ
 Lệnh `COLEARNIA_DB_TEST_PORT=27039 pnpm exec vitest run --config vitest.database.config.ts apps/server/test/private-access-preflight.integration.ts apps/server/test/private-access.integration.ts tests/integration/private-access-runtime.integration.ts`: **3 suites /12 tests đạt**. Lượt đầu fixture mới có tên DB vượt giới hạn 63 ký tự, đã rút ngắn prefix và chạy lại đầy đủ; không đổi cổng kiểm hoặc bỏ assertion.
 
 `pnpm check`: **exit 0**, harness 55 tests; format/lint/typecheck/build đạt, **109 files /1366 unit và DOM tests đạt**. Cảnh báo Vite chunk >500 kB vẫn còn. Container test đã dọn; không áp dụng provision lên DB local/staging của người dùng. Không sửa media runtime trong lượt này; kết quả không bổ sung bằng chứng R2/browser/TURN hoặc đóng các giới hạn consumer đã nêu ở trên.
+
+## Sửa theo review M2 sau bản `ea5ca8a`
+
+- `discussion_r4770964500` (P2): 503 vẫn giữ trạng thái chưa rõ; GET receipt 404 không tự xác nhận chưa commit. Thêm dialog **Bỏ theo dõi và tải lại** với lựa chọn tiếp tục theo dõi. Chỉ xóa attempt khỏi panel sau xác nhận chủ động và tải lại grant thành công trong cùng phiên; tải lại lỗi giữ attempt. Không hủy/replay lệnh cũ hay giả thu quyền thành công. Ý định mới lấy revision mới, giữ CAS/PENDING/ACL phía server.
+- `discussion_r4770964520` (P3): REMOVE lấy stamp từ grant GRANTED đang hiển thị; picker chỉ phục vụ ADD. Picker lỗi hoặc chưa tải trang chứa member không khóa REMOVE. ADD tiếp tục bị khóa khi picker chưa sẵn sàng; list grant lỗi/stale vẫn khóa mutation.
+
+`pnpm exec vitest run apps/web/src/features/channels/PrivateChannelAccess.test.ts`: **9/9 đạt**. Bốn regression mới kiểm REMOVE 503 → receipt 404 → tải lại thường vẫn khóa → hủy bỏ theo dõi vẫn khóa → xác nhận/tải lại thành công → ADD người khác với operation mới/revision mới; tải lại thất bại giữ attempt; phân trang grant/picker lệch; picker lỗi vẫn gỡ bằng đúng stamp grant. Không tự replay trong quá trình đối soát/bỏ theo dõi.
+
+Lượt này chỉ sửa UI và mô tả contract; không thay server/DB/dependency/media. DOM dùng API mock, không là browser/API hoặc R2 thật. Các giới hạn tích hợp trước đó giữ nguyên; CI phải đối chiếu SHA mới sau push.
+
+Kiểm toàn repo: `pnpm check` **exit 0**, 56 harness tests, **110 files /1371 tests đạt**, format/lint/typecheck/build đạt. `pnpm audit --audit-level=high` không báo vulnerability theo cấu hình audit hiện hành; `git diff --check` đạt. Lượt sandbox đầu bị `listen EPERM` tại loopback; chạy lại nguyên `pnpm check` với quyền phù hợp đạt, không sửa/bỏ test. Chưa chạy lại DB/browser/staging trong lượt UI này; CI tiếp tục chạy DB suite trên SHA mới.

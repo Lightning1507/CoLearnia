@@ -40,3 +40,7 @@ M2 S2-M2-03 cần bind closer download/Range vào composition thực: chặn req
 ## UI
 
 Quản lý kênh → Quản lý quyền truy cập (PRIVATE), list grant và picker member có phân trang. Gỡ có dialog/focus/Hủy; cấp lại và thêm chính mình dùng metadata membership hiện hành. Mutation không optimistic success; operation giữ trong QueryClient scope auth/expiry/Workspace/channel, không localStorage; prefix workspaces để auth lifecycle dọn cùng scope. GET đối soát tự động tối đa 4 lượt, sau đó kiểm thủ công hoặc gửi lại **đúng** operation. Đổi route không hủy công việc server đã nhận. Callback session/component cũ không cập nhật scope mới. Xác nhận mất quyền quản trị thì ẩn list/actions; nội dung TEXT mất quyền dùng cleanup/cache hiện có. Confirmed completed không giữ người dùng trong box chờ cleanup phụ.
+
+503 hoặc GET receipt 404 không tự mở khóa hay xác nhận chưa commit. Người quản trị có thể chủ động chọn **Bỏ theo dõi và tải lại**, xác nhận cảnh báo yêu cầu cũ có thể đã chạy/còn xử lý và không bị hủy. Chỉ xóa attempt khỏi panel sau khi tải lại danh sách quyền thành công trong cùng phiên; lỗi tải lại giữ attempt. Không tự replay, không báo yêu cầu cũ thành công. Mọi ý định mới dùng revision hiện hành, server tiếp tục chặn stale/PENDING; bỏ theo dõi không thay quyền hoặc receipt phía server.
+
+REMOVE dùng membershipId/incarnation/membershipRevision từ dòng grant GRANTED đang hiển thị; không phụ thuộc trang hoặc lỗi tải picker Workspace. ADD vẫn cần picker tải thành công và stamp hiện hành của member. Server luôn kiểm lại toàn bộ stamp và quyền tại mutation.

@@ -44,6 +44,8 @@ export function PrivateChannelAccess(props: {
     [chosen, setChosen] = useState('');
   const [confirmation, setConfirmation] = useState<Attempt>();
   const dialog = useRef<HTMLDialogElement>(null);
+  const abandonDialog = useRef<HTMLDialogElement>(null);
+  const abandonTrigger = useRef<HTMLButtonElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const title = useId();
   const active = useRef(true),
@@ -184,6 +186,28 @@ export function PrivateChannelAccess(props: {
       if (active.current) setBusy(false);
     }
   }
+  async function abandon() {
+    if (!current() || sending.current || !attempt) return;
+    sending.current = true;
+    setBusy(true);
+    try {
+      const refreshed = await grants.refetch();
+      if (!current()) return;
+      if (!refreshed.isSuccess || refreshed.isError) {
+        setNotice('Chưa tải lại được quyền hiện hành; vẫn giữ yêu cầu để kiểm tra kết quả.');
+        return;
+      }
+      save(null);
+      setNotice(
+        'Đã bỏ theo dõi yêu cầu trên panel. Chưa xác nhận kết quả yêu cầu cũ; thao tác này không hủy yêu cầu hoặc xác nhận thu quyền đã hoàn tất.',
+      );
+      void members.refetch();
+      void client.invalidateQueries({ queryKey: ['channels', userId] });
+    } finally {
+      sending.current = false;
+      if (active.current) setBusy(false);
+    }
+  }
   const items = [
     ...new Map(
       (grants.data?.pages ?? []).flatMap((p) => p.items).map((i) => [i.membershipId, i]),
@@ -203,10 +227,17 @@ export function PrivateChannelAccess(props: {
     revision === undefined ||
     stalePages ||
     grants.isFetching ||
-    members.isFetching;
+    grants.isError;
+  const addBlocked = blocked || members.isFetching || !members.isSuccess || members.isError;
   function prepare(membershipId: string, action: 'ADD' | 'REMOVE', button: HTMLButtonElement) {
-    const member = candidates.find((m) => m.membershipId === membershipId);
-    if (!member || blocked || revision === undefined) {
+    const member =
+      action === 'ADD'
+        ? candidates.find((m) => m.membershipId === membershipId)
+        : items
+            .filter((row) => row.state === 'GRANTED')
+            .map((row) => ({ ...row, revision: row.membershipRevision }))
+            .find((row) => row.membershipId === membershipId);
+    if (!member || (action === 'ADD' ? addBlocked : blocked) || revision === undefined) {
       setNotice('Hãy tải danh sách thành viên hiện hành trước khi thao tác.');
       return;
     }
@@ -243,6 +274,7 @@ export function PrivateChannelAccess(props: {
   useEffect(() => {
     if (denied) {
       dialog.current?.close();
+      abandonDialog.current?.close();
       const session = client.getQueryData<AuthenticatedData | null>(sessionKey);
       if (
         grants.error instanceof WorkspaceApiError &&
@@ -298,7 +330,7 @@ export function PrivateChannelAccess(props: {
             id={title + '-picker'}
             value={chosen}
             onChange={(e) => setChosen(e.target.value)}
-            disabled={blocked}
+            disabled={addBlocked}
           >
             <option value="">Chọn thành viên</option>
             {candidates.map((m) => (
@@ -310,7 +342,7 @@ export function PrivateChannelAccess(props: {
           </select>
           <button
             type="button"
-            disabled={blocked || !chosen}
+            disabled={addBlocked || !chosen}
             onClick={(e) => prepare(chosen, 'ADD', e.currentTarget)}
           >
             Thêm / cấp lại quyền
@@ -335,9 +367,7 @@ export function PrivateChannelAccess(props: {
                 {row.state === 'GRANTED' && (
                   <button
                     type="button"
-                    disabled={
-                      blocked || !candidates.some((m) => m.membershipId === row.membershipId)
-                    }
+                    disabled={blocked}
                     onClick={(e) => prepare(row.membershipId, 'REMOVE', e.currentTarget)}
                   >
                     Gỡ quyền {row.displayName}
@@ -365,8 +395,44 @@ export function PrivateChannelAccess(props: {
           <button type="button" disabled={busy} onClick={() => void send(attempt)}>
             Gửi lại đúng yêu cầu
           </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={(e) => {
+              abandonTrigger.current = e.currentTarget;
+              abandonDialog.current?.showModal();
+            }}
+          >
+            Bỏ theo dõi và tải lại
+          </button>
         </div>
       )}
+      <dialog
+        className="ws-member-dialog"
+        ref={abandonDialog}
+        aria-labelledby={title + '-abandon'}
+        onClose={() => abandonTrigger.current?.focus()}
+      >
+        <h3 id={title + '-abandon'}>Bỏ theo dõi yêu cầu chưa rõ kết quả?</h3>
+        <p>
+          Yêu cầu cũ có thể đã chạy hoặc còn đang xử lý. Chưa tìm thấy kết quả không có nghĩa là
+          chưa thực hiện. Bỏ theo dõi không hủy yêu cầu và không xác nhận đã thu quyền. Cần tải lại
+          quyền hiện hành trước khi thao tác tiếp; yêu cầu xung đột vẫn bị từ chối.
+        </p>
+        <button type="button" onClick={() => abandonDialog.current?.close()}>
+          Tiếp tục theo dõi
+        </button>
+        <button
+          type="button"
+          disabled={busy || !attempt}
+          onClick={() => {
+            abandonDialog.current?.close();
+            void abandon();
+          }}
+        >
+          Xác nhận bỏ theo dõi
+        </button>
+      </dialog>
       <dialog
         className="ws-member-dialog"
         ref={dialog}

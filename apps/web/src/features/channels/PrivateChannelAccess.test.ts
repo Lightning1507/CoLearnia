@@ -51,7 +51,7 @@ async function tick() {
       await new Promise((r) => setTimeout(r, 0));
     });
 }
-async function mount(granted = false) {
+async function mount(granted = false, configure?: () => void) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
     configurable: true,
@@ -84,6 +84,7 @@ async function mount(granted = false) {
   });
   vi.mocked(memberApi.list).mockResolvedValue({ items: [member], nextCursor: null });
   vi.mocked(privateAccessApi.mutate).mockResolvedValue(result);
+  configure?.();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(sessionKey, { user: { id: userId }, expiresAt, csrfToken: 'test-only-csrf' });
   const element = document.createElement('div');
@@ -117,10 +118,10 @@ async function mount(granted = false) {
     await act(async () => button(label).click());
     await tick();
   };
-  const choose = async () => {
+  const choose = async (id = membershipId) => {
     const select = element.querySelector('select')!;
     await act(async () => {
-      select.value = membershipId;
+      select.value = id;
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
   };
@@ -157,7 +158,7 @@ it('remove requires confirmation and treats completed with cleanupPending as con
   const before = vi.mocked(privateAccessApi.mutate).mock.calls.length;
   await f.click('Gỡ quyền Quân thử');
   expect(privateAccessApi.mutate).toHaveBeenCalledTimes(before);
-  expect(f.element.querySelector('dialog')!.open).toBe(true);
+  expect(f.element.querySelector('dialog[open]')?.textContent).toContain('Gỡ quyền truy cập?');
   await f.click('Xác nhận gỡ quyền');
   expect(f.element.textContent).toContain('máy chủ còn dọn tài nguyên cũ');
   expect(f.element.textContent).not.toContain('Gửi lại đúng yêu cầu');
@@ -190,4 +191,101 @@ it('does not submit a new ADD for a member whose current grant is already active
   await f.click('Thêm / cấp lại quyền');
   expect(privateAccessApi.mutate).toHaveBeenCalledTimes(before);
   expect(f.element.textContent).toContain('Thành viên đã có quyền truy cập kênh này.');
+});
+
+it('allows explicit abandonment after REMOVE 503 and missing receipt, then ADD for another member', async () => {
+  const otherId = 'e'.repeat(24);
+  const f = await mount(true, () => {
+    vi.mocked(memberApi.list).mockResolvedValue({
+      items: [member, { ...member, membershipId: otherId, displayName: 'Khác' }],
+      nextCursor: null,
+    });
+  });
+  const before = vi.mocked(privateAccessApi.mutate).mock.calls.length;
+  vi.mocked(privateAccessApi.mutate).mockRejectedValue(
+    new WorkspaceApiError(503, 'DEPENDENCY_UNAVAILABLE'),
+  );
+  vi.mocked(privateAccessApi.operation).mockRejectedValue(new WorkspaceApiError(404, 'NOT_FOUND'));
+  await f.click('Gỡ quyền Quân thử');
+  await f.click('Xác nhận gỡ quyền');
+  await f.click('Kiểm tra kết quả');
+  await f.click('Tải lại danh sách');
+  expect(f.element.querySelector('select')!.disabled).toBe(true);
+  expect(f.element.textContent).not.toContain('Đã cập nhật quyền truy cập.');
+  await f.click('Bỏ theo dõi và tải lại');
+  expect(f.element.querySelector('dialog[open]')?.textContent).toContain(
+    'Bỏ theo dõi yêu cầu chưa rõ kết quả?',
+  );
+  await f.click('Tiếp tục theo dõi');
+  expect(f.element.querySelector('select')!.disabled).toBe(true);
+  // Fresh metadata, rather than a missing receipt, enables a new explicit intent.
+  vi.mocked(privateAccessApi.list).mockResolvedValue({
+    channelRevision: 8,
+    items: [],
+    nextCursor: null,
+  });
+  await f.click('Bỏ theo dõi và tải lại');
+  await f.click('Xác nhận bỏ theo dõi');
+  expect(f.element.textContent).toContain('Chưa xác nhận kết quả yêu cầu cũ');
+  expect(f.element.querySelector('select')!.disabled).toBe(false);
+  expect(privateAccessApi.mutate).toHaveBeenCalledTimes(before + 1);
+  const previous = vi.mocked(privateAccessApi.mutate).mock.calls.at(-1)![4];
+  vi.mocked(privateAccessApi.mutate).mockResolvedValue({ ...result, membershipId: otherId });
+  await f.choose(otherId);
+  await f.click('Thêm / cấp lại quyền');
+  const next = vi.mocked(privateAccessApi.mutate).mock.calls.at(-1)!;
+  expect(next[2]).toBe(otherId);
+  expect(next[3]).toBe('ADD');
+  expect(next[4].expectedChannelRevision).toBe(8);
+  expect(next[4].operationId).not.toBe(previous.operationId);
+  expect(privateAccessApi.mutate).toHaveBeenCalledTimes(before + 2);
+});
+
+it('keeps an unknown operation locked if refresh after confirmed abandonment fails', async () => {
+  const f = await mount();
+  vi.mocked(privateAccessApi.mutate).mockRejectedValue(new TypeError('lost response'));
+  await f.choose();
+  await f.click('Thêm / cấp lại quyền');
+  vi.mocked(privateAccessApi.list).mockRejectedValue(new TypeError('unavailable'));
+  await f.click('Bỏ theo dõi và tải lại');
+  await f.click('Xác nhận bỏ theo dõi');
+  expect(f.element.textContent).toContain('vẫn giữ yêu cầu để kiểm tra kết quả');
+  expect(f.element.querySelector('select')!.disabled).toBe(true);
+  expect(f.button('Gửi lại đúng yêu cầu')).toBeDefined();
+});
+
+it('removes using the visible grant stamps when the member is outside the picker page', async () => {
+  const f = await mount(true, () => {
+    vi.mocked(memberApi.list).mockResolvedValue({
+      items: [{ ...member, membershipId: 'e'.repeat(24), incarnation: 9, revision: 12 }],
+      nextCursor: 'next-picker-page',
+    });
+  });
+  expect(f.button('Gỡ quyền Quân thử').disabled).toBe(false);
+  await f.click('Gỡ quyền Quân thử');
+  await f.click('Xác nhận gỡ quyền');
+  expect(privateAccessApi.mutate).toHaveBeenLastCalledWith(
+    workspaceId,
+    channelId,
+    membershipId,
+    'REMOVE',
+    expect.objectContaining({
+      expectedIncarnation: 2,
+      expectedMembershipRevision: 3,
+      expectedChannelRevision: 7,
+    }),
+    'test-only-csrf',
+    expect.any(AbortSignal),
+  );
+});
+
+it('allows REMOVE but blocks ADD when the member picker fails to load', async () => {
+  const f = await mount(true, () => {
+    vi.mocked(memberApi.list).mockRejectedValue(new TypeError('picker unavailable'));
+  });
+  expect(f.element.querySelector('select')!.disabled).toBe(true);
+  expect(f.button('Gỡ quyền Quân thử').disabled).toBe(false);
+  await f.click('Gỡ quyền Quân thử');
+  await f.click('Xác nhận gỡ quyền');
+  expect(vi.mocked(privateAccessApi.mutate).mock.calls.at(-1)![3]).toBe('REMOVE');
 });
