@@ -14,6 +14,7 @@ export {
 export { Types } from 'mongoose';
 export { activityDraftAckSchema } from '@colearnia/contracts';
 export { activityLifecycleAckSchema, sessionResyncAckSchema } from '@colearnia/contracts';
+export { hostControlsAckSchema } from '@colearnia/contracts';
 export { sessionProjectionSchema, sessionSnapshotPartSchema } from '@colearnia/contracts';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';

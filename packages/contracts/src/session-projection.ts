@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { commandAckSchema, requestIdSchema } from './common.js';
 import { liveContextSchema, sessionControlBudget } from './session-context.js';
+import { announcementSchema } from './host-controls.js';
 import {
   sessionEpochSchema,
   sessionGroupIdSchema,
@@ -19,6 +20,12 @@ export const sessionProjectionSchema = z.strictObject({
   phase: z.enum(['GUIDANCE', 'ACTIVITY_STARTING', 'ACTIVITY', 'ACTIVITY_ENDING']),
   round: z.strictObject({ roundId: z.uuid(), deadline: z.iso.datetime() }).nullable().optional(),
   serverTime: z.iso.datetime().optional(),
+  hostControl: z
+    .strictObject({
+      helpingGroupId: sessionGroupIdSchema.nullable(),
+      announcement: announcementSchema.nullable(),
+    })
+    .optional(),
   policyRevision: counter,
   hostParticipantId: sessionParticipantIdSchema.nullable(),
   viewer: z.strictObject({
