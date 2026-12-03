@@ -44,7 +44,13 @@ export function participantMediaState(
         context.audienceEpoch !== projection.viewer.audienceEpoch ||
         context.policyRevision !== projection.policyRevision ||
         !sameSessionScope(context.scope, projection.viewer.scope) ||
-        !projection.participants.some((p) => p.participantId === participantId)))
+        (!projection.participants.some((p) => p.participantId === participantId) &&
+          !(
+            projection.viewer.scope.type === 'GROUP' &&
+            projection.viewer.scope.mode === 'DISCUSSION' &&
+            projection.hostParticipantId === participantId &&
+            Object.hasOwn(snapshot.participants, participantId)
+          ))))
   )
     return unknown;
   return snapshot.participants[participantId] ?? off;

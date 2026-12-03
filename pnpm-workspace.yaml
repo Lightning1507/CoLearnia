@@ -4,6 +4,11 @@ packages:
 
 saveExact: true
 strictPeerDependencies: true
+# Security patches pending upstream dependency ranges; tar is used by mediasoup's
+# worker archive installer. Keep this major override scoped to the checked version.
+overrides:
+  'ws@>=8.0.0 <8.23.0': 8.23.1
+  'mediasoup@3.32.2>tar': 8.0.5
 allowBuilds:
   argon2: false
   mediasoup: true
@@ -14,3 +19,7 @@ allowBuilds:
 auditConfig:
   ignoreGhsas:
     - GHSA-fc5q-39xc-vjpf
+patchedDependencies:
+  mediasoup@3.32.2: patches/mediasoup@3.32.2.patch
+minimumReleaseAgeExclude:
+  - tar@8.0.5

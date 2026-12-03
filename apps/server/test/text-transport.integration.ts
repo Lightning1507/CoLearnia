@@ -268,6 +268,27 @@ it('shares REST and socket retry keys and enforces current TEXT access for both 
       requestId: randomUUID(),
       payload: { channelId: channel.id, ...body },
     });
+  // Preserve the underlying dependency failure in CI evidence, rather than only
+  // the public DEPENDENCY_UNAVAILABLE mapping. Do not retry or change budgets.
+  const dependencyFailures: {
+    name: string;
+    code?: string | number | undefined;
+    labels?: string[] | undefined;
+  }[] = [];
+  const originalSend = service.send.bind(service);
+  const sending = vi.spyOn(service, 'send').mockImplementation(async (...args) => {
+    try {
+      return await originalSend(...args);
+    } catch (error) {
+      dependencyFailures.push({
+        name: error instanceof Error ? error.name : 'unknown',
+        ...(error instanceof mongo.MongoError
+          ? { code: error.code, labels: error.errorLabels }
+          : {}),
+      });
+      throw error;
+    }
+  });
   try {
     await new Promise<void>((done, reject) => {
       socket.once('connect', done);
@@ -279,7 +300,7 @@ it('shares REST and socket retry keys and enforces current TEXT access for both 
     );
     const payload = { clientMessageId: randomUUID(), text: 'Chào từ socket' };
     const second = textMessageSendAckSchema.parse(await send(payload));
-    expect(second).toMatchObject({
+    expect(second, JSON.stringify(dependencyFailures)).toMatchObject({
       data: { outcome: 'created', message: { senderId: member.user.id, commitSeq: 2 } },
     });
     const retry = await post(member, payload).expect(200);
@@ -308,6 +329,7 @@ it('shares REST and socket retry keys and enforces current TEXT access for both 
     expect(await send(payload)).toMatchObject({ error: { code: 'AUTH_REQUIRED' } });
     await read(member).expect(401);
   } finally {
+    sending.mockRestore();
     socket.disconnect();
   }
 });

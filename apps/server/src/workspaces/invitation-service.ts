@@ -29,7 +29,8 @@ import type { InvitationEnvelope, InvitationKeys } from './invitation-crypto.js'
 
 export class InvitationError extends Error {
   constructor(
-    public readonly code: 'CONFLICT' | 'VALIDATION_ERROR' | 'DEPENDENCY_UNAVAILABLE' | 'NOT_FOUND',
+    public readonly code:
+      'AUTH_REQUIRED' | 'CONFLICT' | 'VALIDATION_ERROR' | 'DEPENDENCY_UNAVAILABLE' | 'NOT_FOUND',
   ) {
     super(code);
   }

@@ -45,3 +45,40 @@ export type InvitationState = z.infer<typeof invitationStateSchema>;
 export type InvitationOperation = z.infer<typeof invitationOperationSchema>;
 export type InvitationAction = z.infer<typeof invitationActionSchema>;
 export type InvitationMutation = z.infer<typeof invitationMutationSchema>;
+
+// SCRUM-101: actor-bound preview stamps are checked again at commit.
+export const invitationMembershipStampSchema = z.strictObject({
+  membershipId: workspaceDocumentIdSchema,
+  incarnation: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  revision: accessRevisionSchema,
+});
+export const invitationPreviewSchema = z.strictObject({
+  workspaceId: workspaceDocumentIdSchema,
+  workspaceName: z.string().min(1),
+  invitationRevision: accessRevisionSchema,
+  membership: invitationMembershipStampSchema
+    .extend({ status: z.enum(['ACTIVE', 'REMOVED']) })
+    .nullable(),
+});
+export const invitationAcceptSchema = invitationPreviewInputSchema.extend({
+  operationId: requestIdSchema,
+  workspaceId: workspaceDocumentIdSchema,
+  expectedInvitationRevision: accessRevisionSchema,
+  expectedActor: z.strictObject({ userId: workspaceDocumentIdSchema, expiresAt: z.iso.datetime() }),
+  expectedMembership: invitationMembershipStampSchema.nullable(),
+});
+export const invitationAcceptStatusInputSchema = z.strictObject({
+  operationId: requestIdSchema,
+  workspaceId: workspaceDocumentIdSchema,
+});
+export const invitationAcceptResultSchema = z.strictObject({
+  operationId: requestIdSchema,
+  workspaceId: workspaceDocumentIdSchema,
+  status: z.enum(['confirmed', 'unknown']),
+  active: z.boolean(),
+});
+export const invitationPreviewResponseSchema = apiResponseSchema(invitationPreviewSchema);
+export const invitationAcceptResponseSchema = apiResponseSchema(invitationAcceptResultSchema);
+export type InvitationPreview = z.infer<typeof invitationPreviewSchema>;
+export type InvitationAccept = z.infer<typeof invitationAcceptSchema>;
+export type InvitationAcceptResult = z.infer<typeof invitationAcceptResultSchema>;

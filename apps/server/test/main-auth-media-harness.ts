@@ -1,3 +1,5 @@
+import { createInvitationJoinService } from '../src/workspaces/invitation-join-service.js';
+import { createInvitationJoinRouter } from '../src/workspaces/invitation-join-routes.js';
 import { createInvitationService } from '../src/workspaces/invitation-service.js';
 import type { InvitationKeys } from '../src/workspaces/invitation-crypto.js';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -163,15 +165,26 @@ export async function setup(
     text?: boolean;
     members?: boolean;
     heartbeatMs?: number;
+    now?: () => number;
     invitations?: InvitationKeys;
     textHistoryLeaseMs?: number;
     textSendLedger?: TextSendLedger;
     bindAttachments?: NonNullable<Parameters<typeof createTextService>[12]>;
     origin?: string;
     port?: number;
+    localDirectMedia?: boolean;
   } = {},
 ) {
-  const config = { ...baseConfig, APP_ORIGIN: options.origin ?? baseConfig.APP_ORIGIN };
+  const config = {
+    ...baseConfig,
+    APP_ORIGIN: options.origin ?? baseConfig.APP_ORIGIN,
+    MEDIA_LOCAL_DIRECT: options.localDirectMedia ?? baseConfig.MEDIA_LOCAL_DIRECT,
+  };
+  if (
+    config.MEDIA_LOCAL_DIRECT &&
+    !['localhost', '127.0.0.1'].includes(new URL(config.APP_ORIGIN).hostname)
+  )
+    throw new Error('Direct media test requires a loopback origin');
   const origin = config.APP_ORIGIN;
   const coordinator = createOperationCoordinator();
   const revocations = createAccessRevocationCoordinator({ coordinator });
@@ -223,6 +236,15 @@ export async function setup(
         access,
         indexesReady: () => true,
         keys: options.invitations,
+      })
+    : undefined;
+  const invitationJoins = invitations
+    ? createInvitationJoinService({
+        database,
+        coordinator,
+        barrier: revocations.barrier,
+        invitations,
+        indexesReady: () => true,
       })
     : undefined;
   const workspaces = options.text
@@ -285,6 +307,8 @@ export async function setup(
       mediaRouter,
       textService && createTextRouter(httpAuth, textService),
       liveChannelRouter,
+      undefined,
+      invitationJoins ? createInvitationJoinRouter(httpAuth, invitationJoins) : undefined,
     ),
   );
   const io = createRealtime(
@@ -357,6 +381,7 @@ export async function setup(
           createRegistry(input) {
             const value = createMainJoinRegistry({
               ...input,
+              ...(options.now ? { now: options.now } : {}),
               coordinator,
               accessRevocations: revocations,
             });
@@ -451,6 +476,13 @@ export async function setup(
       validationAction: 'error',
     });
     await invitations.start();
+    await database.connection.db!.command({
+      collMod: 'memberships',
+      validator: workspaceCollectionValidators.memberships,
+      validationLevel: 'strict',
+      validationAction: 'error',
+    });
+    await invitationJoins!.start();
   }
   if (members) {
     await database.connection.db!.command({

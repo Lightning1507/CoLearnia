@@ -822,7 +822,7 @@ it('ends and immediately rejoins after host leave with an owned native SEND tran
     action: 'HOST_LEAVE',
   });
   expect(result).toMatchObject({ data: { status: 'completed', result: { state: 'ENDED' } } });
-  expect((await release).data?.status).toBe('completed');
+  expect(await release).toMatchObject({ data: { status: 'completed' } });
   expect(f.native[0]!.closed).toBe(true);
   const next = await enter(f);
   expect(next.context.sessionId).not.toBe(host.context.sessionId);

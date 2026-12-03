@@ -108,6 +108,7 @@ function setup(
   const revocations = createAccessRevocationCoordinator({ coordinator });
   const revocationCohort = vi.fn(revokedAuthSessions ?? (() => [auth.authSessionId]));
   const publishTransferred = vi.fn();
+  const elapsedNow = vi.fn(() => time);
   const registry = createMainJoinRegistry({
     projectionVersion: () => 2,
     publishTransferred,
@@ -122,6 +123,7 @@ function setup(
     isAuthorityCurrent,
     createRouter,
     now: () => time,
+    elapsedNow,
     limits,
     ...(leaveParticipant ? { leaveParticipant } : {}),
     ...(revocationCleanup ? { revocationCleanup } : {}),
@@ -146,6 +148,7 @@ function setup(
     registry.issue(identity, destination, { requestId });
   return {
     registry,
+    elapsedNow,
     publishTransferred,
     coordinator,
     revocations,
@@ -304,6 +307,140 @@ describe('ACTIVITY runtime registry', () => {
       ),
     ).toBe(true);
   });
+  it('fences another Workspace before waiting for expired-room authority reads', async () => {
+    const f = await prepared();
+    await f.registry.activity(f.host, 'start', f.start);
+    const otherTarget = { workspaceId: id(), channelId: id() };
+    const otherHost = f.binding(f.principal());
+    const hostTicket = await f.registry.issue(otherHost.auth, otherTarget, {
+      requestId: randomUUID(),
+    });
+    const joinedHost = await f.registry.join(otherHost, {
+      ticket: hostTicket.ticket,
+      requestId: randomUUID(),
+    });
+    const otherMember = f.binding(f.principal());
+    const memberTicket = await f.registry.issue(otherMember.auth, otherTarget, {
+      requestId: randomUUID(),
+    });
+    const joinedMember = await f.registry.join(otherMember, {
+      ticket: memberTicket.ticket,
+      requestId: randomUUID(),
+    });
+    const envelope = {
+      ...otherTarget,
+      sessionId: hostTicket.sessionId,
+      epoch: hostTicket.epoch,
+      callGeneration: joinedHost.ack.data.result.callGeneration,
+      expectedPolicyRevision: 2,
+    };
+    const { workspaceId: _w, channelId: _c, ...command } = envelope;
+    void _w;
+    void _c;
+    const draft = (
+      await f.registry.saveActivityDraft(otherHost, {
+        ...command,
+        requestId: randomUUID(),
+        payload: {
+          draftId: null,
+          expectedDraftRevision: null,
+          durationMinutes: 1,
+          assignment: {
+            mode: 'MANUAL',
+            groups: [{ name: 'B', participantIds: [joinedMember.ack.data.result.participantId] }],
+          },
+        },
+      })
+    ).data.result.draft!;
+    await f.registry.activity(otherHost, 'start', {
+      ...command,
+      requestId: randomUUID(),
+      payload: { draftId: draft.draftId, draftRevision: draft.draftRevision },
+    });
+    await vi.waitFor(() => expect(f.coordinator.stats().operations).toBe(0));
+    const initial = f.media.mock.calls.length;
+    const original = f.resolveAuthority.getMockImplementation()!;
+    const held = deferred<void>();
+    let entered = false;
+    f.resolveAuthority.mockImplementation(async (auth, target) => {
+      if (target.workspaceId === f.target.workspaceId) {
+        entered = true;
+        await held.promise;
+      }
+      return original(auth, target);
+    });
+    f.advance(60_000);
+    const sweeping = f.registry.sweepExpired();
+    try {
+      await vi.waitFor(() => expect(entered).toBe(true));
+      expect(
+        f.media.mock.calls
+          .slice(initial)
+          .some(([r]) => r.sessionId === hostTicket.sessionId && r.target.type === 'SCOPE'),
+      ).toBe(true);
+    } finally {
+      held.resolve();
+      await sweeping;
+    }
+  });
+  it('keeps MAIN requests available while expired GROUP cleanup is awaiting an ACK', async () => {
+    const f = await prepared();
+    await f.registry.activity(f.host, 'start', f.start);
+    const held = deferred<void>();
+    f.board.mockImplementation(async (r) => {
+      await held.promise;
+      return cleanupAck(r);
+    });
+    f.advance(60_000);
+    let mainReady = false;
+    const main = f.registry.withContext(
+      f.host.socketId,
+      { ...f.context, callGeneration: 1 },
+      (v) => {
+        mainReady = true;
+        return v;
+      },
+    );
+    try {
+      await vi.waitFor(() => expect(mainReady).toBe(true));
+      expect(await main).toMatchObject({ ok: true, context: { scope: { type: 'MAIN' } } });
+      expect(await f.state()).toMatchObject({ phase: 'ACTIVITY_ENDING' });
+      expect(await f.registry.withContext(f.member.socketId, f.context, (v) => v)).toMatchObject({
+        ok: false,
+      });
+      await expect(
+        f.registry.resync(f.member, { ...f.context, requestId: randomUUID(), payload: {} }),
+      ).rejects.toMatchObject({ code: 'DEPENDENCY_UNAVAILABLE' });
+      expect(
+        await f.registry.eligibility(f.host, {
+          ...f.context,
+          callGeneration: 1,
+          requestId: randomUUID(),
+          payload: {},
+        }),
+      ).toHaveProperty('data');
+    } finally {
+      f.board.mockImplementation(async (r) => cleanupAck(r));
+      held.resolve();
+      await main;
+      await f.registry.sweepExpired();
+    }
+  });
+  it('revokes group media at deadline before a failing authority dependency can block cleanup', async () => {
+    const f = await prepared();
+    await f.registry.activity(f.host, 'start', f.start);
+    const initialCalls = f.media.mock.calls.length;
+    const resolve = f.resolveAuthority.getMockImplementation()!;
+    f.resolveAuthority.mockRejectedValue(new Error('authority unavailable'));
+    f.advance(60_000);
+    await f.registry.sweepExpired();
+    expect(f.media.mock.calls.slice(initialCalls).some(([r]) => r.target.type === 'SCOPE')).toBe(
+      true,
+    );
+    f.resolveAuthority.mockImplementation(resolve);
+    await f.registry.sweepExpired();
+    expect(await f.state()).toMatchObject({ phase: 'GUIDANCE', round: null });
+  });
   it('mounts start/leave/rejoin with shared round, rejects wrong group/host and expired admission', async () => {
     const f = await prepared();
     const ack = await f.registry.activity(f.host, 'start', f.start);
@@ -344,10 +481,15 @@ describe('ACTIVITY runtime registry', () => {
     expect(await f.registry.withContext(f.member.socketId, f.context, (v) => v)).toMatchObject({
       ok: false,
     });
+    await f.registry.sweepExpired();
+    expect(await f.registry.withContext(f.member.socketId, f.context, (v) => v)).toMatchObject({
+      ok: true,
+      context: { scope: { type: 'MAIN' } },
+    });
     await expect(f.registry.activity(f.member, 'join', await command())).rejects.toMatchObject({
       code: 'CONFLICT',
     });
-    expect((await f.state()).round).toEqual(snapshot.round);
+    expect(await f.state()).toMatchObject({ phase: 'GUIDANCE', round: null });
   });
   it('cancels a pending start on host request, coalesces retry and never revives DISCUSSION', async () => {
     const f = await prepared();
@@ -3114,6 +3256,33 @@ describe('SCRUM-82 MAIN join registry', () => {
     });
     await expect(task).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(f.registry.stats().ownerships).toBe(0);
+  });
+
+  it('does not spend the operation budget when wall time jumps during an authority read', async () => {
+    const f = setup();
+    f.elapsedNow.mockReturnValue(0);
+    const ticket = await f.issue();
+    const socket = f.binding();
+    const joined = await f.registry.join(socket, {
+      ticket: ticket.ticket,
+      requestId: randomUUID(),
+    });
+    const original = f.resolveAuthority.getMockImplementation()!;
+    f.resolveAuthority.mockImplementationOnce(async (auth, target) => {
+      f.advance(60_000);
+      return original(auth, target);
+    });
+    expect(
+      await f.registry.withContext(
+        socket.socketId,
+        {
+          sessionId: ticket.sessionId,
+          epoch: ticket.epoch,
+          callGeneration: joined.ack.data.result.callGeneration,
+        },
+        (result) => result.ok,
+      ),
+    ).toBe(true);
   });
 
   it('keeps the grant denied when a DB await crosses the operation deadline', async () => {
