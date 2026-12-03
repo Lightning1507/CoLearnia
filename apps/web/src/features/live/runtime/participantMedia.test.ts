@@ -34,3 +34,39 @@ it('fences participant status by the current session, generation, audience, poli
     });
   }
 });
+
+it('admits the current MAIN host status from permitted source state in DISCUSSION, without admitting other outsiders', () => {
+  const scope = { type: 'GROUP' as const, groupId: crypto.randomUUID() };
+  const groupSnapshot = { ...snapshot, context: { ...context, scope } };
+  const groupProjection = {
+    ...projection,
+    participants: [],
+    hostParticipantId: person,
+    viewer: { ...projection.viewer, scope: { ...scope, mode: 'DISCUSSION' as const } },
+  };
+  expect(participantMediaState(groupSnapshot, person, groupProjection).speaking).toBe('speaking');
+  expect(
+    participantMediaState(groupSnapshot, person, {
+      ...groupProjection,
+      hostParticipantId: '4'.repeat(24),
+    }).speaking,
+  ).toBe('unavailable');
+  expect(
+    participantMediaState(groupSnapshot, person, {
+      ...groupProjection,
+      viewer: {
+        ...groupProjection.viewer,
+        scope: {
+          ...scope,
+          mode: 'ACTIVITY',
+          roundId: crypto.randomUUID(),
+          deadline: '2026-12-02T15:00:00.000Z',
+        },
+      },
+    }).speaking,
+  ).toBe('unavailable');
+  expect(
+    participantMediaState({ ...groupSnapshot, participants: {} }, person, groupProjection)
+      .microphone,
+  ).toBe('unknown');
+});

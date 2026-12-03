@@ -24,6 +24,7 @@ import './live-v11.css';
 
 import { MainCallContext } from './runtime/mainCallContext';
 import { WorkspaceDepartureGuard } from './WorkspaceDepartureGuard';
+import { DiscussionControls } from './room/DiscussionControls';
 
 const workspaceBrowseRoute = /^\/workspaces(?:\/[a-f0-9]{24}(?:\/channels\/[a-f0-9]{24})?)?$/i;
 
@@ -378,7 +379,7 @@ function MainCallHost({
                 <WorkspaceIcon name="menu" />
               </button>
             ),
-            description: `Phòng chung · ${state.projection?.viewer.role === 'HOST' ? 'Bạn là host' : 'Bạn là thành viên'}`,
+            description: `${state.projection?.viewer.scope.type === 'GROUP' ? (state.projection.viewer.scope.mode === 'DISCUSSION' ? 'Nhóm thảo luận' : 'Nhóm hoạt động') : 'Phòng chung'} · ${state.projection?.viewer.role === 'HOST' ? 'Bạn là host' : 'Bạn là thành viên'}`,
             position: (
               <button
                 type="button"
@@ -449,7 +450,13 @@ function MainCallHost({
                     panel === 'chat' ? (
                       <p>Chat cuộc họp chưa khả dụng.</p>
                     ) : (
-                      <ParticipantRoster projection={state.projection} />
+                      <>
+                        <ParticipantRoster projection={state.projection} />
+                        <DiscussionControls
+                          runtime={state.resources.discussion}
+                          projection={state.projection}
+                        />
+                      </>
                     ),
                   onBackToStage: closePanel,
                 }

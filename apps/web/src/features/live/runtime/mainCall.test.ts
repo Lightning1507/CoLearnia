@@ -199,6 +199,7 @@ beforeEach(() => {
         startDevices,
         inspectAudio: vi.fn(),
         devices: {} as never,
+        discussion: {} as never,
         picker: {} as never,
       };
     },

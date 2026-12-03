@@ -16,9 +16,10 @@ type PublishIntent = {
   context: DeviceMediaContext;
   signal: AbortSignal;
   source?: MediaSourceDescriptor;
+  transportId?: string;
 };
 type CloseTarget = { producerId: string } | { createRequestId: string };
-type PendingClose = { context: DeviceMediaContext; target: CloseTarget };
+type PendingClose = { context: DeviceMediaContext; target: CloseTarget; transportId: string };
 
 function envelope(context: DeviceMediaContext) {
   return {
@@ -57,7 +58,7 @@ export function createDeviceMediaSocket(
     const { target } = pending;
     const input = mediaDeviceProducerCloseInputSchema.parse({
       ...envelope(context),
-      payload: { transportId: send.id, target },
+      payload: { transportId: pending.transportId, target },
     });
     try {
       const ack = mediaDeviceProducerCloseAckSchema.parse(
@@ -93,8 +94,9 @@ export function createDeviceMediaSocket(
           stopTracks: false,
           appData: { deviceIntent: key },
         });
+        const transportId = intents.get(key)?.transportId ?? send.id;
         pendingClose.delete(track.kind);
-        producer.on('transportclose', () => devices.updateContext(null));
+        producer.on('transportclose', () => devices.invalidateContext(context));
         const source = intents.get(key)?.source;
         const detachPreview = source
           ? track.kind === 'video'
@@ -105,7 +107,7 @@ export function createDeviceMediaSocket(
           async close() {
             detachPreview?.();
             producer.close();
-            const pending = { context, target: { producerId: producer.id } };
+            const pending = { context, transportId, target: { producerId: producer.id } };
             pendingClose.set(track.kind, pending);
             await close(track.kind, pending);
           },
@@ -162,8 +164,10 @@ export function createDeviceMediaSocket(
         ...envelope(intent.context),
         payload: { transportId: send.id, sourceKind, rtpParameters },
       });
+      intent.transportId = input.payload.transportId;
       pendingClose.set(kind, {
         context: intent.context,
+        transportId: input.payload.transportId,
         target: { createRequestId: input.requestId },
       });
       const ack = mediaProducerCreateAckSchema.parse(

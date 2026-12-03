@@ -1,8 +1,8 @@
 diff --git a/npm-scripts.mjs b/npm-scripts.mjs
-index 648139e986bca22868ef8581258a9d0c5659eb01..6a33c82a7de5adedc3b37e34b8d5ca63afd699cc 100644
+index 648139e986bca22868ef8581258a9d0c5659eb01..ce57e5aafe88b97e3f2fe9f1daafd397638e9d14 100644
 --- a/npm-scripts.mjs
 +++ b/npm-scripts.mjs
-@@ -661,25 +661,15 @@ async function prebuildWorker() {
+@@ -661,25 +661,16 @@ async function prebuildWorker() {
  	const workerPrebuildTarPath = `${WORKER_PREBUILD_DIR}/${workerPrebuildTar}`;
  
  	try {
@@ -25,19 +25,20 @@ index 648139e986bca22868ef8581258a9d0c5659eb01..6a33c82a7de5adedc3b37e34b8d5ca63
 -				.on('finish', resolve)
 -				.on('error', reject);
 -		});
++		// tar 8 returns a Promise for file output instead of a Node stream.
 +		await tar.create(
 +			{
 +				cwd: WORKER_RELEASE_DIR,
++				file: path.resolve(workerPrebuildTarPath),
 +				gzip: true,
 +				strict: true,
-+				file: workerPrebuildTarPath,
 +			},
 +			[WORKER_RELEASE_BIN]
 +		);
  	} catch (error) {
  		logError(
  			'prebuildWorker() | failed to create mediasoup-worker prebuilt tar file:',
-@@ -739,15 +729,13 @@ async function downloadPrebuiltWorker() {
+@@ -739,15 +730,13 @@ async function downloadPrebuiltWorker() {
  
  	return new Promise(resolve => {
  		// Extract mediasoup-worker in the official mediasoup-worker path.
@@ -60,7 +61,7 @@ index 648139e986bca22868ef8581258a9d0c5659eb01..6a33c82a7de5adedc3b37e34b8d5ca63
  				logInfo(
  					'downloadPrebuiltWorker() | got mediasoup-worker prebuilt binary'
  				);
-@@ -801,7 +789,7 @@ async function downloadPrebuiltWorker() {
+@@ -801,7 +790,7 @@ async function downloadPrebuiltWorker() {
  					}
  				}
  			})
