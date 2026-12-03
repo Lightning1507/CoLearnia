@@ -4,10 +4,10 @@ packages:
 
 saveExact: true
 strictPeerDependencies: true
-# Pin patched transitive dependencies until their consumers update their ranges.
 overrides:
   'ws@>=8.0.0 <8.23.0': 8.23.1
-  'mediasoup>tar': 8.0.4
+  # mediasoup's installer is patched below for tar 8's promise API.
+  'mediasoup>tar': 8.0.5
 allowBuilds:
   argon2: false
   mediasoup: true
@@ -20,3 +20,5 @@ auditConfig:
     - GHSA-fc5q-39xc-vjpf
 patchedDependencies:
   mediasoup@3.32.2: patches/mediasoup@3.32.2.patch
+minimumReleaseAgeExclude:
+  - tar@8.0.5
