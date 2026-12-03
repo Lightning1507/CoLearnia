@@ -4,9 +4,16 @@ import type { SessionProjectionState } from './sessionProjectionRuntime';
 import { context } from '../../../../test/browser/camera-tiles/fixtures';
 
 function fixture() {
+  let snapshot = { status: 'ready', cursor: context, projection: null } as SessionProjectionState;
+  const listeners = new Set<() => void>();
   const projection = {
-    getSnapshot: () =>
-      ({ status: 'ready', cursor: context, projection: null }) as SessionProjectionState,
+    getSnapshot: () => snapshot,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
     resync: vi.fn(),
   };
   const abort = new AbortController();
@@ -23,7 +30,17 @@ function fixture() {
       },
     },
   });
-  return { runtime, projection, abort, command, completed };
+  return {
+    runtime,
+    projection,
+    abort,
+    command,
+    completed,
+    change(next: SessionProjectionState) {
+      snapshot = next;
+      for (const listener of listeners) listener();
+    },
+  };
 }
 
 it('keeps the original command identity across uncertain delivery and pending cleanup', async () => {
@@ -83,4 +100,185 @@ it('does not send an invalid roster or create another intent while sending', asy
   await f.runtime.retry();
   expect(f.command).toHaveBeenCalledOnce();
   f.abort.abort();
+});
+
+it('reads LIVE eligibility across scopes without projecting it into group membership', async () => {
+  const f = fixture();
+  const participants = [
+    {
+      participantId: '3'.repeat(24),
+      displayName: 'Ở nhóm riêng',
+      role: 'MEMBER',
+      connected: true,
+      scope: { type: 'GROUP', groupId: crypto.randomUUID() },
+    },
+  ];
+  f.command.mockImplementation(async (_, input) => ({
+    requestId: input.requestId,
+    data: { status: 'completed', result: { policyRevision: context.policyRevision, participants } },
+  }));
+  await f.runtime.refreshEligibility();
+  expect(f.command.mock.calls[0]?.[0]).toBe('session.eligibility');
+  expect(f.command.mock.calls[0]?.[1]).not.toHaveProperty('expectedPolicyRevision');
+  expect(f.runtime.getEligibility().result?.participants).toEqual(participants);
+  expect(f.projection.getSnapshot().projection).toBeNull();
+  f.change({ status: 'syncing', projection: null, cursor: null });
+  expect(f.runtime.getEligibility()).toEqual({ phase: 'idle' });
+  f.abort.abort();
+});
+
+it.each(['context', 'abort'] as const)(
+  'drops late eligibility after %s and never restores its metadata',
+  async (cause) => {
+    const f = fixture();
+    let resolve!: (packet: unknown) => void;
+    f.command.mockImplementation(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    const task = f.runtime.refreshEligibility();
+    await f.runtime.refreshEligibility();
+    expect(f.command).toHaveBeenCalledOnce();
+    if (cause === 'abort') f.abort.abort();
+    else
+      f.change({
+        status: 'ready',
+        projection: null,
+        cursor: {
+          ...context,
+          audienceEpoch: 1,
+          policyRevision: 2,
+          scope: { type: 'GROUP', groupId: crypto.randomUUID() },
+        },
+      });
+    resolve({
+      requestId: f.command.mock.calls[0]![1].requestId,
+      data: { status: 'completed', result: { policyRevision: 0, participants: [] } },
+    });
+    await task;
+    expect(f.runtime.getEligibility().result).toBeUndefined();
+    f.abort.abort();
+  },
+);
+
+it('rejects stale eligibility revision and refuses a picker command built against old policy', async () => {
+  const f = fixture();
+  f.command.mockImplementation(async (_, input) => ({
+    requestId: input.requestId,
+    data: { status: 'completed', result: { policyRevision: 4, participants: [] } },
+  }));
+  await f.runtime.refreshEligibility();
+  expect(f.runtime.getEligibility().phase).toBe('error');
+  expect(f.projection.resync).not.toHaveBeenCalled();
+  await f.runtime.run('host.transfer', { targetParticipantId: '3'.repeat(24) }, 4);
+  expect(f.command).toHaveBeenCalledOnce();
+  expect(f.runtime.getSnapshot().message).toContain('cũ');
+  f.abort.abort();
+});
+
+it('keeps a host transfer intent through lost ACK and pending, without applying role from completed cleanupPending', async () => {
+  const f = fixture();
+  f.command
+    .mockRejectedValueOnce(new Error('lost'))
+    .mockImplementationOnce(async (_, input) => ({
+      requestId: input.requestId,
+      data: {
+        status: 'pending',
+        result: { hostParticipantId: null, policyRevision: 1, cleanupPending: true },
+      },
+    }))
+    .mockImplementationOnce(async (_, input) => ({
+      requestId: input.requestId,
+      data: {
+        status: 'completed',
+        result: { hostParticipantId: '3'.repeat(24), policyRevision: 2, cleanupPending: true },
+      },
+    }));
+  await f.runtime.run('host.transfer', { targetParticipantId: '3'.repeat(24) }, 0);
+  expect(f.runtime.getSnapshot().phase).toBe('unknown');
+  await f.runtime.retry();
+  expect(f.runtime.getSnapshot().phase).toBe('pending');
+  await f.runtime.retry();
+  expect(f.runtime.getSnapshot().phase).toBe('idle');
+  expect(f.command.mock.calls[0]).toEqual(f.command.mock.calls[2]);
+  expect(f.projection.getSnapshot().projection).toBeNull();
+  f.abort.abort();
+});
+
+it.each(['ready', 'syncing', 'error'] as const)(
+  'retires an uncertain command when %s becomes closed and ignores its late ACK',
+  async (previous) => {
+    const f = fixture();
+    let resolve!: (packet: unknown) => void;
+    f.command.mockImplementation(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    const task = f.runtime.run('host.transfer', { targetParticipantId: '3'.repeat(24) });
+    if (previous !== 'ready') f.change({ status: previous, projection: null, cursor: null });
+    f.change({ status: 'closed', projection: null, cursor: null });
+    resolve({
+      requestId: f.command.mock.calls[0]![1].requestId,
+      data: {
+        status: 'completed',
+        result: { hostParticipantId: '3'.repeat(24), policyRevision: 2, cleanupPending: false },
+      },
+    });
+    await task;
+    await f.runtime.retry();
+    expect(f.command).toHaveBeenCalledOnce();
+    expect(f.projection.resync).not.toHaveBeenCalled();
+    expect(f.runtime.getSnapshot().phase).toBe('error');
+    f.abort.abort();
+  },
+);
+
+it('reloads eligibility once after an explicit resync that keeps the same policy revision', async () => {
+  const f = fixture();
+  f.command.mockImplementation(async (_, input) => ({
+    requestId: input.requestId,
+    data: {
+      status: 'completed',
+      result: { policyRevision: context.policyRevision, participants: [] },
+    },
+  }));
+  f.projection.resync.mockImplementation(() =>
+    f.change({ status: 'syncing', projection: null, cursor: null }),
+  );
+  await f.runtime.ensureEligibility();
+  expect(f.runtime.getEligibility().phase).toBe('ready');
+  f.runtime.resync();
+  expect(f.runtime.getEligibility().phase).toBe('idle');
+  f.change({ status: 'ready', projection: null, cursor: context });
+  await f.runtime.ensureEligibility();
+  await f.runtime.ensureEligibility();
+  expect(f.command).toHaveBeenCalledTimes(2);
+  expect(f.runtime.getEligibility().phase).toBe('ready');
+  f.abort.abort();
+});
+
+it('does not emit a command if the call closes during the sending notification', async () => {
+  const f = fixture();
+  f.runtime.subscribe(() => {
+    if (f.runtime.getSnapshot().phase === 'sending')
+      f.change({ status: 'closed', projection: null, cursor: null });
+  });
+  await f.runtime.run('host.transfer', { targetParticipantId: '3'.repeat(24) });
+  expect(f.command).not.toHaveBeenCalled();
+  expect(f.runtime.getSnapshot().phase).toBe('error');
+  f.abort.abort();
+});
+
+it('does not emit eligibility after loading subscribers abort the call', async () => {
+  const f = fixture();
+  f.runtime.subscribeEligibility(() => {
+    if (f.runtime.getEligibility().phase === 'loading') f.abort.abort();
+  });
+  await f.runtime.refreshEligibility();
+  expect(f.command).not.toHaveBeenCalled();
+  expect(f.runtime.getEligibility().result).toBeUndefined();
 });
