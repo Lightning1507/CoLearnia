@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { mongo } from 'mongoose';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { createDatabase } from '../src/lib/database.js';
 import { authModels } from '../src/auth/models.js';
@@ -274,6 +275,131 @@ it('lost write response is reconciled from durable receipt without applying twic
   const revision = (await Channel.findById(f.c.id))!.revision;
   await f.service.mutate(f.owner, f.w.id, f.c.id, v.membershipId, 'ADD', v.input);
   expect((await Channel.findById(f.c.id))!.revision).toBe(revision);
+});
+
+it.each([true, false])(
+  'lost REMOVE intent ACK immediately invokes cleanup without recovery (mandatory=%s)',
+  async (mandatory) => {
+    const f = await fixture();
+    await f.change('ADD');
+    const v = await f.input();
+    const revision = (await Channel.findById(f.c.id))!.revision;
+    f.setMandatory(mandatory);
+    const original = db.transaction.bind(db);
+    let lost = false;
+    const fault = vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+      const result = await original(...args);
+      if (!lost && (await Grant.exists({ 'grantOperation.operationId': v.input.operationId }))) {
+        lost = true;
+        expect((await Grant.findOne({ channelId: f.c.id }))!.grantOperation!.state).toBe('PENDING');
+        throw new mongo.MongoNetworkError('Synthetic lost REMOVE commit acknowledgement');
+      }
+      return result;
+    });
+    try {
+      const result = await f.service.mutate(
+        f.owner,
+        f.w.id,
+        f.c.id,
+        v.membershipId,
+        'REMOVE',
+        v.input,
+      );
+      expect(result).toMatchObject({
+        operationId: v.input.operationId,
+        action: 'REMOVE',
+        status: mandatory ? 'completed' : 'pending',
+        permissionRevoked: mandatory,
+        cleanupPending: !mandatory,
+      });
+      expect(f.messaging.fence).toHaveBeenCalledTimes(1);
+      expect(f.messaging.revoke).toHaveBeenCalledTimes(1);
+      expect(f.live.revoke).toHaveBeenCalledTimes(1);
+      expect(lost).toBe(true);
+      expect((await Channel.findById(f.c.id))!.revision).toBe(revision + 1);
+      await expect(f.readable()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    } finally {
+      fault.mockRestore();
+    }
+    // Exact retry uses the durable intent, never writes another channel revision.
+    f.setMandatory(true);
+    expect(
+      await f.service.mutate(f.owner, f.w.id, f.c.id, v.membershipId, 'REMOVE', v.input),
+    ).toMatchObject({ status: 'completed' });
+    expect((await Channel.findById(f.c.id))!.revision).toBe(revision + 1);
+    await f.change('ADD');
+    await f.service.recover();
+    expect(await f.readable()).toBe(true);
+  },
+);
+
+it('uncommitted REMOVE cannot drive a different durable receipt', async () => {
+  const f = await fixture();
+  await f.change('ADD');
+  const v = await f.input();
+  const before = await Grant.findOne({ channelId: f.c.id }).lean();
+  const revision = (await Channel.findById(f.c.id))!.revision;
+  const fault = vi
+    .spyOn(db, 'transaction')
+    .mockRejectedValueOnce(new mongo.MongoNetworkError('Synthetic failure before commit'));
+  try {
+    await expect(
+      f.service.mutate(f.owner, f.w.id, f.c.id, v.membershipId, 'REMOVE', v.input),
+    ).rejects.toMatchObject({ code: 'DEPENDENCY_UNAVAILABLE' });
+  } finally {
+    fault.mockRestore();
+  }
+  expect(await Grant.findOne({ channelId: f.c.id }).lean()).toEqual(before);
+  expect((await Channel.findById(f.c.id))!.revision).toBe(revision);
+  expect(f.messaging.fence).not.toHaveBeenCalled();
+  expect(f.messaging.revoke).not.toHaveBeenCalled();
+  expect(f.live.revoke).not.toHaveBeenCalled();
+  expect(await f.readable()).toBe(true);
+});
+
+it('failed majority confirmation keeps REMOVE unknown and PENDING denied until recovery', async () => {
+  const f = await fixture();
+  await f.change('ADD');
+  const v = await f.input();
+  const original = db.transaction.bind(db);
+  const findOne = Grant.findOne.bind(Grant);
+  const readFault = vi.spyOn(Grant, 'findOne');
+  let lost = false;
+  const fault = vi.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+    const result = await original(...args);
+    if (!lost && (await Grant.exists({ 'grantOperation.operationId': v.input.operationId }))) {
+      lost = true;
+      readFault.mockImplementationOnce((...queryArgs) => {
+        const query = findOne(...queryArgs);
+        vi.spyOn(query, 'exec').mockImplementationOnce(async () => {
+          expect(query.getOptions().readConcern).toEqual({ level: 'majority' });
+          throw new mongo.MongoNetworkError('Synthetic read-back failure');
+        });
+        return query;
+      });
+      throw new mongo.MongoNetworkError('Synthetic lost REMOVE commit acknowledgement');
+    }
+    return result;
+  });
+  try {
+    await expect(
+      f.service.mutate(f.owner, f.w.id, f.c.id, v.membershipId, 'REMOVE', v.input),
+    ).rejects.toMatchObject({ code: 'DEPENDENCY_UNAVAILABLE' });
+  } finally {
+    fault.mockRestore();
+    readFault.mockRestore();
+  }
+  expect((await Grant.findOne({ channelId: f.c.id }))!.grantOperation!.state).toBe('PENDING');
+  expect(lost).toBe(true);
+  await expect(f.readable()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect(f.messaging.fence).not.toHaveBeenCalled();
+  expect(f.live.revoke).not.toHaveBeenCalled();
+  await f.service.recover();
+  expect(f.messaging.fence).toHaveBeenCalledTimes(1);
+  expect(f.live.revoke).toHaveBeenCalledTimes(1);
+  expect(await f.service.readOperation(f.owner, f.w.id, f.c.id, v.input.operationId)).toMatchObject(
+    { status: 'completed' },
+  );
 });
 
 it('concurrent admins cannot replace the same revision with different grants', async () => {

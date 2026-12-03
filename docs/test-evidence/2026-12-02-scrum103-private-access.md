@@ -78,3 +78,15 @@ Merge `origin/main` tại `7cdab34` vào nhánh PR #180. Giữ cả PRIVATE serv
 - `COLEARNIA_DB_TEST_PORT=27039 pnpm exec vitest run --config vitest.database.config.ts apps/server/test/private-access.integration.ts apps/server/test/private-access-preflight.integration.ts tests/integration/private-access-runtime.integration.ts apps/server/test/attachment-upload.integration.ts apps/server/test/invitation-join.integration.ts apps/server/test/member-preflight.integration.ts`: 6 suites đạt, 43 tests đạt /1 skip R2 thật. Mongo 8.0.16 replica set tạm, không volume, chỉ DB UUID test; không dùng DB ứng dụng/staging.
 - `pnpm media:smoke`: native worker/Router Opus/VP8 đạt; không thay bằng chứng browser/TURN.
 - `git diff --check`: đạt. Chưa kiểm lại browser/staging/R2 hoặc gọi hai tài khoản trong lượt resolve; CI phải đọc trên SHA sau push.
+
+## Sửa mất ACK intent REMOVE theo review M2 ngày 03/12/2026
+
+Review `discussion_r4779893667` tại `1d83c50`: transaction đã commit PENDING nhưng mất phản hồi khiến service trả 503 trước `drive()`, nên request mới bị deny nhưng tài nguyên đang mở chờ retry/sweep mới bị thu.
+
+Service nay đọc lại receipt bằng majority, có giới hạn thời gian, sau khi coordinator đã nhả gate. Chỉ receipt REMOVE khớp Workspace/kênh/membership/incarnation, actor, operationId, fingerprint và cutoff của đúng intent mới đi tiếp vào `drive()` ngay. Không ghi lại intent hoặc báo completed từ việc đọc thấy PENDING; kết quả vẫn theo ACK adapter. Không có receipt khớp hoặc đọc lại lỗi giữ DEPENDENCY_UNAVAILABLE và cơ chế deny/recovery hiện có. Không đổi schema, index, cấu hình hay adapter contract.
+
+Regression dùng MongoDB 8.0.16 replica set test không volume, DB UUID riêng. Fault được đặt sau transaction thật ghi intent (không nhầm transaction ACL trước đó); TEXT/LIVE adapter của ca fault là fixture. Kiểm cả mandatory cleanup đạt/chưa đạt: adapter được gọi trước khi mutate trả về, không gọi recovery để khởi phát; intent chỉ tăng channel revision một lần, retry giữ revision, re-add không bị recovery cũ cắt. Ca không commit không thu receipt ADD cũ; ca majority read lỗi giữ 503/PENDING deny và recovery tiếp tục được. Không dùng các ca này thay bằng chứng mất ACK trên media/R2 thật.
+
+`COLEARNIA_DB_TEST_PORT=27039 pnpm exec vitest run --config vitest.database.config.ts apps/server/test/private-access.integration.ts tests/integration/private-access-runtime.integration.ts apps/server/test/attachment-upload.integration.ts`: **3 suites đạt, 29 tests đạt /1 skip R2 opt-in**. Typecheck server, ESLint hai file TS và `git diff --check` đạt. Container test đã dọn; không đọc/provision/reset DB ứng dụng hoặc staging. Giới hạn browser/R2/TURN và consumer M2/M4 phía trên giữ nguyên.
+
+`pnpm check:prepush`: **exit 0**, 56 harness tests, **111 files /1396 unit/DOM tests đạt**, format/lint/typecheck/build đạt; audit không báo vulnerability theo cấu hình hiện hành. Cảnh báo Vite chunk >500 kB còn nguyên. CI cần đối chiếu SHA sau push, không lấy lượt xanh trước thay bản sửa này.

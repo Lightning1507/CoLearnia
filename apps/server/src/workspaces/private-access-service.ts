@@ -525,9 +525,34 @@ export function createPrivateAccessService(options: {
           });
         });
       } catch (error) {
-        if (isDatabaseUnavailableError(error))
+        if (!isDatabaseUnavailableError(error)) throw error;
+        if (action !== 'REMOVE') throw new PrivateAccessError('DEPENDENCY_UNAVAILABLE');
+        // The transaction may have committed PENDING even when its ACK was lost.
+        // The coordinator has released its gate: confirm only this exact intent,
+        // then drive mandatory revocation without waiting for the recovery sweep.
+        let confirmed: Row | null;
+        try {
+          confirmed = await Grant.findOne({
+            workspaceId,
+            channelId,
+            membershipId,
+            membershipIncarnation: input.expectedIncarnation,
+            'grantOperation.operationId': input.operationId.toLowerCase(),
+            'grantOperation.fingerprint': digest,
+            'grantOperation.actorUserId': auth.userId,
+            'grantOperation.action': 'REMOVE',
+            'grantOperation.incarnation': input.expectedIncarnation,
+            'grantOperation.revision': input.expectedChannelRevision,
+          })
+            .readConcern('majority')
+            .maxTimeMS(maxTimeMS)
+            .lean();
+        } catch (readError) {
+          if (!isDatabaseUnavailableError(readError)) throw readError;
           throw new PrivateAccessError('DEPENDENCY_UNAVAILABLE');
-        throw error;
+        }
+        if (!confirmed) throw new PrivateAccessError('DEPENDENCY_UNAVAILABLE');
+        prepared = confirmed;
       }
       return action === 'REMOVE' ? drive(prepared) : outcome(prepared);
     },
