@@ -739,3 +739,35 @@
   outline: 2px solid var(--meeting-accent);
   outline-offset: -2px;
 }
+
+.discussion-controls {
+  padding: 12px;
+  border-top: 1px solid var(--meeting-line);
+}
+.discussion-controls summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.discussion-controls form,
+.discussion-controls form > label,
+.discussion-controls li {
+  display: grid;
+  gap: 8px;
+  margin-block: 12px;
+}
+.discussion-controls :is(input:not([type='checkbox']), textarea, button) {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px;
+  color: inherit;
+  background: var(--meeting-wash);
+  border: 1px solid var(--meeting-line);
+  border-radius: 6px;
+}
+.discussion-controls fieldset label {
+  display: block;
+  margin-block: 8px;
+}
+.discussion-controls button:disabled {
+  opacity: 0.6;
+}
