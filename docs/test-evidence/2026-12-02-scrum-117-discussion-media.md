@@ -67,3 +67,19 @@ Chưa có bằng chứng hai browser trao đổi audio/video thật trong DISCUS
 5. Kiểm SCREEN readiness cho M5, nguồn bị pause/đổi/dừng không giữ track cũ. Kiểm lại năm người và không tạo thêm graph/transport/listener khi mở/đóng panel.
 
 Nguồn: [DISCUSSION contract](../contracts/discussion-lifecycle.md), [groups/media policy](../product/groups-media-policy.md), [local runbook](../runbooks/local-development.md). Không đưa secret/token/resume ticket/cookie hoặc nội dung nhóm riêng vào log/evidence.
+
+## Sửa sau review PR 183 — 03/12/2026
+
+Nền `e8e5fe6`, delta còn trong working tree. Review tìm được khe giữa ACK tạo transport và snapshot ownTransports: cache theo direction có thể trả handle của audience cũ vì registry chưa giữ handle để đóng. Không coi đây là bằng chứng vượt ACL server.
+
+Đã gắn binding cho transport/pending, thu entry/abort ngay khi authority đổi; callback cũ đối chiếu đúng entry và handle. Consumer kiểm lại transport sau khi chờ snapshot; Abort do đổi binding không thành lỗi media của lượt mới. Giữ reuse khi chỉ metadata/policyRevision đổi và giữ báo lỗi transport hiện hành khi close callback re-enter.
+
+Composition test `mainMediaTransports.test.ts` chạy qua initializeMainMedia với native/HTTP/signaling ports stub, không chép riêng ensureTransport ra để thử:
+
+- SEND và RECV: create ACK trước ownTransports, xác nhận trackOwnTransport chưa được gọi; đổi MAIN sang GROUP đóng handle ngay và lần tiếp theo tạo handle mới.
+- Policy-only giữ cùng handle; null authority đóng handle và không cấp request mới.
+- ACK cũ đến khi SEND mới còn pending: request cũ đã abort, không tạo native handle, finally không xóa pending mới; hai caller mới dùng chung đúng request.
+- Connect/failure callback của handle cũ không resync/báo lỗi/đóng handle mới. Transport hiện hành lỗi vẫn được báo khi close callback đồng bộ xóa entry.
+- Consumer cũ hoàn tất sau khi đổi audience bị đóng/bỏ, không giữ key làm nguồn MIC bài giảng MAIN còn được phép bị kẹt ở scope mới.
+
+`pnpm check` ngày 03/12 đạt, exit 0: 110 files / 1394 tests, gồm 12 ca trong mainMedia và mainMediaTransports; harness/format/lint/typecheck/build qua. Media smoke đạt. Build web vẫn cảnh báo chunk >500 kB như trước, không đổi cổng/giới hạn. Những test này không thay browser/RTP/TURN hoặc các ca chưa nghiệm thu ở trên.
