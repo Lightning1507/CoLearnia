@@ -511,7 +511,7 @@ it('explicit provisioning check is read-only and apply only installs the reviewe
   }
   try {
     const checked = await run('check');
-    expect(checked.code).toBe(0);
+    expect(checked.code).toBe(1);
     expect(checked.output).toContain('validator: not ready');
     const before = await db.connection
       .db!.listCollections({ name: 'memberships' }, { nameOnly: false })
@@ -520,6 +520,9 @@ it('explicit provisioning check is read-only and apply only installs the reviewe
     const applied = await run('apply');
     expect(applied.code).toBe(0);
     expect(applied.output).toContain('validator/indexes verified');
+    const ready = await run('check');
+    expect(ready.code).toBe(0);
+    expect(ready.output).toContain('member indexes: ready; validator: ready');
     const f = runtime();
     expect(await f.service.start()).toBe(true);
   } finally {

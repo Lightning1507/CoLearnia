@@ -111,3 +111,28 @@ CI run `46860705128` tại `b09cbcf` chỉ lỗi job Dependency audit: 18 High v
 - Chạy trực tiếp `npm-scripts.mjs postinstall` và `worker:prebuild` trong package mediasoup đã patch: tải/giải nén prebuilt worker macOS arm64, xác minh binary và tạo archive đạt. `pnpm media:smoke`: native worker/Router Opus/VP8 đạt; không chứng minh browser/TURN.
 
 G01 vẫn chưa kiểm hoàn tất như phần giới hạn ở trên; sửa CI không bổ sung bằng chứng hành trình hai tài khoản.
+
+## Sửa preflight theo review M4 ngày 03/12/2026
+
+Đối chiếu `discussion_r4773903095` trên PR #181 tại `9d06c8c`: `member-preflight.ts check` trước đây in `not ready` nhưng vẫn exit 0. Nay trả exit 1 khi thiếu index hoặc validator canonical chưa đạt strict/error, giữ nguyên chế độ chỉ đọc và nhánh `apply` yêu cầu operator xác nhận. Runbook ghi rõ phải dừng rollout khi exit khác 0; không provision DB ứng dụng/staging trong lượt sửa.
+
+Thêm `apps/server/test/member-preflight.integration.ts`, gọi CLI thật bằng subprocess trên MongoDB 8.0.16 replica set riêng, database UUID và container không volume tại loopback 27039:
+
+- Thiếu cả index/validator, chỉ thiếu validator hoặc chỉ thiếu index: exit 1.
+- Schema lịch sử chưa có `joinReceipt`, validator `warn` hoặc `moderate`: exit 1.
+- Chạy CLI `apply` thật trên DB test rồi `check`: exit 0; dữ liệu membership không thay đổi.
+- Mỗi `check` đối chiếu collection metadata, indexes và toàn bộ document trước/sau để xác nhận không ghi.
+
+Test provisioning cũ trong `workspace-members.integration.ts` cũng được cập nhật từ kỳ vọng exit 0 khi chưa ready sang exit 1, bổ sung check exit 0 sau apply. Lượt đầu ba suite bắt được assertion lịch sử này; sau sửa đã chạy lại cả ba suite đạt.
+
+Kiểm trên bản sửa trước commit:
+
+```sh
+pnpm install --frozen-lockfile
+COLEARNIA_DB_TEST_PORT=27039 pnpm exec vitest run --config vitest.database.config.ts apps/server/test/member-preflight.integration.ts apps/server/test/invitation-join.integration.ts apps/server/test/workspace-members.integration.ts
+pnpm check
+pnpm audit --audit-level=high
+git diff --check
+```
+
+Kết quả: install đạt; **3 suites /38 DB tests đạt**; `pnpm check` exit 0, **55 harness tests, 107 files /1368 tests đạt**, format/lint/typecheck/build đạt; audit không báo vulnerability theo cấu hình hiện hành. Cảnh báo Vite chunk >500 kB vẫn giữ. Container test được dọn sau kiểm; không reset/seed/migrate dữ liệu người dùng. Không thay auth/membership transaction, schema, media hoặc dependency trong lượt này. **G01 chưa kiểm hoàn tất**, không dùng CLI/DB/unit làm bằng chứng browser hai tài khoản. CI SHA mới phải kiểm riêng sau push.

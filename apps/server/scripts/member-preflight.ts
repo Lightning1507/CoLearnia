@@ -63,6 +63,7 @@ try {
   stdout.write(
     `Database: ${database.connection.name}; member indexes: ${check.ready ? 'ready' : 'not ready'}; validator: ${validatorReady ? 'ready' : 'not ready'}.\n`,
   );
+  if (mode === 'check' && (!check.ready || !validatorReady)) process.exitCode = 1;
   if (mode === 'apply') {
     const prompt = createInterface({ input: stdin, output: stdout });
     let answer: string;
