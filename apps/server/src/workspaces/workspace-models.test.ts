@@ -178,3 +178,19 @@ describe('SCRUM-30 workspace models', () => {
     );
   });
 });
+
+it('keeps join reconciliation receipt private in new documents and explicit selects', async () => {
+  const row = new Membership({
+    ...membershipInput(),
+    joinReceipt: {
+      operationId: 'a'.repeat(36),
+      fingerprint: 'b'.repeat(64),
+      authSessionId: 'c'.repeat(24),
+      incarnation: 1,
+    },
+  });
+  await expect(row.validate()).resolves.toBeUndefined();
+  expect(row.toJSON()).not.toHaveProperty('joinReceipt');
+  expect(row.toObject()).not.toHaveProperty('joinReceipt');
+  expect(Membership.schema.path('joinReceipt').options.select).toBe(false);
+});

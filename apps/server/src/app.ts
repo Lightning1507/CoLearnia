@@ -17,6 +17,7 @@ export function createApp(
   textRouter?: Router,
   liveChannelRouter?: Router,
   upload?: { router: Router; ready: () => boolean },
+  invitationJoinRouter?: Router,
 ) {
   const app = express();
   app.disable('x-powered-by');
@@ -50,6 +51,7 @@ export function createApp(
   }
   if (textRouter) app.use('/api/v1/channels', textRouter);
   if (liveChannelRouter) app.use('/api/v1/channels', liveChannelRouter);
+  if (invitationJoinRouter) app.use('/api/v1/invitations', invitationJoinRouter);
   if (workspaceRouter) app.use('/api/v1/workspaces', workspaceRouter);
   if (mediaRouter) app.use('/api/v1/live-sessions', mediaRouter);
 

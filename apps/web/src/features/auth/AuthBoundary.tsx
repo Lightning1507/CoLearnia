@@ -1,3 +1,5 @@
+import { InvitationPage } from '../workspaces/InvitationPage';
+import { useInvitation } from '../workspaces/invitation-context';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
@@ -11,6 +13,7 @@ import { useMainCall } from '../live/runtime/mainCallContext';
 // Composition point for SCRUM-34. No fixture identity is used after authentication.
 export function AuthBoundary() {
   const mainCall = useMainCall();
+  const invitation = useInvitation();
   const client = useQueryClient();
   const location = useLocation();
   const pathname = location.pathname.replace(/\/+$/, '') || '/';
@@ -58,6 +61,7 @@ export function AuthBoundary() {
   }, [clearSession, data]);
 
   async function logout(value: AuthenticatedData) {
+    invitation.update(null);
     mainCall.clear();
     if (logoutInFlight.current) return;
     logoutInFlight.current = true;
@@ -139,6 +143,15 @@ export function AuthBoundary() {
     );
     if (loggingOut || logoutError === 'denied' || logoutError === 'unknown')
       return <main className="auth-state">{account}</main>;
+    if (pathname === '/invite')
+      return (
+        <InvitationPage
+          key={data.user.id + ':' + data.expiresAt + ':' + invitation.value?.token}
+          session={data}
+        />
+      );
+    if (invitation.value && (pathname === '/login' || pathname === '/register' || pathname === '/'))
+      return <Navigate to="/invite" replace />;
     if (pathname === '/workspaces')
       return <WorkspacePicker key={data.user.id} session={data} account={account} />;
     if (pathname.startsWith('/workspaces/'))
@@ -152,6 +165,8 @@ export function AuthBoundary() {
       );
     return <Navigate to="/workspaces" replace />;
   }
+  if (pathname === '/invite')
+    return <InvitationPage key={invitation.value?.token} session={null} />;
   if (pathname !== '/login' && pathname !== '/register') return <Navigate to="/login" replace />;
   return (
     <>

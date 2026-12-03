@@ -86,6 +86,15 @@ const memberOperationSchema = new Schema(
   },
   { _id: false, strict: 'throw' },
 );
+const joinReceiptSchema = new Schema(
+  {
+    operationId: { type: String, required: true },
+    fingerprint: { type: String, required: true },
+    authSessionId: { type: String, required: true },
+    incarnation: integer(1),
+  },
+  { _id: false, strict: 'throw' },
+);
 const membershipSchema = new Schema(
   {
     workspaceId: { ...reference, immutable: true },
@@ -103,9 +112,18 @@ const membershipSchema = new Schema(
     joinedAt: { type: Date, required: true },
     removedAt: { type: Date, default: null },
     memberOperation: { type: memberOperationSchema, default: undefined },
+    joinReceipt: { type: joinReceiptSchema, default: undefined, select: false },
   },
   { collection: 'memberships', strict: 'throw', timestamps: true, versionKey: false },
 );
+for (const format of ['toObject', 'toJSON'] as const) {
+  membershipSchema.set(format, {
+    transform: (_document, value) => {
+      delete value.joinReceipt;
+      return value;
+    },
+  });
+}
 membershipSchema.pre('validate', function () {
   if (
     (this.status === 'ACTIVE' && this.removedAt !== null) ||
@@ -243,6 +261,17 @@ export const workspaceCollectionValidators = {
             revision: safeInteger(0),
             joinedAt: { bsonType: 'date' },
             removedAt: nullableDate,
+            joinReceipt: {
+              bsonType: 'object',
+              additionalProperties: false,
+              required: ['operationId', 'fingerprint', 'authSessionId', 'incarnation'],
+              properties: {
+                operationId: { bsonType: 'string', pattern: '^[a-f0-9-]{36}$' },
+                fingerprint: { bsonType: 'string', pattern: '^[a-f0-9]{64}$' },
+                authSessionId: { bsonType: 'string', pattern: '^[a-f0-9]{24}$' },
+                incarnation: safeInteger(1),
+              },
+            },
             memberOperation: {
               bsonType: 'object',
               additionalProperties: false,

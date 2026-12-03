@@ -25,13 +25,19 @@ try {
       'Existing memberships collection required; no database is created by this command.',
     );
   const wanted = workspaceCollectionValidators.memberships;
-  const previous = structuredClone(wanted);
-  delete (previous.$and[0]!.$jsonSchema!.properties as Record<string, unknown>)['memberOperation'];
+  // Explicitly recognize the exact historical baselines; never overwrite a custom validator.
+  const beforeJoin = structuredClone(wanted);
+  delete (beforeJoin.$and[0]!.$jsonSchema!.properties as Record<string, unknown>)['joinReceipt'];
+  const beforeMember = structuredClone(beforeJoin);
+  delete (beforeMember.$and[0]!.$jsonSchema!.properties as Record<string, unknown>)[
+    'memberOperation'
+  ];
   if (
     info.options?.validator &&
     Object.keys(info.options.validator).length &&
-    !isDeepStrictEqual(info.options.validator, wanted) &&
-    !isDeepStrictEqual(info.options.validator, previous)
+    ![wanted, beforeJoin, beforeMember].some((value) =>
+      isDeepStrictEqual(info.options!.validator, value),
+    )
   )
     throw new Error(
       'Existing validator differs from reviewed baseline; review it manually, do not overwrite.',
@@ -52,11 +58,12 @@ try {
   const check = await preflightIndexes(database.connection, indexes);
   const validatorReady =
     isDeepStrictEqual(info.options?.validator, wanted) &&
-    info.options?.validationAction !== 'warn' &&
-    info.options?.validationLevel !== 'off';
+    info.options?.validationAction === 'error' &&
+    info.options?.validationLevel === 'strict';
   stdout.write(
     `Database: ${database.connection.name}; member indexes: ${check.ready ? 'ready' : 'not ready'}; validator: ${validatorReady ? 'ready' : 'not ready'}.\n`,
   );
+  if (mode === 'check' && (!check.ready || !validatorReady)) process.exitCode = 1;
   if (mode === 'apply') {
     const prompt = createInterface({ input: stdin, output: stdout });
     let answer: string;
