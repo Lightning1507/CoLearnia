@@ -80,3 +80,12 @@ actor và revision; receipt bị thay thế là unknown, không suy thành công
 
 Startup chỉ preflight; operator áp delta validator qua script được review. Không tự migrate/reset/seed.
 Tắt/rotate không sửa membership, grant PRIVATE hoặc đóng kết nối đang có.
+
+### SCRUM-101: receipt gia nhập
+
+Membership có thêm `joinReceipt` optional/private, một receipt cuối gồm operationId,
+fingerprint, authSessionId và incarnation kết quả. Không lưu token mời. Receipt ghi cùng
+transaction accept/rejoin, không thay `memberOperation` để recovery kick cũ còn chạy đúng
+incarnation. ACTIVE accept không đổi role/incarnation/revision; REMOVED chỉ rejoin với stamp
+hiện hành, role MEMBER và counters +1. Xem [contract lời mời](../contracts/workspace-invitations.md#scrum-101--preview-xác-nhận-và-rejoin).
+Native validator bổ sung trường optional; không thêm collection/index hay tự provision ở startup.

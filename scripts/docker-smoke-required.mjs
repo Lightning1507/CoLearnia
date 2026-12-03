@@ -10,6 +10,7 @@ export function affectsDeployment(path) {
       path,
     ) ||
     path.startsWith('infra/') ||
+    path.startsWith('patches/') ||
     path === 'scripts/prepare.mjs' ||
     path === 'scripts/docker-smoke-required.mjs' ||
     path === '.github/workflows/ci.yml'

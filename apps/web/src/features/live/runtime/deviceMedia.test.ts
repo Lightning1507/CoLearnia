@@ -126,6 +126,41 @@ describe('DeviceMedia', () => {
     expect(camera.track.stop).toHaveBeenCalled();
     devices.dispose();
   });
+  it('keeps MAIN capture on a deadline policy update and stops group capture on return without recapturing', async () => {
+    const microphone = media('audio'),
+      capture = vi.fn(async () => microphone.stream),
+      close = vi.fn(async () => {});
+    const devices = new DeviceMedia(capture, async () => ({ close }));
+    devices.updateContext({ ...context, scope: { type: 'MAIN' } });
+    await devices.start('microphone');
+    devices.updateContext({
+      ...context,
+      scope: { type: 'MAIN' },
+      policyRevision: context.policyRevision + 1,
+    });
+    expect(devices.getSnapshot().microphone.phase).toBe('on');
+    expect(microphone.track.stop).not.toHaveBeenCalled();
+    devices.dispose();
+    const groupMicrophone = media('audio'),
+      groupCapture = vi.fn(async () => groupMicrophone.stream);
+    const groupDevices = new DeviceMedia(groupCapture, async () => ({ close: async () => {} }));
+    groupDevices.updateContext({
+      ...context,
+      scope: { type: 'GROUP', groupId: '10000000-0000-4000-8000-000000000009' },
+      audienceEpoch: context.audienceEpoch + 1,
+    });
+    await groupDevices.start('microphone');
+    expect(groupDevices.getSnapshot().microphone.phase).toBe('on');
+    groupDevices.updateContext({
+      ...context,
+      scope: { type: 'MAIN' },
+      audienceEpoch: context.audienceEpoch + 2,
+    });
+    await vi.waitFor(() => expect(groupDevices.getSnapshot().microphone.phase).toBe('off'));
+    expect(groupMicrophone.track.stop).toHaveBeenCalled();
+    expect(groupCapture).toHaveBeenCalledTimes(1);
+    groupDevices.dispose();
+  });
   it('revokes only the denied device and never recaptures on permission restoration', async () => {
     const microphone = media('audio');
     const camera = media('video');
