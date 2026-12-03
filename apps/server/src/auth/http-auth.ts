@@ -54,6 +54,18 @@ export function createHttpAuth(
   }
 
   return {
+    async optionalAuth(req: Request, res: AuthResponse, next: NextFunction) {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        res.locals.auth =
+          (await readSession(readCookie(req.headers.cookie, authCookie))) ?? undefined;
+        next();
+      } catch (error) {
+        if (error instanceof SessionReadUnavailableError)
+          return authFailure(res, 'DEPENDENCY_UNAVAILABLE', 'Không thể kiểm tra phiên lúc này.');
+        next(error);
+      }
+    },
     async requireAuth(req: Request, res: AuthResponse, next: NextFunction) {
       res.setHeader('Cache-Control', 'no-store');
       try {
