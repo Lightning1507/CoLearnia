@@ -1,4 +1,6 @@
 import { createPrivateAccessService } from './workspaces/private-access-service.js';
+import { createInvitationJoinService } from './workspaces/invitation-join-service.js';
+import { createInvitationJoinRouter } from './workspaces/invitation-join-routes.js';
 import { createInvitationService } from './workspaces/invitation-service.js';
 import { invitationKeys } from './workspaces/invitation-crypto.js';
 import { createServer } from 'node:http';
@@ -241,6 +243,13 @@ const invitations = createInvitationService({
   indexesReady: () => canUseAuthIndexes() && workspaceIndexesReady,
   keys: invitationConfig,
 });
+const invitationJoins = createInvitationJoinService({
+  database,
+  coordinator: operationCoordinator,
+  barrier: accessRevocations.barrier,
+  invitations,
+  indexesReady: () => canUseAuthIndexes() && workspaceIndexesReady,
+});
 const workspaceRouter = httpAuth
   ? createWorkspaceRouter(
       httpAuth,
@@ -274,6 +283,7 @@ const httpServer = createServer(
     textRouter,
     liveChannelRouter,
     attachmentUpload,
+    httpAuth ? createInvitationJoinRouter(httpAuth, invitationJoins) : undefined,
   ),
 );
 const io = createRealtime(
@@ -322,6 +332,8 @@ async function start() {
 
   if (workspaceIndexesReady) {
     try {
+      if (!(await invitationJoins.start()))
+        logger.warn('Invitation accept requires the reviewed membership joinReceipt validator.');
       if (!(await invitations.start()))
         logger.warn(
           'Invitation API requires encryption keys and reviewed invitation validator/indexes.',

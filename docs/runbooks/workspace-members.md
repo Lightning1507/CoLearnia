@@ -16,7 +16,7 @@ pnpm --filter @colearnia/contracts build
 pnpm --filter @colearnia/server exec tsx --env-file-if-exists=../../.env scripts/member-preflight.ts check
 ```
 
-`check` chỉ đọc collection/validator/index và kiểm dữ liệu hiện có có hợp schema mới hay không. Không tự sửa validator custom ngoài baseline, không tạo DB/collection khi thiếu. Sau review delta, backup DB theo vận hành và **người có quyền** xác nhận đúng database, áp dụng:
+`check` chỉ đọc collection/validator/index và kiểm dữ liệu hiện có có hợp schema mới hay không. Exit 0 chỉ khi cả hai index và validator canonical đã sẵn sàng với `validationLevel: strict`, `validationAction: error`; thiếu index, schema cũ (kể cả chưa có `joinReceipt`) hoặc chế độ validator chưa đúng trả exit 1. Pipeline phải dừng khi exit khác 0, không dựa riêng vào dòng log. Không tự sửa validator custom ngoài baseline, không tạo DB/collection khi thiếu. Sau review delta, backup DB theo vận hành và **người có quyền** xác nhận đúng database, áp dụng:
 
 ```bash
 pnpm --filter @colearnia/server exec tsx --env-file-if-exists=../../.env scripts/member-preflight.ts apply

@@ -68,3 +68,13 @@ Lệnh `COLEARNIA_DB_TEST_PORT=27039 pnpm exec vitest run --config vitest.databa
 Lượt này chỉ sửa UI và mô tả contract; không thay server/DB/dependency/media. DOM dùng API mock, không là browser/API hoặc R2 thật. Các giới hạn tích hợp trước đó giữ nguyên; CI phải đối chiếu SHA mới sau push.
 
 Kiểm toàn repo: `pnpm check` **exit 0**, 56 harness tests, **110 files /1371 tests đạt**, format/lint/typecheck/build đạt. `pnpm audit --audit-level=high` không báo vulnerability theo cấu hình audit hiện hành; `git diff --check` đạt. Lượt sandbox đầu bị `listen EPERM` tại loopback; chạy lại nguyên `pnpm check` với quyền phù hợp đạt, không sửa/bỏ test. Chưa chạy lại DB/browser/staging trong lượt UI này; CI tiếp tục chạy DB suite trên SHA mới.
+
+## Resolve conflict với main ngày 03/12/2026
+
+Merge `origin/main` tại `7cdab34` vào nhánh PR #180. Giữ cả PRIVATE service và invitation join ở entry/harness; dùng nguyên lockfile, override và patch mediasoup hiện hành từ main (`tar 8.0.5`, `ws 8.23.1`), không kéo lùi bản vá dependency. Không thay nghiệp vụ PRIVATE hoặc invitation.
+
+- `pnpm install --frozen-lockfile`: đạt.
+- `pnpm check:prepush`: exit 0; 56 harness tests, 111 files /1396 unit và DOM tests đạt; format/lint/typecheck/build và audit đạt theo cấu hình hiện hành. Cảnh báo Vite chunk >500 kB giữ nguyên.
+- `COLEARNIA_DB_TEST_PORT=27039 pnpm exec vitest run --config vitest.database.config.ts apps/server/test/private-access.integration.ts apps/server/test/private-access-preflight.integration.ts tests/integration/private-access-runtime.integration.ts apps/server/test/attachment-upload.integration.ts apps/server/test/invitation-join.integration.ts apps/server/test/member-preflight.integration.ts`: 6 suites đạt, 43 tests đạt /1 skip R2 thật. Mongo 8.0.16 replica set tạm, không volume, chỉ DB UUID test; không dùng DB ứng dụng/staging.
+- `pnpm media:smoke`: native worker/Router Opus/VP8 đạt; không thay bằng chứng browser/TURN.
+- `git diff --check`: đạt. Chưa kiểm lại browser/staging/R2 hoặc gọi hai tài khoản trong lượt resolve; CI phải đọc trên SHA sau push.

@@ -4,12 +4,10 @@ packages:
 
 saveExact: true
 strictPeerDependencies: true
-# Security pins for GHSA-37g9-w4hg-h9qr and the tar 7 advisories.
-# mediasoup's tar 8 installer compatibility is maintained in its scoped patch.
 overrides:
-  'socket.io-adapter@2.5.8>ws': 8.23.1
-  'engine.io-client@6.6.7>ws': 8.23.1
-  'mediasoup@3.32.2>tar': 8.0.2
+  'ws@>=8.0.0 <8.23.0': 8.23.1
+  # mediasoup's installer is patched below for tar 8's promise API.
+  'mediasoup>tar': 8.0.5
 allowBuilds:
   argon2: false
   mediasoup: true
@@ -22,3 +20,5 @@ auditConfig:
     - GHSA-fc5q-39xc-vjpf
 patchedDependencies:
   mediasoup@3.32.2: patches/mediasoup@3.32.2.patch
+minimumReleaseAgeExclude:
+  - tar@8.0.5

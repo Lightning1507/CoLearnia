@@ -1,3 +1,4 @@
+import { InvitationProvider } from '../features/workspaces/InvitationContext';
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link, Route, Routes } from 'react-router-dom';
@@ -19,28 +20,34 @@ export function App() {
     <CallControllerProvider owner={callOwner}>
       <MainCallProvider owner={callOwner}>
         <TextMemoryContext.Provider value={textMemory}>
-          <Routes>
-            <Route path="/" element={<AuthBoundary />} />
-            <Route path="/login" element={<AuthBoundary />} />
-            <Route path="/register" element={<AuthBoundary />} />
-            <Route path="/workspaces" element={<AuthBoundary />} />
-            <Route path="/workspaces/:workspaceId" element={<AuthBoundary />} />
-            <Route path="/workspaces/:workspaceId/channels/:channelId" element={<AuthBoundary />} />
-            <Route
-              path="/workspaces/:workspaceId/channels/:channelId/live"
-              element={<AuthBoundary />}
-            />
-            <Route path="/workspace" element={<WorkspaceFixturePage />} />
-            <Route
-              path="*"
-              element={
-                <main className="not-found">
-                  <h1>Không tìm thấy trang</h1>
-                  <Link to="/">Về trang chính</Link>
-                </main>
-              }
-            />
-          </Routes>
+          <InvitationProvider>
+            <Routes>
+              <Route path="/" element={<AuthBoundary />} />
+              <Route path="/invite" element={<AuthBoundary />} />
+              <Route path="/login" element={<AuthBoundary />} />
+              <Route path="/register" element={<AuthBoundary />} />
+              <Route path="/workspaces" element={<AuthBoundary />} />
+              <Route path="/workspaces/:workspaceId" element={<AuthBoundary />} />
+              <Route
+                path="/workspaces/:workspaceId/channels/:channelId"
+                element={<AuthBoundary />}
+              />
+              <Route
+                path="/workspaces/:workspaceId/channels/:channelId/live"
+                element={<AuthBoundary />}
+              />
+              <Route path="/workspace" element={<WorkspaceFixturePage />} />
+              <Route
+                path="*"
+                element={
+                  <main className="not-found">
+                    <h1>Không tìm thấy trang</h1>
+                    <Link to="/">Về trang chính</Link>
+                  </main>
+                }
+              />
+            </Routes>
+          </InvitationProvider>
         </TextMemoryContext.Provider>
       </MainCallProvider>
     </CallControllerProvider>

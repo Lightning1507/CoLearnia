@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { expect, it, vi } from 'vitest';
 import type { SessionCleanupRequest, SessionCleanupResult } from '@colearnia/contracts';
 import type { PolicyParticipant, SessionPolicyState } from '../policy/session-policy.js';
@@ -120,6 +121,7 @@ function fixture() {
     drafts,
     cleanup: { media: { revoke: media }, messaging: async (r) => ack(r), board },
     run: run as Parameters<typeof createActivityLifecycle>[0]['run'],
+    fence: run as Parameters<typeof createActivityLifecycle>[0]['fence'],
     report,
     changed() {},
     beforeMove,
@@ -147,6 +149,8 @@ function fixture() {
     },
     run,
     report,
+    drafts,
+    saved,
   };
 }
 it('starts once, closes DISCUSSION, moves assigned peers and keeps a shared deadline with MAIN', async () => {
@@ -164,6 +168,215 @@ it('starts once, closes DISCUSSION, moves assigned peers and keeps a shared dead
   expect(f.b.scope.type).toBe('GROUP');
   expect(f.unassigned.scope).toEqual({ type: 'MAIN' });
   expect(f.engine.accept(f.room, f.host, 'start', input, f.gate)).toBe(op);
+});
+it('expires at the server deadline with an offline host, preserving MAIN participants', async () => {
+  const f = fixture();
+  await f.engine.finish(f.engine.accept(f.room, f.host, 'start', f.start(), f.gate));
+  const main = structuredClone(f.unassigned),
+    host = structuredClone(f.host);
+  f.host.connected = false;
+  const mediaCalls = f.media.mock.calls.length;
+  f.advance(59_999);
+  await f.engine.sweep();
+  expect(f.room.state.phase).toBe('ACTIVITY');
+  f.advance(1);
+  await f.engine.sweep();
+  expect(f.room.state).toMatchObject({ phase: 'GUIDANCE', round: null, helpingGroupId: null });
+  expect(f.a.scope).toEqual({ type: 'MAIN' });
+  expect(f.b.scope).toEqual({ type: 'MAIN' });
+  expect(f.unassigned).toEqual(main);
+  expect(f.host).toEqual({ ...host, connected: false });
+  const calls = f.media.mock.calls.slice(mediaCalls).map(([r]) => r);
+  expect(calls.filter((r) => r.target.type === 'SCOPE')).toHaveLength(2);
+  expect(calls.filter((r) => r.target.type === 'PARTICIPANT_SCOPE')).toHaveLength(2);
+  expect([...f.room.state.groups.values()].every((g) => g.state === 'CLOSED')).toBe(true);
+});
+it('keeps expiry denied until permission and pending cleanup are confirmed, independently of bytes', async () => {
+  const f = fixture();
+  await f.engine.finish(f.engine.accept(f.room, f.host, 'start', f.start(), f.gate));
+  f.board.mockImplementation(async (r) => ({
+    ...ack(r),
+    outcome: {
+      permissionRevoked: false,
+      pendingInvalidated: false,
+      cleanupPending: true,
+      errorCode: 'DEPENDENCY_UNAVAILABLE',
+      retryable: false,
+    },
+  }));
+  f.advance(60_000);
+  await f.engine.sweep();
+  expect(f.room.state.phase).toBe('ACTIVITY_ENDING');
+  expect(f.a.scopeTransitionPending).toBe(true);
+  f.board.mockImplementation(async (r) => ({
+    ...ack(r),
+    outcome: {
+      permissionRevoked: true,
+      pendingInvalidated: true,
+      cleanupPending: true,
+    },
+  }));
+  await f.engine.sweep();
+  expect(f.room.state.phase).toBe('GUIDANCE');
+  expect(f.a.scopeTransitionPending).toBeUndefined();
+  f.board.mockImplementation(async (r) => ack(r));
+  await f.engine.sweep();
+  expect(f.room.state.round).toBeNull();
+});
+it('installs expiry synchronously at the gate before a delayed maintenance tick', async () => {
+  const f = fixture();
+  await f.engine.finish(f.engine.accept(f.room, f.host, 'start', f.start(), f.gate));
+  f.advance(60_000);
+  const expiry = f.engine.reconcileHeld(f.room, f.gate);
+  expect(expiry).toBeDefined();
+  expect(f.room.state.phase).toBe('ACTIVITY_ENDING');
+  expect(f.a.scopeTransitionPending).toBe(true);
+  expect(f.engine.reconcileHeld(f.room, f.gate)).toBe(expiry);
+  await f.engine.finish(expiry!);
+  expect(f.room.state.phase).toBe('GUIDANCE');
+});
+it('retains pending join cleanup across deadline and never grants the delayed GROUP', async () => {
+  const f = fixture();
+  await f.engine.finish(f.engine.accept(f.room, f.host, 'start', f.start(), f.gate));
+  const round = f.room.state.round!,
+    groupId = f.a.scope.type === 'GROUP' ? f.a.scope.groupId : '';
+  const input = () => ({ ...f.envelope(f.a), payload: { roundId: round.roundId, groupId } });
+  await f.engine.finish(f.engine.accept(f.room, f.a, 'leave', input(), f.gate));
+  let release!: (r: SessionCleanupResult) => void;
+  let request!: SessionCleanupRequest;
+  f.board.mockImplementationOnce((r) => {
+    request = r;
+    return new Promise<SessionCleanupResult>((resolve) => {
+      release = resolve;
+    });
+  });
+  const joined = f.engine.accept(f.room, f.a, 'join', input(), f.gate);
+  const finishing = f.engine.finish(joined);
+  await vi.waitFor(() => expect(release).toBeDefined());
+  f.advance(60_000);
+  const expired = f.engine.reconcileHeld(f.room, f.gate)!;
+  expect(f.a.scopeTransitionPending).toBe(true);
+  release(ack(request));
+  expect(await finishing).not.toMatchObject({ data: { result: { outcome: 'JOINED' } } });
+  await f.engine.finish(expired);
+  expect(f.room.state).toMatchObject({ phase: 'GUIDANCE', round: null });
+  expect(f.a.scope).toEqual({ type: 'MAIN' });
+  expect(f.a.scopeTransitionPending).toBeUndefined();
+});
+it('does not let cleanup bytes or a duplicate old expiry close a new round', async () => {
+  const f = fixture();
+  await f.engine.finish(f.engine.accept(f.room, f.host, 'start', f.start(), f.gate));
+  f.board.mockImplementation(async (r) => ({
+    ...ack(r),
+    outcome: { permissionRevoked: true, pendingInvalidated: true, cleanupPending: true },
+  }));
+  f.advance(60_000);
+  const old = f.engine.reconcileHeld(f.room, f.gate)!;
+  expect(await f.engine.finish(old)).toMatchObject({
+    data: { status: 'completed', result: { cleanupPending: true } },
+  });
+  f.board.mockImplementation(async (r) => ack(r));
+  const saved = f.drafts.save(
+    f.room,
+    f.host,
+    {
+      ...f.envelope(),
+      payload: {
+        draftId: f.saved.draftId,
+        expectedDraftRevision: f.saved.draftRevision,
+        durationMinutes: 1,
+        assignment: {
+          mode: 'MANUAL',
+          groups: [{ name: 'Next', participantIds: [f.a.participantId, f.b.participantId] }],
+        },
+      },
+    },
+    f.gate,
+  ).data.result.draft!;
+  await f.engine.finish(
+    f.engine.accept(
+      f.room,
+      f.host,
+      'start',
+      {
+        ...f.envelope(),
+        payload: { draftId: saved.draftId, draftRevision: saved.draftRevision },
+      },
+      f.gate,
+    ),
+  );
+  const round = f.room.state.round,
+    scope = { ...f.a.scope },
+    audience = f.a.audienceEpoch;
+  await f.engine.finish(old);
+  await f.engine.sweep();
+  expect(f.room.state.phase).toBe('ACTIVITY');
+  expect(f.room.state.round).toBe(round);
+  expect(f.a.scope).toEqual(scope);
+  expect(f.a.audienceEpoch).toBe(audience);
+});
+it('preserves a replacement generation while old expiry cleanup finishes', async () => {
+  const f = fixture();
+  await f.engine.finish(f.engine.accept(f.room, f.host, 'start', f.start(), f.gate));
+  f.advance(60_000);
+  const expired = f.engine.reconcileHeld(f.room, f.gate)!;
+  f.engine.detach(f.a);
+  f.a.callGeneration++;
+  f.a.audienceEpoch++;
+  f.a.scope = { type: 'MAIN' };
+  const peer = structuredClone(f.a);
+  await f.engine.finish(expired);
+  expect(f.a).toEqual(peer);
+  expect(f.room.state.phase).toBe('GUIDANCE');
+});
+it('does not run an old preparation hook against a replacement generation after a synchronous failure', async () => {
+  const f = fixture();
+  await f.engine.finish(f.engine.accept(f.room, f.host, 'start', f.start(), f.gate));
+  f.beforeMove.mockImplementationOnce(() => {
+    throw new Error('share close unavailable');
+  });
+  f.advance(60_000);
+  expect(() => f.engine.reconcileHeld(f.room, f.gate)).toThrow('share close unavailable');
+  f.a.callGeneration++;
+  f.a.audienceEpoch++;
+  f.a.scope = { type: 'MAIN' };
+  f.beforeMove.mockImplementation((_room, p) => {
+    if (p === f.a) throw new Error('new generation touched');
+  });
+  const expiry = f.engine.reconcileHeld(f.room, f.gate)!;
+  await f.engine.finish(expiry);
+  expect(f.room.state.phase).toBe('GUIDANCE');
+});
+it('does not run expiry after session end or runtime close', async () => {
+  const f = fixture();
+  await f.engine.finish(f.engine.accept(f.room, f.host, 'start', f.start(), f.gate));
+  f.room.state.state = 'ENDED';
+  f.advance(60_000);
+  const calls = f.media.mock.calls.length;
+  await f.engine.sweep();
+  expect(f.media).toHaveBeenCalledTimes(calls);
+  f.engine.close();
+  expect(f.engine.reconcileHeld(f.room, f.gate)).toBeUndefined();
+});
+it('progresses accepted expiry on the next pass even when discovery spends its entire budget', async () => {
+  const f = fixture();
+  await f.engine.finish(f.engine.accept(f.room, f.host, 'start', f.start(), f.gate));
+  f.advance(60_000);
+  let ticks = 0;
+  const timer = vi.spyOn(performance, 'now').mockImplementation(() => ticks);
+  f.run.mockImplementation(async (_room, work) => {
+    const result = work(f.gate);
+    ticks += 2100;
+    return result;
+  });
+  try {
+    await f.engine.sweep();
+    expect(f.room.state.phase).toBe('ACTIVITY_ENDING');
+    await f.engine.sweep();
+    expect(f.room.state.phase).toBe('GUIDANCE');
+  } finally {
+    timer.mockRestore();
+  }
 });
 it('cancels the entire pending start on stale participant without reviving DISCUSSION', async () => {
   const f = fixture(),
