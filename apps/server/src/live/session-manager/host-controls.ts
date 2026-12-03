@@ -7,10 +7,15 @@ import {
   announcementStopInputSchema,
   sessionControlBudget,
 } from '@colearnia/contracts';
-import type { HostControlsAck, HostHelpNotice, CommonErrorCode } from '@colearnia/contracts';
+import type {
+  HostControlsAck,
+  HostHelpNotice,
+  CommonErrorCode,
+  SessionCleanupRequest,
+} from '@colearnia/contracts';
 import type { PolicyParticipant, SessionPolicyState } from '../policy/session-policy.js';
 import { beginSessionTransition, createSessionTransitionTiming } from './session-transition.js';
-import type { SessionTransitionAdapters } from './session-transition.js';
+import type { SessionTransitionAdapters, SessionTransitionTiming } from './session-transition.js';
 
 type Room = { state: SessionPolicyState };
 type Gate = { assertHeld(): void; current(p: PolicyParticipant): boolean };
@@ -35,6 +40,11 @@ type Operation = {
   resultScope: PolicyParticipant['scope'];
   resultRevision: number;
   handle?: ReturnType<typeof beginSessionTransition>;
+  cleanupRequest?: SessionCleanupRequest;
+  cleanupTiming?: SessionTransitionTiming;
+  beforeMoveDone?: boolean;
+  leaveGroupId?: string;
+  leaveNoticeSent?: boolean;
   completed: boolean;
   clean: boolean;
   cancelled?: boolean;
@@ -127,6 +137,29 @@ export function createHostControls(options: {
       g.state === 'OPEN' &&
       s.round?.roundId === g.roundId &&
       Date.parse(s.round.deadline) > options.now()
+    );
+  }
+  function ownsMove(op: Operation) {
+    return (
+      !op.cancelled &&
+      moving.get(op.actor) === op &&
+      op.room.state.epoch === op.epoch &&
+      op.room.state.participants.get(op.actor.participantId) === op.actor &&
+      op.actor.callGeneration === op.generation &&
+      op.actor.audienceEpoch === op.audience
+    );
+  }
+  function prepareCleanup(op: Operation, gate: Gate) {
+    if (op.handle || !op.cleanupRequest) return;
+    if (!op.beforeMoveDone && ownsMove(op)) {
+      options.beforeMove(op.room, op.actor, gate);
+      op.beforeMoveDone = true;
+    }
+    op.handle = beginSessionTransition(
+      op.cleanupRequest,
+      { assertHeld: gate.assertHeld, isCurrent: () => !stopped },
+      options.cleanup!,
+      { userId: op.actor.auth.userId, timing: op.cleanupTiming! },
     );
   }
   function accept(
@@ -230,6 +263,24 @@ export function createHostControls(options: {
       }
       const oldScope = { ...actor.scope },
         oldAudience = actor.audienceEpoch;
+      op.cleanupRequest = {
+        operationId: op.requestId,
+        transitionToken: randomUUID(),
+        sessionId: room.state.sessionId,
+        epoch: room.state.epoch,
+        callGeneration: op.generation,
+        reason: 'SCOPE_CLOSED',
+        target: {
+          type: 'PARTICIPANT_SCOPE',
+          participantId: actor.participantId,
+          scope: oldScope,
+          audienceEpoch: oldAudience,
+        },
+      };
+      op.cleanupTiming = createSessionTransitionTiming();
+      if (oldScope.type === 'GROUP') op.leaveGroupId = oldScope.groupId;
+      // Persist a recoverable operation before callbacks can fail after denial.
+      records.set(key, op);
       // No new scope until every provider acknowledges revocation/invalidation.
       actor.scopeTransitionPending = true;
       actor.audienceEpoch++;
@@ -239,27 +290,9 @@ export function createHostControls(options: {
       op.expires = Infinity;
       moving.set(actor, op);
       room.state.helpingGroupId = null;
-      options.beforeMove(room, actor, gate);
-      op.handle = beginSessionTransition(
-        {
-          operationId: op.requestId,
-          transitionToken: randomUUID(),
-          sessionId: room.state.sessionId,
-          epoch: room.state.epoch,
-          callGeneration: op.generation,
-          reason: 'SCOPE_CLOSED',
-          target: {
-            type: 'PARTICIPANT_SCOPE',
-            participantId: actor.participantId,
-            scope: oldScope,
-            audienceEpoch: oldAudience,
-          },
-        },
-        { assertHeld: gate.assertHeld, isCurrent: () => !stopped },
-        options.cleanup!,
-        { userId: actor.auth.userId, timing: createSessionTransitionTiming() },
-      );
-      if (oldScope.type === 'GROUP') notice(room, actor, oldScope.groupId, 'leave', gate);
+      bump(room);
+      prepareCleanup(op, gate);
+      return op;
     }
     records.set(key, op);
     bump(room);
@@ -293,14 +326,21 @@ export function createHostControls(options: {
   }
   function finish(op: Operation, maintenance = false): Promise<HostControlsAck> {
     if (op.task) return op.task;
-    if (!op.handle || (op.completed && op.clean)) return Promise.resolve(reply(op));
-    const handle = op.handle;
+    if (!op.cleanupRequest || (op.completed && op.clean)) return Promise.resolve(reply(op));
     op.task = (async () => {
       await options.run(
         op.room,
-        (gate) => handle.retryMediaHeld({ assertHeld: gate.assertHeld, isCurrent: () => !stopped }),
+        (gate) => {
+          prepareCleanup(op, gate);
+          op.handle!.retryMediaHeld({ assertHeld: gate.assertHeld, isCurrent: () => !stopped });
+          if (ownsMove(op) && op.leaveGroupId && !op.leaveNoticeSent) {
+            notice(op.room, op.actor, op.leaveGroupId, 'leave', gate);
+            op.leaveNoticeSent = true;
+          }
+        },
         maintenance,
       );
+      const handle = op.handle!;
       await handle.retryCleanup();
       return options.run(
         op.room,
@@ -311,13 +351,7 @@ export function createHostControls(options: {
           if (!op.completed) {
             const p = op.actor,
               s = op.room.state;
-            const captured =
-              !op.cancelled &&
-              moving.get(p) === op &&
-              s.epoch === op.epoch &&
-              s.participants.get(p.participantId) === p &&
-              p.callGeneration === op.generation &&
-              p.audienceEpoch === op.audience;
+            const captured = ownsMove(op);
             if (captured) {
               const allowed =
                 s.state === 'ACTIVE' &&

@@ -75,6 +75,7 @@ function fixture() {
   const changes: unknown[] = [];
   const notices: { action: string; pending: boolean | undefined; help: string | null }[] = [];
   const notify = vi.fn();
+  const beforeMove = vi.fn();
   const engine = createHostControls({
     now: () => now,
     fail(code) {
@@ -84,7 +85,7 @@ function fixture() {
     async run(_room, work) {
       return work(gate);
     },
-    beforeMove() {},
+    beforeMove,
     notice(_room, notice) {
       notify();
       notices.push({
@@ -122,6 +123,7 @@ function fixture() {
     changes,
     notices,
     notify,
+    beforeMove,
     advance(ms: number) {
       now += ms;
     },
@@ -239,6 +241,91 @@ it('retries notification failure after cleanup without opening the group early',
   expect(f.room.state.helpingGroupId).toBeNull();
   expect(await f.engine.finish(op)).toMatchObject({ data: { status: 'completed' } });
   expect(f.host.scope).toEqual({ type: 'GROUP', groupId: f.a });
+});
+
+it.each([
+  ['help.leave', 'retry'],
+  ['help.enter', 'retry'],
+  ['help.leave', 'maintenance'],
+  ['help.enter', 'maintenance'],
+] as const)('recovers %s after leave notice failure through %s', async (action, recovery) => {
+  const f = fixture();
+  await f.engine.finish(
+    f.engine.accept(f.room, f.host, 'help.enter', f.input({ groupId: f.a }), f.gate),
+  );
+  const input = f.input(action === 'help.enter' ? { groupId: f.b } : {});
+  f.notify.mockImplementationOnce(() => {
+    throw new Error('leave queue unavailable');
+  });
+  await expect(
+    (async () => {
+      const op = f.engine.accept(f.room, f.host, action, input, f.gate);
+      return f.engine.finish(op);
+    })(),
+  ).rejects.toThrow('leave queue unavailable');
+  expect(f.host.scopeTransitionPending).toBe(true);
+  expect(f.host.scope).toEqual({ type: 'GROUP', groupId: f.a });
+  expect(f.room.state.helpingGroupId).toBeNull();
+  if (recovery === 'maintenance') await f.engine.sweep();
+  const op = f.engine.accept(f.room, f.host, action, input, f.gate);
+  const [a, b] = await Promise.all([f.engine.finish(op), f.engine.finish(op)]);
+  expect(a).toEqual(b);
+  expect(a).toMatchObject({ data: { status: 'completed' } });
+  expect(f.host.scopeTransitionPending).toBeUndefined();
+  expect(f.host.scope).toEqual(
+    action === 'help.enter' ? { type: 'GROUP', groupId: f.b } : { type: 'MAIN' },
+  );
+  expect(f.notices.map((n) => n.action)).toEqual(
+    action === 'help.enter' ? ['enter', 'leave', 'enter'] : ['enter', 'leave'],
+  );
+});
+
+it.each(['help.leave', 'help.enter'] as const)(
+  'recovers %s when preparation throws after the deny boundary',
+  async (action) => {
+    const f = fixture();
+    await f.engine.finish(
+      f.engine.accept(f.room, f.host, 'help.enter', f.input({ groupId: f.a }), f.gate),
+    );
+    const input = f.input(action === 'help.enter' ? { groupId: f.b } : {});
+    f.beforeMove.mockImplementationOnce(() => {
+      throw new Error('lease cleanup unavailable');
+    });
+    expect(() => f.engine.accept(f.room, f.host, action, input, f.gate)).toThrow(
+      'lease cleanup unavailable',
+    );
+    expect(f.host.scopeTransitionPending).toBe(true);
+    await f.engine.sweep();
+    const op = f.engine.accept(f.room, f.host, action, input, f.gate);
+    expect(await f.engine.finish(op)).toMatchObject({ data: { status: 'completed' } });
+    expect(f.host.scopeTransitionPending).toBeUndefined();
+    expect(f.host.scope).toEqual(
+      action === 'help.enter' ? { type: 'GROUP', groupId: f.b } : { type: 'MAIN' },
+    );
+  },
+);
+
+it('does not replay a failed leave notice or clear a newer generation on retry', async () => {
+  const f = fixture();
+  await f.engine.finish(
+    f.engine.accept(f.room, f.host, 'help.enter', f.input({ groupId: f.a }), f.gate),
+  );
+  const op = f.engine.accept(f.room, f.host, 'help.leave', f.input(), f.gate);
+  f.notify.mockImplementationOnce(() => {
+    throw new Error('leave queue unavailable');
+  });
+  await expect(f.engine.finish(op)).rejects.toThrow('leave queue unavailable');
+  f.host.callGeneration++;
+  f.host.audienceEpoch++;
+  f.engine.detach(f.room, f.host);
+  f.host.scope = { type: 'GROUP', groupId: f.b };
+  f.room.state.helpingGroupId = f.b;
+  const notices = f.notify.mock.calls.length;
+  expect(await f.engine.finish(op)).toMatchObject({ error: { code: 'CONFLICT' } });
+  expect(f.host.scopeTransitionPending).toBe(true);
+  expect(f.host.scope).toEqual({ type: 'GROUP', groupId: f.b });
+  expect(f.room.state.helpingGroupId).toBe(f.b);
+  expect(f.notify).toHaveBeenCalledTimes(notices);
 });
 
 it('separates completed revocation from bytes cleanup and never rewrites a newer help scope on retry', async () => {

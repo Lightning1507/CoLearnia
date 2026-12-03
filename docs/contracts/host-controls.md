@@ -30,6 +30,8 @@ Các mã runtime dùng bộ lỗi chung: `FORBIDDEN` cho actor không đủ quy�
 
 Help đặt deny chuyển scope và tăng audienceEpoch ngay dưới gate. Media native bị revoke đồng bộ, chat/board cleanup chạy ngoài gate. Chỉ sau xác nhận `permissionRevoked` và `pendingInvalidated`, server kiểm lại actor, host, epoch/generation, authority, round và deadline rồi mở đích. Chuyển A → B thu A trước. Retry/callback đời cũ không sửa membership hoặc generation mới.
 
+Operation được lưu cùng target cleanup và timing đã chụp trước khi gọi callback có thể lỗi. Notice rời nhóm nằm trong tiến trình retry, chỉ đánh dấu đã gửi khi callback thành công. Lỗi preparation/notice giữ deny; retry cùng request hoặc maintenance tiếp tục operation đó. Notice cũ bị hủy khi ownership đã đổi, không gửi vào đời nhóm mới hoặc xóa cờ pending của generation mới.
+
 `host.help.changed` có `{ sessionId, epoch, groupId, participantId, action: enter | leave, policyRevision }`. Thông báo thao tác chủ động chỉ gửi tới các kết nối đang thuộc đúng nhóm, còn quyền và không trong chuyển scope. Thông báo vào được emit đồng bộ trước khi cấp quyền hỗ trợ; không chờ mọi browser ACK. Client xử lý nhãn host vào trước khi gắn nội dung private, bỏ notice sai epoch/group. Người không ở nhóm không nhận event; MAIN dùng projection công khai. Thu quyền tự động còn thể hiện qua projection host/group/scope hiện hành.
 
 Đóng nhóm/deadline, disconnect, revoke hoặc đổi host hủy reservation help cũ. Detach chỉ nhả cờ pending do chính generation/audience đó giữ; không xóa cờ của lần chuyển mới. Host còn kết nối và hợp lệ đang chờ cleanup không bị coi là mất mạng để bầu host tạm.
