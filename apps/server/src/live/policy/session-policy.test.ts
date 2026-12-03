@@ -38,6 +38,39 @@ const scopeA = { type: 'GROUP', groupId: groupA } as const;
 const scopeB = { type: 'GROUP', groupId: groupB } as const;
 const sources: MediaSource[] = ['MIC', 'CAMERA', 'SCREEN', 'SCREEN_AUDIO'];
 
+it('projects announcement only to MAIN/DISCUSSION on v2 and preserves legacy payloads', () => {
+  for (const mode of ['DISCUSSION', 'ACTIVITY'] as const) {
+    const f = fixture(mode);
+    f.session.announcement = {
+      announcementId: roundId,
+      participantId: id(1),
+      callGeneration: 1,
+      deadline: '2026-11-07T10:00:30Z',
+    };
+    const v2 = projectSessionFor({ ...f.input(3), projectionVersion: 2 });
+    expect(v2.ok).toBe(true);
+    if (!v2.ok) throw new Error('Missing projection');
+    expect(v2.projection.hostControl!.announcement).toEqual(
+      mode === 'DISCUSSION' ? f.session.announcement : null,
+    );
+    const legacy = projectSessionFor(f.input(1));
+    expect(legacy.ok && legacy.projection).not.toHaveProperty('hostControl');
+    const expired = projectSessionFor({
+      ...f.input(1),
+      nowMs: nowMs + 30_000,
+      projectionVersion: 2,
+    });
+    expect(expired.ok && expired.projection.hostControl!.announcement).toBeNull();
+    f.participant(1).blocked = true;
+    const revoked = projectSessionFor({ ...f.input(3), projectionVersion: 2 });
+    expect(revoked.ok && revoked.projection.hostControl!.announcement).toBeNull();
+    f.participant(1).blocked = false;
+    f.participant(1).callGeneration++;
+    const replaced = projectSessionFor({ ...f.input(3), projectionVersion: 2 });
+    expect(replaced.ok && replaced.projection.hostControl!.announcement).toBeNull();
+  }
+});
+
 function fixture(mode: 'DISCUSSION' | 'ACTIVITY' = 'DISCUSSION') {
   const participants = new Map<string, PolicyParticipant>();
   for (let member = 1; member <= 5; member++) {

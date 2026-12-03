@@ -14,6 +14,7 @@ export {
 export { Types } from 'mongoose';
 export { activityDraftAckSchema } from '@colearnia/contracts';
 export { activityLifecycleAckSchema, sessionResyncAckSchema } from '@colearnia/contracts';
+export { hostControlsAckSchema } from '@colearnia/contracts';
 export { sessionProjectionSchema, sessionSnapshotPartSchema } from '@colearnia/contracts';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -165,15 +166,26 @@ export async function setup(
     text?: boolean;
     members?: boolean;
     heartbeatMs?: number;
+    now?: () => number;
     invitations?: InvitationKeys;
     textHistoryLeaseMs?: number;
     textSendLedger?: TextSendLedger;
     bindAttachments?: NonNullable<Parameters<typeof createTextService>[12]>;
     origin?: string;
     port?: number;
+    localDirectMedia?: boolean;
   } = {},
 ) {
-  const config = { ...baseConfig, APP_ORIGIN: options.origin ?? baseConfig.APP_ORIGIN };
+  const config = {
+    ...baseConfig,
+    APP_ORIGIN: options.origin ?? baseConfig.APP_ORIGIN,
+    MEDIA_LOCAL_DIRECT: options.localDirectMedia ?? baseConfig.MEDIA_LOCAL_DIRECT,
+  };
+  if (
+    config.MEDIA_LOCAL_DIRECT &&
+    !['localhost', '127.0.0.1'].includes(new URL(config.APP_ORIGIN).hostname)
+  )
+    throw new Error('Direct media test requires a loopback origin');
   const origin = config.APP_ORIGIN;
   const coordinator = createOperationCoordinator();
   const revocations = createAccessRevocationCoordinator({ coordinator });
@@ -370,6 +382,7 @@ export async function setup(
           createRegistry(input) {
             const value = createMainJoinRegistry({
               ...input,
+              ...(options.now ? { now: options.now } : {}),
               coordinator,
               accessRevocations: revocations,
             });

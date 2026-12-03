@@ -6,10 +6,10 @@ settings:
 
 overrides:
   ws@>=8.0.0 <8.23.0: 8.23.1
-  mediasoup>tar: 8.0.4
+  mediasoup@3.32.2>tar: 8.0.5
 
 patchedDependencies:
-  mediasoup@3.32.2: 044d4ec34bfe41526c637eb9bdd588810031fafca6ebaed119ba99932b3bac68
+  mediasoup@3.32.2: fafab53cf2c6e65bcf16e0bfd30e4df4e14fa58033c6774a307ad8a73589b92f
 
 importers:
 
@@ -95,7 +95,7 @@ importers:
         version: 8.3.0
       mediasoup:
         specifier: 3.32.2
-        version: 3.32.2(patch_hash=044d4ec34bfe41526c637eb9bdd588810031fafca6ebaed119ba99932b3bac68)
+        version: 3.32.2(patch_hash=fafab53cf2c6e65bcf16e0bfd30e4df4e14fa58033c6774a307ad8a73589b92f)
       mongoose:
         specifier: 9.12.2
         version: 9.12.2
@@ -2716,8 +2716,8 @@ packages:
     resolution: {integrity: sha512-uxc/zpqFg6x7C8vOE7lh6Lbda8eEL9zmVm/PLeTPBRhh1xCgdWaQ+J1CUieGpIfm2HdtsUpRv+HshiasBMcc6A==}
     engines: {node: '>=6'}
 
-  tar@8.0.4:
-    resolution: {integrity: sha512-efl2GHJOnqAV5jVrxbM8T3KrLyCAdcwtqF7tJOEJAe1S8rUJSkGrPu6nSZLJP6/KE7U2hDpMcktnKLx3iPwcZQ==}
+  tar@8.0.5:
+    resolution: {integrity: sha512-iYroSHv/iVs5Bfy7uXCZVTye64oecqEETP3jvxksDcJlf8E3hreHYyhT+Qu7b+JgniditLaQbk4ZujNAnPEX9w==}
     engines: {node: '>=22'}
 
   thread-stream@4.2.0:
@@ -4994,14 +4994,14 @@ snapshots:
       sdp-transform: 3.0.0
       supports-color: 11.0.0
 
-  mediasoup@3.32.2(patch_hash=044d4ec34bfe41526c637eb9bdd588810031fafca6ebaed119ba99932b3bac68):
+  mediasoup@3.32.2(patch_hash=fafab53cf2c6e65bcf16e0bfd30e4df4e14fa58033c6774a307ad8a73589b92f):
     dependencies:
       debug: 4.4.3(supports-color@11.0.0)
       flatbuffers: 25.9.23
       h264-profile-level-id: 2.3.3(supports-color@11.0.0)
       node-fetch: 3.3.2
       supports-color: 11.0.0
-      tar: 8.0.4
+      tar: 8.0.5
 
   memory-pager@1.5.0: {}
 
@@ -5502,7 +5502,7 @@ snapshots:
 
   tapable@2.3.3: {}
 
-  tar@8.0.4: {}
+  tar@8.0.5: {}
 
   thread-stream@4.2.0:
     dependencies:

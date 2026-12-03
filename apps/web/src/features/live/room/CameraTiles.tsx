@@ -273,8 +273,26 @@ export function MeetingTiles({
   onPlayback?: ((camera: CameraView, playing: boolean) => void) | undefined;
 }) {
   const [pinned, setPinned] = useState<string>();
-  const roster = Object.entries(participantNames ?? {});
-  const hasPin = pinned !== undefined && Object.hasOwn(participantNames ?? {}, pinned);
+  const names = new Map(Object.entries(participantNames ?? {}));
+  if (
+    projection?.viewer.scope.type === 'GROUP' &&
+    projection.viewer.scope.mode === 'DISCUSSION' &&
+    snapshot.synchronized
+  ) {
+    // The DISCUSSION roster excludes MAIN participants. Add only the current
+    // host when their MAIN camera or microphone appears in accepted media.
+    const hostId = projection.hostParticipantId;
+    const hostCamera = snapshot.cameras.some(
+      ({ source }) => source.scope.type === 'MAIN' && source.ownerParticipantId === hostId,
+    );
+    const hostMic =
+      hostId &&
+      participantMedia &&
+      participantMediaState(participantMedia, hostId, projection).microphone !== 'unknown';
+    if (hostId && (hostCamera || hostMic) && !names.has(hostId)) names.set(hostId, 'Host');
+  }
+  const roster = [...names];
+  const hasPin = pinned !== undefined && names.has(pinned);
   if (pinned !== undefined && !hasPin) setPinned(undefined);
   const secondaryCount = roster.length - 1;
   const pinRows = secondaryCount < 4 ? secondaryCount : Math.ceil(secondaryCount / 2);
