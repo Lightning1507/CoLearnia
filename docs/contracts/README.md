@@ -2,7 +2,7 @@
 
 **Host tạm/hoàn quyền (SCRUM-126):** [disconnect, chuỗi kế vị, authority và cleanup](host-succession.md); dùng lifecycle/CAS chung với chuyển host chính thức.
 
-Link mời Workspace: [quản trị link, receipt và bàn giao SCRUM-101](workspace-invitations.md) — SCRUM-100.
+Link mời Workspace: [quản trị link, preview/auth/accept và receipt rejoin](workspace-invitations.md) — SCRUM-100/101.
 
 **Vòng đời ACTIVITY:** [start/cancel, self-return/rejoin và projection round (SCRUM-129)](activity-lifecycle.md); [deadline, thu scope và về MAIN (SCRUM-130)](activity-deadline.md).
 

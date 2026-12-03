@@ -1,5 +1,5 @@
 diff --git a/npm-scripts.mjs b/npm-scripts.mjs
-index 648139e986bca22868ef8581258a9d0c5659eb01..9a0fd863cf22cb305eaaf0ed1115e28c380ba594 100644
+index 648139e986bca22868ef8581258a9d0c5659eb01..6a33c82a7de5adedc3b37e34b8d5ca63afd699cc 100644
 --- a/npm-scripts.mjs
 +++ b/npm-scripts.mjs
 @@ -661,25 +661,15 @@ async function prebuildWorker() {
@@ -27,10 +27,10 @@ index 648139e986bca22868ef8581258a9d0c5659eb01..9a0fd863cf22cb305eaaf0ed1115e28c
 -		});
 +		await tar.create(
 +			{
-+				file: workerPrebuildTarPath,
 +				cwd: WORKER_RELEASE_DIR,
 +				gzip: true,
 +				strict: true,
++				file: workerPrebuildTarPath,
 +			},
 +			[WORKER_RELEASE_BIN]
 +		);
