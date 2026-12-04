@@ -136,7 +136,7 @@ export function createAttachmentDownload(
             throw new UploadError('NOT_FOUND');
           deadline.throwIfAborted();
           const range = downloadRange(
-            req.get('If-Range') ? undefined : req.get('Range'),
+            req.method === 'GET' && !req.get('If-Range') ? req.get('Range') : undefined,
             row.byteSize,
           );
           if (!range) return { row, range, mime: mime.data };
@@ -172,10 +172,7 @@ export function createAttachmentDownload(
         }),
       };
       if (req.method === 'HEAD') {
-        res
-          .status(range.partial ? 206 : 200)
-          .set(headers)
-          .end();
+        res.status(200).set(headers).end();
         return;
       }
       const buffer = new PassThrough({ highWaterMark: 64 * 1024 });

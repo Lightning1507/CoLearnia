@@ -353,11 +353,22 @@ it('requires a live TEXT binding and current Workspace access before returning p
   const fileId = upload.body.data.fileId as string;
   const url = '/api/v1/channels/' + f.general.id + '/files/' + fileId + '/content';
   await f.api.get(url).set('Cookie', f.host.cookie).expect(404);
+  await f.api.head(url).expect(401);
+  await f.api.head(url).set('Cookie', f.host.cookie).expect(404);
   await f
     .send({ clientMessageId: randomUUID(), text: 'Tài liệu', attachmentIds: [fileId] })
     .expect(201);
   const outsider = await f.signUp();
   await f.api.get(url).set('Cookie', outsider.cookie).set('Range', 'bytes=2-5').expect(404);
+  await f.api.head(url).set('Cookie', outsider.cookie).set('Range', 'bytes=2-5').expect(404);
+  const head = await f.api
+    .head(url)
+    .set('Cookie', f.host.cookie)
+    .set('Range', 'bytes=2-5')
+    .expect(200)
+    .expect('Content-Length', String(body.length));
+  expect(head.headers['content-range']).toBeUndefined();
+  expect(head.text).toBeUndefined();
   expect(readTo).not.toHaveBeenCalled();
   const partial = await f.api
     .get(url)

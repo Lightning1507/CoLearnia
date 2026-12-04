@@ -114,11 +114,19 @@ it('serves authorized TEXT ranges and cancels an active HTTP body without holdin
   try {
     allowed = false;
     expect((await fetch(url, { headers: { Range: 'bytes=2-4' } })).status).toBe(404);
+    expect((await fetch(url, { method: 'HEAD' })).status).toBe(404);
     allowed = true;
     staged = true;
     expect((await fetch(url)).status).toBe(404);
     staged = false;
     expect((await fetch(url, { headers: { Range: 'bytes=22-' } })).status).toBe(416);
+    for (const range of [undefined, 'bytes=2-4', 'bytes=22-']) {
+      const head = await fetch(url, { method: 'HEAD', headers: range ? { Range: range } : {} });
+      expect(head.status).toBe(200);
+      expect(head.headers.get('content-length')).toBe('10');
+      expect(head.headers.get('content-range')).toBeNull();
+      expect(await head.text()).toBe('');
+    }
     expect(readTo).not.toHaveBeenCalled();
     const partial = await fetch(url, { headers: { Range: 'bytes=2-4' } });
     expect(partial.status).toBe(206);

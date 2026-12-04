@@ -5,7 +5,7 @@ Nguồn công việc S2-M2-03. Phần hiện có phục vụ tệp đính kèm t
 ## HTTP
 
 - GET /api/v1/channels/:channelId/files/:fileId/content dùng phiên đăng nhập. Server kiểm quyền hiện hành của kênh, conversation còn mở, tệp READY/STORED trong bucket đã cấu hình và binding hai chiều với tin nhắn. Người thiếu quyền đọc và tệp ngoài phạm vi trả 404. GET lại, kể cả với Range, thực hiện các kiểm tra này lại.
-- 200 trả toàn bộ tệp. 206 hỗ trợ một khoảng byte đóng, mở cuối hoặc suffix. Khoảng sai, không thỏa mãn hoặc nhiều khoảng trả 416 cùng Content-Range với kích thước sau khi đã kiểm quyền. Không phát validator. Nếu có If-Range, trả toàn bộ tệp. HEAD dùng cùng kiểm quyền và metadata, không đọc object.
+- 200 trả toàn bộ tệp. 206 hỗ trợ một khoảng byte đóng, mở cuối hoặc suffix. Khoảng sai, không thỏa mãn hoặc nhiều khoảng trả 416 cùng Content-Range với kích thước sau khi đã kiểm quyền. Không phát validator. Nếu có If-Range, trả toàn bộ tệp. HEAD dùng cùng kiểm quyền, bỏ qua Range và trả metadata của toàn bộ tệp mà không đọc object.
 - Nội dung dùng Content-Disposition attachment, Cache-Control private, no-store và X-Accel-Buffering no. Không trả URL, bucket hay storage key cho client. Lỗi trước byte đầu có JSON, stream đã bắt đầu thì kết thúc kết nối khi đọc lỗi.
 - UI TEXT gửi request có cookie và giới hạn một lượt tải trong cùng client kênh. Tệp giới hạn 10 MiB theo upload contract. Khi chuyển phạm vi hoặc mất kết nối UI, lượt tải đang chờ bị hủy.
 
