@@ -7,6 +7,7 @@ import type { MediaSourceDescriptor } from '@colearnia/contracts';
 import type { types as MediaTypes } from 'mediasoup-client';
 import type { MediaSnapshot } from './mediaSnapshot';
 import type { MediaSnapshotRuntime } from './mediaSnapshotRuntime';
+import { sameSourceDescriptor } from './mediaSnapshot';
 
 // The authenticated signaling adapter enforces a finite ACK deadline per send.
 type Command = (
@@ -21,7 +22,7 @@ type Command = (
   },
 ) => Promise<unknown>;
 
-// The MAIN call adapter supplies its authenticated signaling port and current RECV transport.
+// The call adapter supplies only sources from its accepted, audience-filtered snapshot.
 export async function receiveMainSource({
   media,
   snapshot,
@@ -41,10 +42,10 @@ export async function receiveMainSource({
 }) {
   signal.throwIfAborted();
   if (
-    source.scope.type !== 'MAIN' ||
+    !snapshot.payload.sources.some((current) => sameSourceDescriptor(current, source)) ||
     snapshot.payload.ownProducers.some(({ source: own }) => own.producerId === source.producerId)
   ) {
-    throw new Error('Expected a remote MAIN source');
+    throw new Error('Expected a remote source from the accepted media snapshot');
   }
   const { sourceId, sourceGeneration, sourceRevision, producerId } = source;
   const sourceVersion = { sourceId, sourceGeneration, expectedSourceRevision: sourceRevision };

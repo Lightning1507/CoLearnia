@@ -1,4 +1,4 @@
-import { sameSessionScope } from '@colearnia/contracts';
+import { sameSessionScope, sessionControlBudget } from '@colearnia/contracts';
 import type { SessionProjectionCursor } from '@colearnia/contracts';
 import type { DeviceKind } from '../lobby/lobbyPreview';
 
@@ -25,6 +25,15 @@ type Attempt = {
   abort: AbortController;
   track?: MediaStreamTrack;
   publication?: Publication;
+  detachEnded?: () => void;
+};
+type CameraCarry = {
+  context: DeviceMediaContext;
+  track: MediaStreamTrack;
+  closed: Promise<void>;
+  timer: ReturnType<typeof setTimeout>;
+  resuming: boolean;
+  detachEnded: () => void;
 };
 
 const kinds = ['microphone', 'camera'] as const;
@@ -44,6 +53,8 @@ export class DeviceMedia {
   #attempts: Partial<Record<DeviceKind, Attempt>> = {};
   #deviceIds: Partial<Record<DeviceKind, string>>;
   #allowed = { microphone: true, camera: true };
+  #discussionGroup: string | undefined;
+  #cameraCarry: CameraCarry | undefined;
   #snapshot: Snapshot = {
     available: false,
     microphone: { phase: 'off' },
@@ -78,12 +89,35 @@ export class DeviceMedia {
     return () => this.#listeners.delete(listener);
   };
 
-  updateContext(context: DeviceMediaContext | null) {
+  setDiscussionGroup(groupId: string | undefined) {
+    this.#discussionGroup = groupId;
+  }
+
+  updateContext(context: DeviceMediaContext | null, retainCameraForMain = false) {
     if (this.#disposed) return;
     const previous = this.#context;
     this.#context = context;
     if (previous && (!context || !sameDeviceBinding(previous, context))) {
-      for (const kind of kinds) void this.stop(kind);
+      if (retainCameraForMain) this.#holdCamera(previous);
+      void this.stop('microphone');
+      if (!this.#cameraCarry) void this.stop('camera');
+    }
+    const carry = this.#cameraCarry;
+    if (carry) {
+      if (!context) {
+        if (!retainCameraForMain) void this.stop('camera');
+      } else if (!sameDeviceBinding(carry.context, context)) {
+        if (
+          context.sessionId === carry.context.sessionId &&
+          context.epoch === carry.context.epoch &&
+          context.callGeneration === carry.context.callGeneration &&
+          context.audienceEpoch > carry.context.audienceEpoch &&
+          context.scope.type === 'MAIN' &&
+          this.#allowed.camera
+        )
+          void this.#resumeCamera(carry, context);
+        else void this.stop('camera');
+      }
     }
     if (this.#snapshot.available !== Boolean(context)) {
       this.#snapshot = { ...this.#snapshot, available: Boolean(context) };
@@ -92,6 +126,11 @@ export class DeviceMedia {
   }
 
   async start(kind: DeviceKind) {
+    if (kind === 'camera' && this.#cameraCarry) return;
+    return this.#start(kind);
+  }
+
+  async #start(kind: DeviceKind, retained?: MediaStreamTrack) {
     const context = this.#context;
     if (
       !context ||
@@ -99,8 +138,10 @@ export class DeviceMedia {
       this.#attempts[kind] ||
       this.#snapshot[kind].phase !== 'off' ||
       !this.#allowed[kind]
-    )
+    ) {
+      retained?.stop();
       return;
+    }
     const unresolved = this.#snapshot[kind].cleanupUnconfirmed ? cleanupUnconfirmed : {};
     const attempt: Attempt = { abort: new AbortController() };
     this.#attempts[kind] = attempt;
@@ -109,11 +150,13 @@ export class DeviceMedia {
     try {
       const deviceId = this.#deviceIds[kind];
       const constraints = deviceId ? { deviceId: { exact: deviceId } } : true;
-      const stream = await this.capture(
-        kind === 'microphone'
-          ? { audio: constraints, video: false }
-          : { audio: false, video: constraints },
-      );
+      const stream = retained
+        ? { getTracks: () => [retained] }
+        : await this.capture(
+            kind === 'microphone'
+              ? { audio: constraints, video: false }
+              : { audio: false, video: constraints },
+          );
       const track = stream
         .getTracks()
         .find((candidate) => candidate.kind === (kind === 'microphone' ? 'audio' : 'video'));
@@ -126,13 +169,11 @@ export class DeviceMedia {
       attempt.abort.signal.throwIfAborted();
       if (track.readyState !== 'live')
         throw new DOMException('Device track ended', 'NotReadableError');
-      track.addEventListener(
-        'ended',
-        () => {
-          if (this.#attempts[kind] === attempt) void this.stop(kind);
-        },
-        { once: true },
-      );
+      const ended = () => {
+        if (this.#attempts[kind] === attempt) void this.stop(kind);
+      };
+      track.addEventListener('ended', ended, { once: true });
+      attempt.detachEnded = () => track.removeEventListener('ended', ended);
       const current = this.#context;
       if (!current) throw new DOMException('Call unavailable', 'AbortError');
       const publication = await this.publish(track, current, attempt.abort.signal);
@@ -163,6 +204,7 @@ export class DeviceMedia {
       }
     } finally {
       if (!attempt.publication) {
+        attempt.detachEnded?.();
         attempt.track?.stop();
         if (this.#attempts[kind] === attempt) {
           delete this.#attempts[kind];
@@ -172,10 +214,82 @@ export class DeviceMedia {
     }
   }
 
+  invalidateContext(context: DeviceMediaContext) {
+    if (this.#context && sameDeviceBinding(this.#context, context)) {
+      this.#holdCamera(context);
+      this.updateContext(null, !!this.#cameraCarry);
+    }
+  }
+
+  #holdCamera(context: DeviceMediaContext) {
+    const attempt = this.#attempts.camera;
+    if (
+      this.#cameraCarry ||
+      context.scope.type !== 'GROUP' ||
+      context.scope.groupId !== this.#discussionGroup ||
+      this.#snapshot.camera.phase !== 'on' ||
+      !attempt?.publication ||
+      attempt.track?.readyState !== 'live'
+    )
+      return;
+    const track = attempt.track;
+    track.enabled = false;
+    attempt.abort.abort();
+    attempt.detachEnded?.();
+    delete this.#attempts.camera;
+    // Close only the old publication; keep the existing capture disabled until
+    // an accepted newer MAIN binding confirms that old group rights are gone.
+    const closed = Promise.resolve()
+      .then(() => attempt.publication!.close())
+      .catch(() => {});
+    const ended = () => {
+      if (this.#cameraCarry === carry) void this.stop('camera');
+    };
+    const carry: CameraCarry = {
+      context,
+      track,
+      closed,
+      resuming: false,
+      detachEnded: () => track.removeEventListener('ended', ended),
+      timer: setTimeout(() => {
+        if (this.#cameraCarry === carry) void this.stop('camera');
+      }, sessionControlBudget.foregroundTransitionTimeoutMs),
+    };
+    this.#cameraCarry = carry;
+    track.addEventListener('ended', ended, { once: true });
+    this.#set('camera', { phase: 'starting' });
+  }
+
+  async #resumeCamera(carry: CameraCarry, target: DeviceMediaContext) {
+    if (carry.resuming) return;
+    carry.resuming = true;
+    await carry.closed;
+    if (this.#disposed || this.#cameraCarry !== carry) return;
+    if (!this.#context || !sameDeviceBinding(this.#context, target) || !this.#allowed.camera) {
+      await this.stop('camera');
+      return;
+    }
+    this.#cameraCarry = undefined;
+    clearTimeout(carry.timer);
+    carry.detachEnded();
+    this.#set('camera', { phase: 'off' });
+    await this.#start('camera', carry.track);
+  }
+
   async stop(kind: DeviceKind) {
+    if (kind === 'camera' && this.#cameraCarry) {
+      const carry = this.#cameraCarry;
+      this.#cameraCarry = undefined;
+      clearTimeout(carry.timer);
+      carry.detachEnded();
+      carry.track.enabled = false;
+      carry.track.stop();
+      this.#set('camera', { phase: 'off' });
+    }
     const attempt = this.#attempts[kind];
     if (!attempt || attempt.abort.signal.aborted) return;
     attempt.abort.abort();
+    attempt.detachEnded?.();
     if (attempt.track) {
       attempt.track.enabled = false;
       attempt.track.stop();

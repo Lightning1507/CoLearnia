@@ -15,7 +15,7 @@ const response = {
   },
 };
 
-function fixture(now?: () => number) {
+function fixture(now?: () => number, observeContext = false) {
   const context: SessionProjectionCursor & { socketId: string } = {
     ...identity,
     socketId: 'a',
@@ -29,6 +29,7 @@ function fixture(now?: () => number) {
   const api = vi.fn<NonNullable<Parameters<typeof createMediaBootstrapRuntime>[0]['api']>>();
   const getCsrfToken = vi.fn(() => 'csrf-fixture');
   let proofsIssued = 0;
+  const listeners = new Set<() => void>();
   const issue = vi.fn<(input: MediaHttpContextIssueInput) => Promise<unknown>>(async (input) => ({
     requestId: input.requestId,
     data: {
@@ -46,9 +47,127 @@ function fixture(now?: () => number) {
     api,
     signal: abort.signal,
     ...(now ? { now } : {}),
+    ...(observeContext
+      ? {
+          subscribeContext: (listener: () => void) => {
+            listeners.add(listener);
+            return () => {
+              listeners.delete(listener);
+            };
+          },
+        }
+      : {}),
   });
-  return { runtime, issue, api, context, abort, getCsrfToken };
+  return {
+    runtime,
+    issue,
+    api,
+    context,
+    abort,
+    getCsrfToken,
+    changed: () => {
+      for (const listener of listeners) listener();
+    },
+    listeners,
+  };
 }
+
+it('reissues proof and maintains the new ICE schedule across MAIN / DISCUSSION / MAIN', async () => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture(Date.now, true);
+    f.api.mockResolvedValue({
+      ...response,
+      data: { ...response.data, expiresAt: '2026-11-15T11:01:00.000Z' },
+    });
+    const transport = { closed: false, updateIceServers: vi.fn(async () => {}) };
+    const error = vi.fn();
+    const stop = f.runtime.maintainIceServers(() => [transport], error);
+    await vi.advanceTimersByTimeAsync(0);
+    const originalBody = f.api.mock.calls[0]?.[4]?.body;
+    f.context.scope = { type: 'GROUP', groupId: crypto.randomUUID() };
+    f.context.audienceEpoch++;
+    f.context.policyRevision++;
+    f.changed();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(transport.updateIceServers).toHaveBeenCalledTimes(2);
+    expect(f.api.mock.calls[1]?.[4]?.body).not.toBe(originalBody);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(transport.updateIceServers).toHaveBeenCalledTimes(3);
+    f.context.scope = { type: 'MAIN' };
+    f.context.audienceEpoch++;
+    f.changed();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(transport.updateIceServers).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(transport.updateIceServers).toHaveBeenCalledTimes(5);
+    expect(error).not.toHaveBeenCalled();
+    stop();
+    f.abort.abort();
+    expect(f.listeners.size).toBe(0);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(transport.updateIceServers).toHaveBeenCalledTimes(5);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('aborts initial bootstrap HTTP before the refresh manager has started', async () => {
+  const f = fixture(undefined, true);
+  let resolve!: (value: unknown) => void;
+  f.api.mockImplementationOnce(
+    () =>
+      new Promise((done) => {
+        resolve = done;
+      }),
+  );
+  const load = vi.fn(async () => {});
+  const job = f.runtime.loadDevice({ load });
+  const rejected = expect(job).rejects.toMatchObject({ name: 'AbortError' });
+  await vi.waitFor(() => expect(f.api).toHaveBeenCalledOnce());
+  const requestSignal = f.api.mock.calls[0]![3];
+  f.context.audienceEpoch++;
+  f.changed();
+  expect(requestSignal.aborted).toBe(true);
+  resolve({ data: { ...identity, routerRtpCapabilities: {} } });
+  await rejected;
+  expect(load).not.toHaveBeenCalled();
+  f.abort.abort();
+  expect(f.listeners.size).toBe(0);
+});
+
+it('aborts old HTTP credentials on scope change and ignores a late successful response', async () => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture(Date.now, true);
+    let resolveOld!: (value: unknown) => void;
+    f.api
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOld = resolve;
+          }),
+      )
+      .mockResolvedValue(response);
+    const transport = { closed: false, updateIceServers: vi.fn(async () => {}) };
+    const error = vi.fn();
+    const stop = f.runtime.maintainIceServers(() => [transport], error);
+    await vi.advanceTimersByTimeAsync(0);
+    const oldSignal = f.api.mock.calls[0]![3];
+    f.context.audienceEpoch++;
+    f.context.scope = { type: 'GROUP', groupId: crypto.randomUUID() };
+    f.changed();
+    expect(oldSignal.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    resolveOld(response);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(transport.updateIceServers).toHaveBeenCalledTimes(1);
+    expect(error).not.toHaveBeenCalled();
+    stop();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it('refreshes a rejected proof once with the same ICE intent and shares the in-flight request', async () => {
   const f = fixture();

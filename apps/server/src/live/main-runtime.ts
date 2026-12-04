@@ -31,6 +31,7 @@ import { attachDiscussionSocket } from './session-manager/discussion-signaling.j
 import { attachHostTransferSocket } from './session-manager/host-transfer-signaling.js';
 import { attachActivityDraftSocket } from './session-manager/activity-draft-signaling.js';
 import { attachActivitySocket } from './session-manager/activity-signaling.js';
+import { attachHostControlsSocket } from './session-manager/host-controls-signaling.js';
 import { createTransportSignaling } from './media/transport-signaling.js';
 import { createPausedReadySignaling } from './media/paused-ready-signaling.js';
 import { createMediaSourceSync } from './media/media-source-sync.js';
@@ -142,6 +143,11 @@ export function createMainRuntime(options: {
     publishProjection(socketId, event) {
       sockets.get(socketId)?.emit(event.event, event);
     },
+    publishHelpNotice(socketId, notice) {
+      // Already checked under the Workspace gate. Emit synchronously before the
+      // host grant, without delayed queue replay into another audience.
+      rawSockets.get(socketId)?.emit('host.help.changed', notice);
+    },
     projectionFailed(socketId) {
       options.report('DEPENDENCY_UNAVAILABLE');
       sockets.get(socketId)?.disconnect(true);
@@ -218,6 +224,10 @@ export function createMainRuntime(options: {
             'activity.cancel.ack',
             'activity.join.ack',
             'activity.leave.ack',
+            'host.help.enter.ack',
+            'host.help.leave.ack',
+            'announcement.start.ack',
+            'announcement.stop.ack',
           ].includes(event) ||
           event === 'screen.release.ack' ||
           event === 'media.producer.close.ack' ||
@@ -321,6 +331,7 @@ export function createMainRuntime(options: {
       attachHostTransferSocket(registry, socket, readAuth, ready);
       attachActivityDraftSocket(registry, socket, readAuth, ready);
       attachActivitySocket(registry, socket, readAuth, ready);
+      attachHostControlsSocket(registry, socket, readAuth, ready);
       transports.attach(socket);
       sources.attach(socket);
       projections.set(socket.id, sync.attach(socket));

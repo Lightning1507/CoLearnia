@@ -150,5 +150,9 @@ it.each(['lost ACK', 'cancel then ACK', 'cancel then timeout', 'new generation']
     if (!cancelled) expect(ids[0]).toBe(ids[1]);
     expect(ids.at(-1)).not.toBe(ids[0]);
     expect(closeAttempts).toBe(scenario === 'new generation' ? 2 : 3);
+    Object.assign(send, { id: 'NEW-SEND' });
+    await binding.devices.stop('microphone');
+    expect(emitWithAck.mock.calls.at(-1)?.[1]).toMatchObject({ payload: { transportId: 'SEND' } });
+    binding.devices.dispose();
   },
 );
