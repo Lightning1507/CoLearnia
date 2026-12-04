@@ -407,6 +407,9 @@ async function start() {
                   access: workspaceAccess,
                   barrier: accessRevocations.barrier,
                   media: runtime,
+                  ...(attachmentUpload?.closeRuntimeDownloads && {
+                    closeRuntimeDownloads: attachmentUpload.closeRuntimeDownloads,
+                  }),
                   createRegistry: (input) =>
                     createApplicationMainRegistry(input, textService.syncRevocation!),
                   isReady: () =>

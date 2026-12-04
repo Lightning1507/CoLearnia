@@ -236,5 +236,11 @@ export function createAttachmentDownload(
     }
   }
 
-  return { handle, register: registry.register, fence: registry.fence, stop: registry.stop };
+  return {
+    handle,
+    register: registry.register,
+    fence: registry.fence,
+    closeSessionResources: registry.closeSessionResources,
+    stop: registry.stop,
+  };
 }

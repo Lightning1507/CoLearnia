@@ -1,14 +1,22 @@
-import { isDeepStrictEqual } from 'node:util';
-import type { AuthenticatedContext } from '@colearnia/contracts';
+import { sameSessionScope } from '@colearnia/contracts';
+import type {
+  AuthenticatedContext,
+  LiveContext,
+  SessionCleanupRequest,
+} from '@colearnia/contracts';
 import type { MessagingRevocationTarget } from '../messaging/ports.js';
 import { UploadError } from './upload-error.js';
 
 type Runtime = Extract<MessagingRevocationTarget, { kind: 'RUNTIME' }>;
+type RuntimeDownload = Pick<Runtime, 'sessionId' | 'epoch' | 'scope'> &
+  Pick<LiveContext, 'participantId' | 'callGeneration' | 'audienceEpoch' | 'policyRevision'> & {
+    requiresHostRole?: true;
+  };
 type Scope = {
   actor: AuthenticatedContext;
   workspaceId: string;
   channelId: string;
-  runtime?: Pick<Runtime, 'sessionId' | 'epoch' | 'scope'> & { policyRevision: number };
+  runtime?: RuntimeDownload;
 };
 
 function matches(
@@ -32,10 +40,42 @@ function matches(
         runtime !== undefined &&
         runtime.sessionId === target.sessionId &&
         runtime.epoch === target.epoch &&
-        isDeepStrictEqual(runtime.scope, target.scope) &&
+        sameSessionScope(runtime.scope, target.scope) &&
         runtime.policyRevision <= target.throughPolicyRevision &&
         (target.userId === null || actor.userId === target.userId)
       );
+  }
+}
+
+function matchesSessionResource({ runtime }: Scope, request: SessionCleanupRequest) {
+  if (!runtime || runtime.sessionId !== request.sessionId || runtime.epoch !== request.epoch)
+    return false;
+
+  const { target, reason } = request;
+  if (target.type === 'SCOPE')
+    return (
+      (reason === 'SESSION_ENDED' ||
+        (reason === 'SCOPE_CLOSED' && target.scope.type === 'GROUP')) &&
+      sameSessionScope(runtime.scope, target.scope)
+    );
+
+  if (
+    !('callGeneration' in request) ||
+    runtime.participantId !== target.participantId ||
+    runtime.callGeneration !== request.callGeneration
+  )
+    return false;
+
+  switch (target.type) {
+    case 'PARTICIPANT':
+      return true;
+    case 'PARTICIPANT_SCOPE':
+      return (
+        runtime.audienceEpoch === target.audienceEpoch &&
+        sameSessionScope(runtime.scope, target.scope)
+      );
+    case 'HOST_ROLE':
+      return runtime.requiresHostRole === true && runtime.policyRevision <= target.policyRevision;
   }
 }
 
@@ -62,7 +102,12 @@ export function createDownloadRegistry(processLimit: number, workspaceLimit: num
       const done = new Promise<void>((resolve) => {
         complete = resolve;
       });
-      const slot = { ...scope, controller, done };
+      const slot = {
+        ...scope,
+        ...(scope.runtime && { runtime: { ...scope.runtime, scope: { ...scope.runtime.scope } } }),
+        controller,
+        done,
+      };
       active.add(slot);
       return {
         signal: controller.signal,
@@ -73,6 +118,8 @@ export function createDownloadRegistry(processLimit: number, workspaceLimit: num
       };
     },
     fence: (target: MessagingRevocationTarget) => drain((slot) => matches(slot, target)),
+    closeSessionResources: (request: SessionCleanupRequest) =>
+      drain((slot) => matchesSessionResource(slot, request)),
     stop() {
       stopped = true;
       return drain(() => true);
