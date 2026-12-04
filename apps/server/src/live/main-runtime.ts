@@ -22,7 +22,7 @@ import { createMainAuthority } from './session-manager/main-authority.js';
 import { MainJoinError } from './session-manager/main-join-registry.js';
 import { createSessionRepository } from './session-manager/session-repository.js';
 import { createMainTicketRouter } from './session-manager/main-ticket-routes.js';
-import { createMainArtifactGuard } from './session-manager/main-artifact-guard.js';
+import { createMainArtifactCloser } from './session-manager/main-artifact-guard.js';
 import { attachMainJoinSocket } from './session-manager/main-join-signaling.js';
 import { attachMainReconnectSocket } from './session-manager/main-reconnect-signaling.js';
 import { attachSessionEndSocket } from './session-manager/session-end-signaling.js';
@@ -38,6 +38,8 @@ import { createMediaBootstrapComposition } from './media/media-bootstrap-composi
 import type { createMediaRuntime } from './media/runtime.js';
 import type { AccessRevocationBarrier } from '../workspaces/access-revocation.js';
 import { createMainSocketPort } from './main-socket-port.js';
+import { createMeetingChatAdmission } from '../messaging/meeting-chat-admission.js';
+import { createMeetingSend } from '../messaging/meeting-send.js';
 import { createMeetingHistory } from '../messaging/meeting-history.js';
 
 type Registry = ReturnType<typeof createMainJoinRegistry>;
@@ -114,7 +116,7 @@ export function createMainRuntime(options: {
     },
   });
   const sync = createMediaSourceSync({ withContext, transports, media: sources });
-  const verifyBoardArtifacts = createMainArtifactGuard(options.database, 'board');
+  const closeBoardArtifacts = createMainArtifactCloser(options.database, 'board');
   const cleanup = {
     media: {
       revoke(request: SessionCleanupRequest): SessionCleanupResult {
@@ -131,10 +133,10 @@ export function createMainRuntime(options: {
         };
       },
     },
-    messaging: createMainArtifactGuard(options.database, 'messaging'),
+    messaging: createMainArtifactCloser(options.database, 'messaging'),
     async board(request: SessionCleanupRequest) {
       const [verified] = await Promise.all([
-        verifyBoardArtifacts(request),
+        closeBoardArtifacts(request),
         options.closeRuntimeDownloads?.(request),
       ]);
       return verified;
@@ -173,11 +175,19 @@ export function createMainRuntime(options: {
     endCleanup: cleanup,
   });
   const bootstrap = createMediaBootstrapComposition(options.config, options.httpAuth, registry);
+  const admitMeetingChat = createMeetingChatAdmission(options.config.MONGO_MAX_POOL_SIZE);
   const attachMeetingHistory = createMeetingHistory(
     options.database,
     withContext,
-    Math.min(4, Math.max(0, options.config.MONGO_MAX_POOL_SIZE - 2)),
+    admitMeetingChat,
   );
+  const attachMeetingSend = createMeetingSend({
+    database: options.database,
+    withContext,
+    admit: admitMeetingChat,
+    recipients: registry.meetingChatRecipients,
+    publish: (socketId, event) => sockets.get(socketId)?.emit('meeting.chat.message', event),
+  });
   const channelRouter = createMainTicketRouter(options.httpAuth, options.database, registry, ready);
   const mediaRouter = Router();
   mediaRouter.use((_req, res, next) => {
@@ -272,25 +282,28 @@ export function createMainRuntime(options: {
         }
         const candidate =
           input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
-        const isMeetingHistoryAck = event === 'meeting.chat.history.ack';
+        const isMeetingPacket = event.startsWith('meeting.chat.');
         const parsed = liveContextRequestSchema.safeParse({
           auth: rawSocket.data.auth,
           sessionId: candidate.sessionId,
           epoch: candidate.epoch,
           callGeneration: candidate.callGeneration,
         });
-        if (!parsed.success) return isMeetingHistoryAck ? 'discard' : false;
+        if (!parsed.success) return isMeetingPacket ? 'discard' : false;
         const { auth: _auth, ...context } = parsed.data;
         void _auth;
         if (registry.isContextRetired(rawSocket.id, context)) return 'discard';
         try {
           return await registry.withContext(rawSocket.id, context, (resolved) => {
             if (registry.isContextRetired(rawSocket.id, context)) return 'discard';
-            if (!resolved.ok) return isMeetingHistoryAck ? 'discard' : false;
+            if (!resolved.ok) return isMeetingPacket ? 'discard' : false;
             if (
               ((candidate.policyRevision ?? candidate.expectedPolicyRevision) !== undefined &&
                 (candidate.policyRevision ?? candidate.expectedPolicyRevision) !==
                   resolved.context.policyRevision) ||
+              (event === 'meeting.chat.message' &&
+                candidate.recipientUserId !== undefined &&
+                candidate.recipientUserId !== resolved.context.auth.userId) ||
               (candidate.audienceEpoch !== undefined &&
                 candidate.audienceEpoch !== resolved.context.audienceEpoch) ||
               (candidate.scope !== undefined &&
@@ -301,7 +314,7 @@ export function createMainRuntime(options: {
             )
               // A queued policy projection can be superseded by another group
               // transition before delivery. Drop it without disconnecting a peer.
-              return isMeetingHistoryAck ||
+              return isMeetingPacket ||
                 event === 'session.changed' ||
                 event === 'host.changed' ||
                 event === 'session.snapshot'
@@ -313,8 +326,7 @@ export function createMainRuntime(options: {
         } catch (error) {
           // End/leave can retire this generation while authority awaits its gate.
           // Drop its queued grant, preserving the socket for the terminal ACK.
-          if (isMeetingHistoryAck || registry.isContextRetired(rawSocket.id, context))
-            return 'discard';
+          if (isMeetingPacket || registry.isContextRetired(rawSocket.id, context)) return 'discard';
           throw error;
         }
       });
@@ -339,6 +351,7 @@ export function createMainRuntime(options: {
       attachActivityDraftSocket(registry, socket, readAuth, ready);
       attachActivitySocket(registry, socket, readAuth, ready);
       attachMeetingHistory(socket, readAuth);
+      attachMeetingSend(socket, readAuth);
       transports.attach(socket);
       sources.attach(socket);
       projections.set(socket.id, sync.attach(socket));

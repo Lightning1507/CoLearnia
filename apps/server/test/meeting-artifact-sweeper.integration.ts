@@ -7,6 +7,7 @@ import {
   createMeetingArtifactSweeper,
   meetingArtifactIndexes,
 } from '../src/files/meeting-artifact-sweeper.js';
+import { createMainArtifactCloser } from '../src/live/session-manager/main-artifact-guard.js';
 import { testReplicaUri } from './replica-uri.js';
 
 const name = 'colearnia_test_artifact_sweep_' + randomUUID().replaceAll('-', '');
@@ -160,4 +161,62 @@ it('retains live frames, recording bytes, current history and files referenced o
   ).toBe(4);
   expect(await messages.findOne({ _id: external._id })).not.toBeNull();
   expect(f.reportFailure).toHaveBeenCalled();
+});
+
+it('closes one group and purges it after retention while the session and another group stay active', async () => {
+  const f = await fixture();
+  const files = f.db.collection('files');
+  const chats = f.db.collection('conversations');
+  const messages = f.db.collection('messages');
+  await f.db
+    .collection('liveSessions')
+    .updateOne({ _id: f.session._id }, { $set: { status: 'ACTIVE' } });
+  const groupId = randomUUID();
+  const frame = {
+    ...f.frame,
+    state: 'READY',
+    cleanupAfter: null,
+    scope: { ...f.frame.scope, groupId },
+  };
+  const other = {
+    ...frame,
+    _id: new Types.ObjectId(),
+    storageKey: randomUUID(),
+    scope: { ...frame.scope, groupId: randomUUID() },
+  };
+  const chat = {
+    ...f.chat,
+    kind: 'GROUP',
+    closedAt: null,
+    purgeAt: null,
+    scope: { ...f.chat.scope, groupId },
+  };
+  const privateChat = { ...f.chat, _id: new Types.ObjectId(), closedAt: null, purgeAt: null };
+  await files.insertMany([frame, other, f.image]);
+  await chats.insertMany([chat, privateChat]);
+  await messages.insertOne(f.message);
+  const request = {
+    operationId: randomUUID(),
+    transitionToken: randomUUID(),
+    sessionId: f.session._id.toHexString(),
+    epoch: f.session.epoch,
+    reason: 'SCOPE_CLOSED',
+    target: { type: 'SCOPE', scope: { type: 'GROUP', groupId } },
+  } as const;
+  const messaging = createMainArtifactCloser(database, 'messaging');
+  const board = createMainArtifactCloser(database, 'board');
+  for (const close of [messaging, board])
+    expect((await close(request)).outcome.permissionRevoked).toBe(true);
+  const closed = await chats.findOne({ _id: chat._id });
+  expect(closed?.purgeAt.getTime() - closed?.closedAt.getTime()).toBe(86400000);
+  await messaging(request);
+  expect((await chats.findOne({ _id: chat._id }))?.purgeAt).toEqual(closed?.purgeAt);
+  await f.sweeper.sweep(new Date(closed!.closedAt.getTime() + 1000));
+  expect(f.remove.mock.calls.map(([key]) => key)).toEqual([frame.storageKey]);
+  expect(await messages.findOne({ _id: f.message._id })).not.toBeNull();
+  for (let i = 0; i < 8; i++) await f.sweeper.sweep(closed!.purgeAt);
+  expect(f.remove.mock.calls.map(([key]) => key)).toEqual([frame.storageKey, f.image.storageKey]);
+  expect(await chats.findOne({ _id: chat._id })).toBeNull();
+  expect(await files.findOne({ _id: other._id })).toMatchObject({ state: 'READY' });
+  expect(await chats.findOne({ _id: privateChat._id })).toMatchObject({ closedAt: null });
 });

@@ -1,7 +1,8 @@
 import { Types } from 'mongoose';
-import { sessionEpochSchema } from '@colearnia/contracts';
+import { sessionEpochSchema, sessionGroupIdSchema } from '@colearnia/contracts';
 import type { Database } from '../lib/database.js';
 import type { OperationCoordinator } from '../lib/operation-coordinator.js';
+import { groupArtifactIndexes } from '../live/session-manager/main-artifact-guard.js';
 import type { createR2Storage } from '../object-storage/r2-storage.js';
 
 const frameIndex = 'ix_frame_pending_cleanup';
@@ -10,6 +11,7 @@ const fileConversationIndex = 'ix_file_conversation';
 const fileKeyIndex = 'ix_file_bucket_key';
 const messageAttachmentIndex = 'ix_message_attachment_reference';
 export const meetingArtifactIndexes = [
+  ...groupArtifactIndexes,
   {
     collection: 'files',
     name: frameIndex,
@@ -26,7 +28,13 @@ type File = {
   _id: Types.ObjectId;
   workspaceId: Types.ObjectId;
   purpose: string;
-  scope: { sessionId?: Types.ObjectId; epoch?: string; conversationId?: Types.ObjectId };
+  scope: {
+    sessionId?: Types.ObjectId;
+    epoch?: string;
+    conversationId?: Types.ObjectId;
+    groupId?: string;
+  };
+  groupClosedAt?: Date;
   state: string;
   objectState: string;
   storageBucket?: string;
@@ -39,7 +47,7 @@ type Chat = {
   _id: Types.ObjectId;
   workspaceId: Types.ObjectId;
   kind: string;
-  scope: { sessionId: Types.ObjectId; channelId: Types.ObjectId };
+  scope: { sessionId: Types.ObjectId; channelId: Types.ObjectId; groupId?: string };
   closedAt: Date;
   purgeAt: Date;
 };
@@ -183,12 +191,17 @@ export function createMeetingArtifactSweeper(input: {
             !sessionEpochSchema.safeParse(row.scope.epoch).success
           )
             throw new Error('Frame has no valid session identity');
+          const groupClosed =
+            row.state === 'DELETE_PENDING' &&
+            row.groupClosedAt instanceof Date &&
+            row.groupClosedAt <= now &&
+            sessionGroupIdSchema.safeParse(row.scope.groupId).success;
           const ended = await sessions.findOne(
             {
               _id: row.scope.sessionId,
               epoch: row.scope.epoch,
               workspaceId: row.workspaceId,
-              status: 'ENDED',
+              status: groupClosed ? { $in: ['ACTIVE', 'ENDING', 'ENDED'] } : 'ENDED',
             },
             { ...query, projection: { _id: 1 } },
           );
@@ -234,7 +247,10 @@ export function createMeetingArtifactSweeper(input: {
               _id: chat.scope.sessionId,
               workspaceId: chat.workspaceId,
               channelId: chat.scope.channelId,
-              status: 'ENDED',
+              status:
+                chat.kind === 'GROUP' && sessionGroupIdSchema.safeParse(chat.scope.groupId).success
+                  ? { $in: ['ACTIVE', 'ENDING', 'ENDED'] }
+                  : 'ENDED',
             },
             { ...query, projection: { _id: 1 } },
           );

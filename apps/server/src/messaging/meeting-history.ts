@@ -13,6 +13,7 @@ import type {
   LiveContextResult,
   MeetingChatHistoryInput,
 } from '@colearnia/contracts';
+import type { createMeetingChatAdmission } from './meeting-chat-admission.js';
 import type { Database } from '../lib/database.js';
 import { CoordinationError } from '../lib/operation-coordinator.js';
 
@@ -43,9 +44,8 @@ class HistoryDenied extends Error {
 export function createMeetingHistory(
   database: Database,
   withContext: WithContext,
-  capacity: number,
+  admit: ReturnType<typeof createMeetingChatAdmission>,
 ) {
-  const pending = new Set<string>();
   const query = { timeoutMS: 750, readConcern: { level: 'majority' as const } };
 
   async function history(socketId: string, input: MeetingChatHistoryInput) {
@@ -168,8 +168,8 @@ export function createMeetingHistory(
         return fail('PAYLOAD_TOO_LARGE');
       const parsed = meetingChatHistoryInputSchema.safeParse(raw);
       if (!parsed.success) return fail('VALIDATION_ERROR');
-      if (pending.has(socket.id) || pending.size >= capacity) return fail('SERVER_BUSY');
-      pending.add(socket.id);
+      const release = admit(socket.id);
+      if (!release) return fail('SERVER_BUSY');
       void history(socket.id, parsed.data)
         .then((data) => ack(meetingChatHistoryAckSchema.parse({ requestId, data })))
         .catch((error: unknown) =>
@@ -181,7 +181,7 @@ export function createMeetingHistory(
                 : 'DEPENDENCY_UNAVAILABLE',
           ),
         )
-        .finally(() => pending.delete(socket.id));
+        .finally(release);
     });
   };
 }

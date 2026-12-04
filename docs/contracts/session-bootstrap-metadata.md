@@ -35,7 +35,7 @@ Mỗi loại artifact xử lý tối đa tám batch, mỗi batch 32 hàng và tr
 
 ### Dọn byte và tham chiếu sau khi phiên kết thúc
 
-Runtime upload dùng cùng lịch sweep và cùng bucket private đã preflight. Mỗi lượt kiểm tối đa 4 frame đến hạn và 2 cuộc hội thoại đã đóng, mỗi hội thoại xử lý tối đa một file hoặc 16 message. Frame phải khớp Workspace, session và epoch của phiên đã ENDED. Hội thoại SESSION/GROUP/HOST_PRIVATE phải khớp Workspace/kênh/phiên đã ENDED và tới hạn purge. CHANNEL, DIRECT, recording và phiên đang chạy không đi vào job này.
+Runtime upload dùng cùng lịch sweep và cùng bucket private đã preflight. Mỗi lượt kiểm tối đa 4 frame đến hạn và 2 cuộc hội thoại đã đóng, mỗi hội thoại xử lý tối đa một file hoặc 16 message. Frame phải khớp Workspace, session và epoch. Với phiên còn ACTIVE, frame chỉ được dọn nếu có marker groupClosedAt do closer ghi vào đúng group, đã DELETE_PENDING và tới hạn. Hội thoại GROUP đóng được purge khi tới hạn kể cả lúc phiên vẫn ACTIVE. SESSION và HOST_PRIVATE chỉ purge sau khi phiên ENDED. Job giới hạn ở dữ liệu cuộc họp.
 
 File giữ nguyên binding và storage key trong lúc DELETE_PENDING. Job giữ lại file nếu có document khác dùng cùng bucket/key hoặc có tin ngoài hội thoại tham chiếu tới nó. Marker ghi dưới Workspace gate, HEAD/DELETE của kho chạy ngoài gate. Khi mất ACK DELETE, lượt sau thử lại từ marker. Job bỏ metadata file sau khi xác nhận dọn byte, rồi mới xóa message và conversation theo thứ tự. File WRITING chỉ được xử lý khi kho đã xác nhận đúng ID/kích thước theo [contract upload](attachment-upload.md#giới-hạn-thu-quyền-và-dọn-byte).
 
@@ -46,13 +46,21 @@ db.files.createIndex(
   { purpose: 1, storageBucket: 1, cleanupAfter: 1, _id: 1 },
   { name: 'ix_frame_pending_cleanup' },
 );
+db.files.createIndex(
+  { 'scope.sessionId': 1, 'scope.epoch': 1, purpose: 1, 'scope.groupId': 1 },
+  { name: 'ix_frame_group_close' },
+);
+db.conversations.createIndex(
+  { 'scope.sessionId': 1, kind: 1, 'scope.groupId': 1 },
+  { name: 'ix_meeting_group_close' },
+);
 db.files.createIndex({ 'scope.conversationId': 1 }, { name: 'ix_file_conversation' });
 db.files.createIndex({ storageBucket: 1, storageKey: 1 }, { name: 'ix_file_bucket_key' });
 db.conversations.createIndex({ purgeAt: 1, _id: 1 }, { name: 'ix_meeting_purge' });
 db.messages.createIndex({ attachmentIds: 1 }, { name: 'ix_message_attachment_reference' });
 ```
 
-Trước rollout, kiểm query plan theo session của hướng cold bootstrap và xác nhận các index sweep trên build tích hợp. Việc dọn nhóm đã đóng trong khi phiên còn ACTIVE vẫn chờ marker thu ref của consumer hot. Ca nghiệm thu với kho private và writer/reader frame/chat thật vẫn cần chạy trên bucket test riêng.
+Trước rollout, kiểm query plan theo session của hướng cold bootstrap và xác nhận các index sweep trên build tích hợp. Transition SCOPE của DISCUSSION/ACTIVITY thu quyền runtime trước khi gọi closer. Closer đánh dấu từng nhóm theo Workspace/session/epoch, giữ lịch purge 24 giờ của chat, và chia batch 32. Rời phạm vi theo từng participant dùng hàng rào quyền và thu stream của participant đó. Khi M5 mount board thật, provider phải thu intent/ref runtime trước khi cho phép đánh dấu frame. Ca nghiệm thu với kho private và writer/reader frame/chat thật vẫn cần chạy trên bucket test riêng.
 
 Đây là kiểm cold startup của baseline một process. Trước khi bật runtime/join, composition phải giữ điều kiện isOffline, bootstrap xong và providers đúng miền; không chạy cùng một instance app khác còn giữ các phiên này.
 
