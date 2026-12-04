@@ -6,7 +6,12 @@ import {
   sessionEndedEventSchema,
   sessionTransferredEventSchema,
 } from '@colearnia/contracts';
-import type { AuthenticatedData, SessionProjection } from '@colearnia/contracts';
+import type {
+  AuthenticatedData,
+  MeetingChatSendInput,
+  SessionProjection,
+} from '@colearnia/contracts';
+import { createTextAttachmentApi } from '../../text/text-attachment-api';
 import { authApi } from '../../auth/session';
 import type { CallControllerOwner, CallIdentity, CallHandle } from './callController';
 import type { LobbyDevicePreferences } from '../lobby/LobbyDeviceCheck';
@@ -101,6 +106,79 @@ export class MainCall {
   #tabs: ReturnType<typeof createCallTabPresence> | undefined;
   constructor(private readonly owner: CallControllerOwner) {}
   getSnapshot = () => this.#state;
+  subscribeMeetingChat(listener: () => void) {
+    const socket = this.#socket;
+    if (!socket) return () => {};
+    socket.on('meeting.chat.message', listener);
+    return () => {
+      socket.off('meeting.chat.message', listener);
+    };
+  }
+  async meetingImageApi(
+    projection: SessionProjection,
+    signal: AbortSignal,
+    destination?: MeetingChatSendInput['destination'],
+  ) {
+    const socket = this.#socket;
+    const channelId = this.#state.target?.channelId;
+    if (!socket?.connected || !channelId || this.#state.projection !== projection)
+      throw new MainCallError('CONFLICT');
+    const csrf = destination ? await authApi.csrf(signal) : undefined;
+    signal.throwIfAborted();
+    if (this.#socket !== socket || this.#state.projection !== projection)
+      throw new MainCallError('CONFLICT');
+    const scope = projection.viewer.scope;
+    const input = {
+      socketId: socket.id,
+      sessionId: projection.sessionId,
+      epoch: projection.epoch,
+      callGeneration: projection.viewer.callGeneration,
+      audienceEpoch: projection.viewer.audienceEpoch,
+      expectedPolicyRevision: projection.policyRevision,
+      scope: scope.type === 'GROUP' ? { type: 'GROUP', groupId: scope.groupId } : { type: 'MAIN' },
+      ...(destination && { destination }),
+    };
+    return createTextAttachmentApi(
+      import.meta.env.VITE_API_BASE_URL ?? '/api/v1',
+      channelId,
+      csrf ?? '',
+      { 'X-Meeting-Chat-Context': JSON.stringify(input) },
+    );
+  }
+  async meetingChatCommand(
+    projection: SessionProjection,
+    event: 'meeting.chat.history' | 'meeting.chat.inbox' | 'meeting.chat.send',
+    payload: object,
+    signal: AbortSignal,
+  ) {
+    const socket = this.#socket;
+    if (
+      !socket?.connected ||
+      this.#state.phase !== 'active' ||
+      this.#state.projection !== projection
+    )
+      throw new MainCallError('CONFLICT');
+    const scope = projection.viewer.scope;
+    const result = await mainCommand(
+      socket,
+      event,
+      {
+        ...payload,
+        requestId: crypto.randomUUID(),
+        sessionId: projection.sessionId,
+        epoch: projection.epoch,
+        scope:
+          scope.type === 'GROUP' ? { type: 'GROUP', groupId: scope.groupId } : { type: 'MAIN' },
+        callGeneration: projection.viewer.callGeneration,
+        audienceEpoch: projection.viewer.audienceEpoch,
+        expectedPolicyRevision: projection.policyRevision,
+      },
+      signal,
+    );
+    if (this.#socket !== socket || this.#state.projection !== projection)
+      throw new MainCallError('CONFLICT');
+    return result;
+  }
   canResume = () => Boolean(this.#joined);
   inspectAudio = async () => ({
     phase: this.#state.phase,

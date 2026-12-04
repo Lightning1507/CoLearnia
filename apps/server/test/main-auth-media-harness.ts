@@ -53,6 +53,10 @@ import { startLiveRuntime } from '../src/live/media/live-runtime.js';
 import { createTransportSignaling } from '../src/live/media/transport-signaling.js';
 import { createMediaBootstrapComposition } from '../src/live/media/media-bootstrap-composition.js';
 import { createMainAuthority } from '../src/live/session-manager/main-authority.js';
+import { createUploadService } from '../src/files/upload-service.js';
+import { createUploadRouter } from '../src/files/upload-router.js';
+import { createAttachmentDownload } from '../src/files/download-router.js';
+import type { ResolveMeetingFile } from '../src/files/meeting-file-context.js';
 import { createMainRuntime } from '../src/live/main-runtime.js';
 import { createTextSyncRegistry } from '../src/messaging/text-sync.js';
 import { createMainJoinRegistry } from '../src/live/session-manager/main-join-registry.js';
@@ -166,6 +170,11 @@ async function isolatedDomainCleanup(value: SessionCleanupRequest): Promise<Sess
 export async function setup(
   options: {
     productionRuntime?: boolean;
+    meetingImages?: {
+      scratchRoot: string;
+      storage: Parameters<typeof createUploadService>[0]['storage'] &
+        Parameters<typeof createAttachmentDownload>[0]['storage'];
+    };
     closeRuntimeDownloads?: NonNullable<
       Parameters<typeof createMainRuntime>[0]['closeRuntimeDownloads']
     >;
@@ -305,6 +314,58 @@ export async function setup(
         options.bindAttachments,
       )
     : undefined;
+  let mainRuntime: ReturnType<typeof createMainRuntime> | undefined;
+  const resolveMeetingFile: ResolveMeetingFile = (input, actor) =>
+    mainRuntime?.meetingFileGate(input, actor);
+  const upload =
+    options.meetingImages &&
+    createUploadService({
+      database,
+      coordinator,
+      access,
+      bucket: 'test-meeting-images',
+      storage: options.meetingImages.storage,
+      ready: () => true,
+      budget: {
+        scratchRoot: options.meetingImages.scratchRoot,
+        imagePixels: 10000,
+        executionMs: 5000,
+        queryMs: 750,
+        processInFlight: 2,
+        perWorkspaceInFlight: 2,
+        processBytes: 11000000,
+      },
+      reportCleanupFailure() {},
+      reportScratchFailure() {},
+    });
+  const download =
+    options.meetingImages &&
+    createAttachmentDownload({
+      database,
+      coordinator,
+      access,
+      bucket: 'test-meeting-images',
+      storage: options.meetingImages.storage,
+      ready: () => true,
+      processLimit: 2,
+      workspaceLimit: 2,
+      queryMs: 750,
+      resolveMeetingFile,
+    });
+  if (upload)
+    revocations.bindUploadFence(async (target) => {
+      await Promise.all([upload.fence(target), download?.fence(target)]);
+    });
+  const uploadRouter =
+    upload &&
+    createUploadRouter(
+      httpAuth,
+      () => upload,
+      () => true,
+      resolveMeetingFile,
+    );
+  if (download)
+    uploadRouter!.get('/:channelId/files/:fileId/content', httpAuth.requireAuth, download.handle);
   const server = createServer(
     createApp(
       config,
@@ -314,7 +375,7 @@ export async function setup(
       mediaRouter,
       textService && createTextRouter(httpAuth, textService),
       liveChannelRouter,
-      undefined,
+      uploadRouter ? { router: uploadRouter, ready: () => true } : undefined,
       invitationJoins ? createInvitationJoinRouter(httpAuth, invitationJoins) : undefined,
     ),
   );
@@ -332,7 +393,6 @@ export async function setup(
     io.engine.opts.pingTimeout = options.heartbeatMs;
   }
   let registry!: ReturnType<typeof createMainJoinRegistry>;
-  let mainRuntime: ReturnType<typeof createMainRuntime> | undefined;
   let runtimeReady = true;
   let transports!: ReturnType<typeof createTransportSignaling>;
   let delayed = false;
@@ -367,6 +427,13 @@ export async function setup(
           httpAuth,
           access,
           barrier: revocations.barrier,
+          ...(upload && { bindMeetingImage: upload.bindMeetingImage }),
+          ...(download && {
+            async closeRuntimeDownloads(request: SessionCleanupRequest) {
+              upload?.closeMeetingUploads(request);
+              await download.closeSessionResources(request);
+            },
+          }),
           ...(options.closeRuntimeDownloads && {
             closeRuntimeDownloads: options.closeRuntimeDownloads,
           }),
@@ -515,6 +582,7 @@ export async function setup(
     await new Promise<void>((resolve) => io.close(() => resolve()));
     registry.close();
     mainRuntime?.close();
+    await Promise.all([upload?.stop(), download?.stop()]);
     media.close();
     // Worker.close sends shutdown asynchronously. Wait for the native child to
     // release UDP/TCP before the next fixture reuses the fixed media test port.

@@ -1,10 +1,16 @@
-import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import sharp from 'sharp';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { Types } from 'mongoose';
 import {
   isSessionEndedNoticeCurrent,
   mediaTransportCreateAckSchema,
   meetingChatHistoryAckSchema,
+  meetingChatInboxAckSchema,
+  hostTransferAckSchema,
   meetingChatSendAckSchema,
   sessionEndedEventSchema,
   sessionLeaveAckSchema,
@@ -1193,4 +1199,164 @@ it('sends Everyone text once and delivers Host text only to the chosen host', as
   expect(await send({ audienceEpoch: input.audienceEpoch + 1 })).toMatchObject({
     error: { code: 'CONFLICT' },
   });
+});
+
+it('uploads, binds and serves an image only to the original Host pair, then supports a private reply', async () => {
+  const scratchRoot = await mkdtemp(join(tmpdir(), 'colearnia-test-meeting-images-'));
+  const objects = new Map<string, Buffer>();
+  try {
+    const f = await setup({
+      productionRuntime: true,
+      meetingImages: {
+        scratchRoot,
+        storage: {
+          async put(key, stream) {
+            const chunks: Buffer[] = [];
+            for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+            objects.set(key, Buffer.concat(chunks));
+          },
+          async readTo(key, destination, _signal, range) {
+            destination.end(
+              objects.get(key)?.subarray(range?.start, range ? range.end + 1 : undefined),
+            );
+          },
+          async delete(key) {
+            objects.delete(key);
+          },
+          async matchesAttachment() {
+            return false;
+          },
+        },
+      },
+    });
+    const host = await enter(f);
+    const student = await f.signUp('Người hỏi');
+    await f.member(student);
+    const sender = await enter(f, student);
+    const unrelated = await f.signUp('Người ngoài cặp');
+    await f.member(unrelated);
+    const peer = await enter(f, unrelated);
+    const db = database.connection.db!;
+    await db.collection('conversations').createIndex(meetingHistoryScopeIndex.key, {
+      name: meetingHistoryScopeIndex.name,
+    });
+    let revision = peer.snapshot.policyRevision;
+    const current = (client: typeof host) => ({
+      ...client.context,
+      audienceEpoch: client.snapshot.audienceEpoch,
+      expectedPolicyRevision: revision,
+      scope: { type: 'MAIN' },
+    });
+    const hostDestination = { type: 'HOST', participantId: host.result.participantId };
+    const image = await sharp({
+      create: { height: 2, width: 2, channels: 3, background: '#ff0000' },
+    })
+      .png()
+      .toBuffer();
+    const timestamp = Date.now().toString(16).padStart(12, '0');
+    const uploadId =
+      timestamp.slice(0, 8) + '-' + timestamp.slice(8) + '-7' + randomUUID().slice(15);
+    const staged = await f.http
+      .put('/api/v1/channels/' + f.channel.id + '/uploads/' + uploadId)
+      .set('Origin', origin)
+      .set('Cookie', student.cookie)
+      .set('X-CSRF-Token', student.data.csrfToken)
+      .set('X-Upload-Bytes', String(image.length))
+      .set('X-Upload-Sha256', createHash('sha256').update(image).digest('hex'))
+      .set(
+        'X-Meeting-Chat-Context',
+        JSON.stringify({
+          ...current(sender),
+          socketId: sender.socket.id,
+          destination: hostDestination,
+        }),
+      )
+      .attach('file', image, { filename: 'meeting.png', contentType: 'image/png' })
+      .expect(200);
+    const fileId = staged.body.data.fileId as string;
+    const send = (client: typeof host, value: object) =>
+      client.socket.timeout(5000).emitWithAck('meeting.chat.send', {
+        ...current(client),
+        requestId: randomUUID(),
+        clientMessageId: randomUUID(),
+        ...value,
+      });
+    expect(
+      await send(sender, { text: '', imageId: fileId, destination: { type: 'EVERYONE' } }),
+    ).toMatchObject({ error: { code: 'CONFLICT' } });
+    expect(
+      await send(sender, { text: '', imageId: fileId, destination: hostDestination }),
+    ).toMatchObject({ data: { message: { image: { fileId, mimeType: 'image/png' } } } });
+    const inbox = async (client: typeof host) =>
+      meetingChatInboxAckSchema.parse(
+        await client.socket
+          .timeout(5000)
+          .emitWithAck('meeting.chat.inbox', { ...current(client), requestId: randomUUID() }),
+      );
+    expect(await inbox(peer)).toMatchObject({ data: { conversations: [] } });
+    const received = await inbox(host);
+    expect(received).toMatchObject({
+      data: { conversations: [{ partnerName: 'Người hỏi', canReply: true }] },
+    });
+    if (!('data' in received)) throw new Error('Host inbox unavailable');
+    const conversationId = received.data.conversations[0]!.id;
+    const history = (client: typeof host) =>
+      client.socket.timeout(5000).emitWithAck('meeting.chat.history', {
+        ...current(client),
+        requestId: randomUUID(),
+        conversationId,
+      });
+    expect(await history(peer)).toMatchObject({ error: { code: 'NOT_FOUND' } });
+    expect(await history(host)).toMatchObject({ data: { messages: [{ image: { fileId } }] } });
+    expect(
+      await send(host, {
+        text: 'Đã nhận ảnh',
+        destination: { type: 'HOST_REPLY', conversationId },
+      }),
+    ).toMatchObject({ data: { message: { text: 'Đã nhận ảnh' } } });
+    expect(await history(sender)).toMatchObject({
+      data: { messages: [{ text: 'Đã nhận ảnh' }, { image: { fileId } }] },
+    });
+    const url = '/api/v1/channels/' + f.channel.id + '/files/' + fileId + '/content';
+    const download = (client: typeof host, cookie: string) =>
+      f.http
+        .get(url)
+        .set('Cookie', cookie)
+        .set(
+          'X-Meeting-Chat-Context',
+          JSON.stringify({ ...current(client), socketId: client.socket.id }),
+        );
+    await download(peer, unrelated.cookie).expect(404);
+    await download(host, unrelated.cookie).expect(403);
+    const body = await download(host, f.host.cookie)
+      .expect(200)
+      .expect('Content-Type', /image\/png/);
+    expect(body.body).toEqual(image);
+    const transfer = hostTransferAckSchema.parse(
+      await host.socket.timeout(5000).emitWithAck('host.transfer', {
+        ...host.context,
+        expectedPolicyRevision: revision,
+        requestId: randomUUID(),
+        payload: { targetParticipantId: peer.result.participantId },
+      }),
+    );
+    expect(transfer).toMatchObject({ data: { status: 'completed' } });
+    revision = await f.registry.withContext(peer.socket.id!, peer.context, (current) => {
+      if (!current.ok) throw new Error(current.errorCode);
+      return current.context.policyRevision;
+    });
+    expect(await inbox(peer)).toMatchObject({ data: { conversations: [] } });
+    expect(await history(peer)).toMatchObject({ error: { code: 'NOT_FOUND' } });
+    expect(await inbox(host)).toMatchObject({
+      data: { conversations: [{ id: conversationId, canReply: false }] },
+    });
+    expect(
+      await send(host, {
+        text: 'Không còn quyền trả lời',
+        destination: { type: 'HOST_REPLY', conversationId },
+      }),
+    ).toMatchObject({ error: { code: 'FORBIDDEN' } });
+  } finally {
+    await rm(scratchRoot, { recursive: true, force: true });
+  }
 });

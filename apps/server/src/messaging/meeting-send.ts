@@ -10,19 +10,37 @@ import {
 } from '@colearnia/contracts';
 import type {
   AuthenticatedContext,
+  CommonErrorCode,
   LiveContext,
   MeetingChatMessage,
   MeetingChatSendInput,
   SessionScopeRef,
 } from '@colearnia/contracts';
+import type { ClientSession } from 'mongoose';
 import type { Database } from '../lib/database.js';
 import { DatabaseBusyError, DatabaseDeadlineError, databaseQueryOptions } from '../lib/database.js';
+import { UploadError } from '../files/upload-error.js';
 import { CoordinationError } from '../lib/operation-coordinator.js';
 import type { createMainJoinRegistry } from '../live/session-manager/main-join-registry.js';
 import type { createMeetingChatAdmission } from './meeting-chat-admission.js';
-import { meetingHistoryScopeIndex } from './meeting-history.js';
+import {
+  meetingPrivatePair,
+  privateMeetingFilter,
+  meetingHistoryScopeIndex,
+} from './meeting-history.js';
 
 type Registry = ReturnType<typeof createMainJoinRegistry>;
+export type MeetingImageBinder = (
+  input: {
+    context: LiveContext;
+    conversationId: string;
+    fileId: string;
+    messageId: Types.ObjectId;
+  },
+  session: ClientSession,
+  remaining: () => number,
+) => Promise<NonNullable<MeetingChatMessage['image']>>;
+
 type SocketPort = {
   id: string;
   on(
@@ -31,8 +49,8 @@ type SocketPort = {
   ): unknown;
 };
 
-class SendDenied extends Error {
-  constructor(readonly code: string) {
+export class SendDenied extends Error {
+  constructor(readonly code: CommonErrorCode) {
     super('Meeting chat send denied');
   }
 }
@@ -43,10 +61,18 @@ function stableId(parts: readonly string[]) {
   );
 }
 
-async function persist(database: Database, context: LiveContext, input: MeetingChatSendInput) {
+export async function prepareMeetingTarget(
+  database: Database,
+  context: LiveContext,
+  destination: MeetingChatSendInput['destination'],
+  remaining: () => number,
+) {
   const db = database.connection.db;
   if (!db || !database.isConnected()) throw new SendDenied('DEPENDENCY_UNAVAILABLE');
-  const destination = input.destination;
+  const query = {
+    timeoutMS: Math.min(150, remaining()),
+    readConcern: { level: 'majority' as const },
+  };
   let privateUsers: readonly [string, string] | undefined;
   if (destination.type === 'HOST') {
     if (!context.host || context.host.participantId !== destination.participantId)
@@ -57,13 +83,33 @@ async function persist(database: Database, context: LiveContext, input: MeetingC
         ? [context.host.userId, context.auth.userId]
         : [context.auth.userId, context.host.userId];
   }
+  if (destination.type === 'HOST_REPLY') {
+    if (context.role !== 'HOST') throw new SendDenied('FORBIDDEN');
+    const conversationId = new Types.ObjectId(destination.conversationId);
+    const existing = await db
+      .collection('conversations')
+      .findOne({ ...privateMeetingFilter(context), _id: conversationId }, query);
+    privateUsers = meetingPrivatePair(existing?.scope?.participantUserIds, context.auth.userId);
+    if (!privateUsers) throw new SendDenied('NOT_FOUND');
+    const partner = privateUsers[0] === context.auth.userId ? privateUsers[1] : privateUsers[0];
+    if (
+      !(await db.collection('messages').findOne(
+        {
+          conversationId,
+          senderId: new Types.ObjectId(partner),
+          rootMessageId: null,
+        },
+        { ...query, projection: { _id: 1 } },
+      ))
+    )
+      throw new SendDenied('FORBIDDEN');
+  }
   const workspaceId = new Types.ObjectId(context.access.workspaceId);
   const channelId = new Types.ObjectId(context.access.channelId);
   const sessionId = new Types.ObjectId(context.sessionId);
-  const senderId = new Types.ObjectId(context.auth.userId);
-  const kind = privateUsers ? 'HOST_PRIVATE' : input.scope.type === 'MAIN' ? 'SESSION' : 'GROUP';
+  const kind = privateUsers ? 'HOST_PRIVATE' : context.scope.type === 'MAIN' ? 'SESSION' : 'GROUP';
   const groupId =
-    kind === 'GROUP' && input.scope.type === 'GROUP' ? input.scope.groupId : undefined;
+    kind === 'GROUP' && context.scope.type === 'GROUP' ? context.scope.groupId : undefined;
   const pairKey = privateUsers?.join(':');
   const scope = {
     channelId,
@@ -75,6 +121,9 @@ async function persist(database: Database, context: LiveContext, input: MeetingC
     }),
   };
   const identity = {
+    ...(destination.type === 'HOST_REPLY' && {
+      _id: new Types.ObjectId(destination.conversationId),
+    }),
     workspaceId,
     kind,
     'scope.sessionId': sessionId,
@@ -86,19 +135,7 @@ async function persist(database: Database, context: LiveContext, input: MeetingC
     }),
   };
   const conversationId = stableId([context.sessionId, kind, groupId ?? pairKey ?? '']);
-  const messageId = stableId([context.sessionId, context.auth.userId, input.clientMessageId]);
   const conversations = db.collection('conversations');
-  const messages = db.collection('messages');
-  const scopeTime =
-    context.scope.type === 'GROUP' && context.scope.mode === 'ACTIVITY'
-      ? Date.parse(context.scope.deadline) - Date.now()
-      : 600;
-  const deadline = performance.now() + Math.min(600, scopeTime);
-  const remaining = () => {
-    const budget = Math.floor(deadline - performance.now());
-    if (budget < 1) throw new DatabaseDeadlineError();
-    return budget;
-  };
   const matches = await conversations
     .find(identity, {
       timeoutMS: remaining(),
@@ -115,6 +152,7 @@ async function persist(database: Database, context: LiveContext, input: MeetingC
   // Establish the conversation before starting the message transaction. An
   // uncertain first write can leave an empty conversation, never an orphan message.
   const id = existing?._id ?? conversationId;
+  if (!existing && destination.type === 'HOST_REPLY') throw new SendDenied('NOT_FOUND');
   if (!existing) {
     const now = new Date();
     await conversations.updateOne(
@@ -134,6 +172,34 @@ async function persist(database: Database, context: LiveContext, input: MeetingC
     );
   }
 
+  return { db, conversations, identity, id, privateUsers };
+}
+
+async function persist(
+  database: Database,
+  context: LiveContext,
+  input: MeetingChatSendInput,
+  bindImage?: MeetingImageBinder,
+) {
+  const scopeTime =
+    context.scope.type === 'GROUP' && context.scope.mode === 'ACTIVITY'
+      ? Date.parse(context.scope.deadline) - Date.now()
+      : 600;
+  const deadline = performance.now() + Math.min(600, scopeTime);
+  const remaining = () => {
+    const budget = Math.floor(deadline - performance.now());
+    if (budget < 1) throw new DatabaseDeadlineError();
+    return budget;
+  };
+  const { db, conversations, identity, id, privateUsers } = await prepareMeetingTarget(
+    database,
+    context,
+    input.destination,
+    remaining,
+  );
+  const messages = db.collection('messages');
+  const messageId = stableId([context.sessionId, context.auth.userId, input.clientMessageId]);
+  const senderId = new Types.ObjectId(context.auth.userId);
   const { row, inserted } = await database.transaction(async (session, beforeQuery) => {
     const options = () => ({ session, ...databaseQueryOptions(beforeQuery!) });
     const saved = await messages.findOne(
@@ -151,11 +217,19 @@ async function persist(database: Database, context: LiveContext, input: MeetingC
         !senderId.equals(saved.senderId) ||
         saved.clientMessageId !== input.clientMessageId ||
         saved.text !== input.text ||
+        (saved.image?.fileId ?? undefined) !== input.imageId ||
         saved.rootMessageId !== null ||
         !(saved.createdAt instanceof Date)
       )
         throw new SendDenied('CONFLICT');
-      return { row: { _id: saved._id, createdAt: saved.createdAt }, inserted: false };
+      return {
+        row: {
+          _id: saved._id,
+          createdAt: saved.createdAt,
+          image: saved.image as MeetingChatMessage['image'],
+        },
+        inserted: false,
+      };
     }
     const createdAt = new Date();
     // Update the same document as the closer, so a late/uncertain commit and
@@ -166,6 +240,19 @@ async function persist(database: Database, context: LiveContext, input: MeetingC
       options(),
     );
     if (open.matchedCount !== 1) throw new SendDenied('CONFLICT');
+    if (input.imageId && !bindImage) throw new SendDenied('DEPENDENCY_UNAVAILABLE');
+    const image =
+      input.imageId &&
+      (await bindImage!(
+        {
+          context,
+          conversationId: id.toHexString(),
+          fileId: input.imageId,
+          messageId,
+        },
+        session,
+        beforeQuery!,
+      ));
     await messages.insertOne(
       {
         _id: messageId,
@@ -174,13 +261,14 @@ async function persist(database: Database, context: LiveContext, input: MeetingC
         clientMessageId: input.clientMessageId,
         text: input.text,
         rootMessageId: null,
-        attachmentIds: [],
+        attachmentIds: image ? [new Types.ObjectId(image.fileId)] : [],
+        ...(image && { image }),
         replyCount: 0,
         createdAt,
       },
       options(),
     );
-    return { row: { _id: messageId, createdAt }, inserted: true };
+    return { row: { _id: messageId, createdAt, image: image || undefined }, inserted: true };
   }, remaining);
   return {
     message: {
@@ -188,6 +276,7 @@ async function persist(database: Database, context: LiveContext, input: MeetingC
       senderId: context.auth.userId,
       text: input.text,
       createdAt: row.createdAt.toISOString(),
+      ...(row.image && { image: row.image }),
     },
     inserted,
     privateUsers,
@@ -197,6 +286,7 @@ async function persist(database: Database, context: LiveContext, input: MeetingC
 export function createMeetingSend(options: {
   database: Database;
   withContext: Registry['withContext'];
+  bindImage?: MeetingImageBinder;
   admit: ReturnType<typeof createMeetingChatAdmission>;
   recipients: Registry['meetingChatRecipients'];
   publish(
@@ -246,6 +336,7 @@ export function createMeetingSend(options: {
               options.database,
               context,
               input,
+              options.bindImage,
             );
             const recipients = inserted ? options.recipients(context, privateUsers) : [];
             return { message, recipients };
@@ -260,13 +351,13 @@ export function createMeetingSend(options: {
               options.publish(socketId, {
                 ...recipient,
                 message,
-                destination: input.destination.type,
+                destination: input.destination.type === 'EVERYONE' ? 'EVERYONE' : 'HOST',
               });
           }
         })
         .catch((error: unknown) =>
           fail(
-            error instanceof SendDenied
+            error instanceof SendDenied || error instanceof UploadError
               ? error.code
               : error instanceof CoordinationError || error instanceof DatabaseBusyError
                 ? 'SERVER_BUSY'
