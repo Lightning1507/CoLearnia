@@ -8,6 +8,7 @@ import { loadUploadConfig, preflightUpload, prepareUploadScratch } from './uploa
 import { verifyPrivateUploadBucket } from './upload-privacy.js';
 import { createUploadRouter } from './upload-router.js';
 import { createUploadService } from './upload-service.js';
+import { createMeetingArtifactSweeper } from './meeting-artifact-sweeper.js';
 
 export function createUploadRuntime(input: {
   httpAuth: ReturnType<typeof createHttpAuth>;
@@ -50,6 +51,17 @@ export function createUploadRuntime(input: {
         scratchFailure = true;
         logger.warn('Attachment scratch cleanup failed. Admission is closed.');
       },
+    });
+  const meetingArtifacts =
+    config &&
+    storage &&
+    createMeetingArtifactSweeper({
+      ...input,
+      storage,
+      bucket: config.r2.bucket,
+      queryMs: config.budget.queryMs,
+      ready,
+      reportFailure: () => logger.warn('A meeting artifact still requires cleanup.'),
     });
   const limits = z
     .strictObject({
@@ -110,8 +122,12 @@ export function createUploadRuntime(input: {
       logger.warn('Attachment R2 preflight failed. Admission is closed.');
       return;
     }
-    if (ready())
-      await service?.sweep().catch(() => logger.warn('Attachment cleanup could not run.'));
+    await sweep();
+  }
+  async function sweep() {
+    if (!ready()) return;
+    await service?.sweep().catch(() => logger.warn('Attachment cleanup could not run.'));
+    await meetingArtifacts?.sweep(new Date());
   }
   return {
     ready,
@@ -139,12 +155,9 @@ export function createUploadRuntime(input: {
             tick = undefined;
           });
         }, 60_000).unref();
-        tick = service
-          ?.sweep()
-          .catch(() => logger.warn('Cold attachment cleanup could not run.'))
-          .finally(() => {
-            tick = undefined;
-          });
+        tick = sweep().finally(() => {
+          tick = undefined;
+        });
       } catch {
         logger.warn('Attachment upload preflight failed. Admission remains closed.');
       }
