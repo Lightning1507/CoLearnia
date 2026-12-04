@@ -4,11 +4,13 @@ import { Types } from 'mongoose';
 import {
   isSessionEndedNoticeCurrent,
   mediaTransportCreateAckSchema,
+  meetingChatHistoryAckSchema,
   sessionEndedEventSchema,
   sessionLeaveAckSchema,
   sessionSnapshotPartSchema,
 } from '@colearnia/contracts';
 import { createDownloadRegistry } from '../src/files/download-registry.js';
+import { meetingHistoryScopeIndex } from '../src/messaging/meeting-history.js';
 import {
   setup,
   initializeDatabase,
@@ -112,6 +114,75 @@ async function enter(f: Fixture, account = f.host) {
   };
   return { socket, context, snapshot, result: ack.data.result };
 }
+
+it('reads meeting history only in the current audience and rejects foreign cursors', async () => {
+  const f = await setup({ productionRuntime: true });
+  const host = await enter(f);
+  const scope = { type: 'MAIN' } as const;
+  const otherGroup = randomUUID();
+  const db = database.connection.db!;
+  await db.collection('conversations').createIndex(meetingHistoryScopeIndex.key, {
+    name: meetingHistoryScopeIndex.name,
+  });
+  const conversationScope = {
+    sessionId: new Types.ObjectId(host.context.sessionId),
+    channelId: new Types.ObjectId(f.channel.id),
+  };
+  const mainConversation = await Conversation.create({
+    workspaceId: f.target.workspaceId,
+    kind: 'SESSION',
+    scope: conversationScope,
+  });
+  const group = await Conversation.create({
+    workspaceId: f.target.workspaceId,
+    kind: 'GROUP',
+    scope: { ...conversationScope, groupId: otherGroup },
+  });
+  const makeMessage = (conversationId: Types.ObjectId, text: string, at: number) => ({
+    _id: new Types.ObjectId(),
+    conversationId,
+    text,
+    createdAt: new Date(at),
+    senderId: new Types.ObjectId(f.host.auth.userId),
+    clientMessageId: randomUUID(),
+    rootMessageId: null,
+  });
+  const base = Date.now();
+  const first = makeMessage(mainConversation._id, 'Tin trước ở MAIN', base);
+  const second = makeMessage(mainConversation._id, 'Tin gần nhất ở MAIN', base + 1);
+  const privateMessage = makeMessage(group._id, 'Tin chỉ trong nhóm', base + 2);
+  await db.collection('messages').insertMany([first, second, privateMessage]);
+  const request = {
+    ...host.context,
+    scope,
+    audienceEpoch: host.snapshot.audienceEpoch,
+    expectedPolicyRevision: host.snapshot.policyRevision,
+    limit: 1,
+  };
+  const read = async (overrides: object = {}) =>
+    meetingChatHistoryAckSchema.parse(
+      await host.socket.timeout(5000).emitWithAck('meeting.chat.history', {
+        ...request,
+        ...overrides,
+        requestId: randomUUID(),
+      }),
+    );
+  expect(await read()).toMatchObject({
+    data: { messages: [{ text: second.text }], nextBefore: second._id.toHexString() },
+  });
+  expect(await read({ before: second._id.toHexString() })).toMatchObject({
+    data: { messages: [{ text: first.text }], nextBefore: null },
+  });
+  expect(await read({ before: privateMessage._id.toHexString() })).toMatchObject({
+    error: { code: 'NOT_FOUND' },
+  });
+  expect(await read({ scope: { type: 'GROUP', groupId: otherGroup } })).toMatchObject({
+    error: { code: 'CONFLICT' },
+  });
+  expect(await read({ audienceEpoch: request.audienceEpoch + 1 })).toMatchObject({
+    error: { code: 'CONFLICT' },
+  });
+});
 
 it('updates the existing MAIN client before its next media command', async () => {
   const f = await setup({ productionRuntime: true });
