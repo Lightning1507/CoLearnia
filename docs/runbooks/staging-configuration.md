@@ -166,6 +166,6 @@ Ví dụ cấu hình cho môi trường test cô lập, cần review riêng trư
 ATTACHMENT_UPLOAD_BUDGET_JSON={"processInFlight":2,"perWorkspaceInFlight":1,"processBytes":21102592,"imagePixels":4000000,"executionMs":30000,"queryMs":2000,"scratchRoot":"/app/storage/attachment-upload-scratch"}
 ```
 
-Khi rollback, đóng admission và giữ nguyên metadata. Hàng `WRITING` không có xác nhận kết quả giữ quota. M2 đối soát key trong kho riêng theo upload ID, xác minh writer trước đã kết thúc và object đã dọn, rồi mới áp migration sửa dữ liệu được review. Không xóa metadata để giải phóng quota khi byte vẫn còn hoặc kết quả PutObject chưa rõ.
+Khi rollback, đóng admission và giữ nguyên metadata. Hàng `WRITING` vẫn giữ quota cho đến khi xác nhận byte đã dọn. Sweeper có thể tự xử lý lượt đã hết hạn nếu HEAD xác nhận metadata file ID và số byte. Sau lỗi HEAD, HEAD 404 hoặc khi object cũ thiếu metadata này, M2 đối soát key trong kho riêng theo upload ID, xác minh writer trước đã kết thúc và object đã dọn, rồi mới áp migration sửa dữ liệu được review. Một phản hồi HEAD 404 không chứng minh PUT trước đó đã dừng.
 
 Chạy DB và fault test với `pnpm exec vitest run --config vitest.database.config.ts apps/server/test/attachment-upload.integration.ts` sau khi build contracts. Chỉ khi đã cấp bucket test riêng thì đặt thêm `COLEARNIA_UPLOAD_TEST_BUCKET` trùng tên bucket test trong cấu hình R2 để chạy ca R2 thật. Ca đó kiểm privacy trước khi ghi, dùng dữ liệu synthetic và chạy dọn qua service.
