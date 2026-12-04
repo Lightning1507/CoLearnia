@@ -25,7 +25,15 @@ Main hiện inject `createColdSessionArtifactGuard`, chỉ đọc để xác min
 - Không còn conversation SESSION/GROUP/HOST_PRIVATE của session chưa có closedAt là Date đơn.
 - FRAME cùng session có state đúng chuỗi DELETE_PENDING hoặc cleanupAfter là Date đơn; mảng chứa Date, field thiếu/sai kiểu chưa được coi là đã xử lý. Guard dùng `$expr`/`$type` để kiểm kiểu chính trường, không dùng predicate `$type` khớp phần tử mảng.
 
-Còn artifact chưa xử lý thì trả chưa xác nhận, phiên giữ ENDING và readiness `503`. M4 không tự update conversation, frame, lịch purge, quota hoặc xóa byte. M2/M5 cung cấp provider cleanup theo cùng signature để thay guard khi tích hợp. Provider phải xử lý idempotent theo sessionId/epoch và nhận AbortSignal; timeout không chứng minh I/O đã dừng. Guard giữ cleanupPending=true vì không chứng minh dọn byte đã hoàn tất. Recording/file finalization thuộc miền phụ trách, không đánh READY video từ bootstrap metadata.
+Còn artifact chưa xử lý thì trả chưa xác nhận, phiên giữ ENDING và readiness `503`. Guard giữ cleanupPending=true vì không chứng minh dọn byte đã hoàn tất. Recording/file finalization thuộc miền phụ trách, không đánh READY video từ bootstrap metadata.
+
+### Đối soát metadata của SCRUM-109
+
+Entry `main.ts` gọi provider M2 sau khi phiên cũ chuyển ENDING và khi LIVE vẫn offline. Provider đóng conversation SESSION/GROUP/HOST_PRIVATE đúng Workspace, kênh và session, giữ mốc đóng đã ghi và đặt purge sau 24 giờ theo vòng đời cuộc họp. FRAME đúng Workspace, session và epoch được đánh dấu DELETE_PENDING khi chưa có lịch dọn. Provider chỉ cập nhật metadata, giữ nguyên ref, storage key và quota để phần dọn byte có thể chạy sau.
+
+Mỗi loại artifact xử lý tối đa tám batch, mỗi batch 32 hàng và truy vấn tối đa 1,5 giây. Batch ghi majority theo đúng filter và ID đã chọn. Nếu lỗi sau một batch, lần boot sau tiếp tục từ các hàng chưa đánh dấu. Guard chỉ đọc xác nhận kết quả sau batch. Nếu còn metadata chưa xử lý hoặc scope không xác minh được, phiên giữ ENDING và readiness vẫn đóng. CHANNEL, DIRECT và recording nằm ngoài phạm vi đóng này.
+
+Trước khi đưa vào môi trường có dữ liệu lớn, kiểm query plan cho `conversations.scope.sessionId` và `files.scope.sessionId` cùng cấu hình index của consumer. Phần đăng ký closer khi LIVE đang chạy, dọn ref/byte R2, đối soát lượt upload WRITING chưa rõ và kiểm cấu hình/kho private thật vẫn là công việc còn mở của SCRUM-109.
 
 Đây là kiểm cold startup của baseline một process. Trước khi bật runtime/join, composition phải giữ điều kiện isOffline, bootstrap xong và providers đúng miền; không chạy cùng một instance app khác còn giữ các phiên này.
 
