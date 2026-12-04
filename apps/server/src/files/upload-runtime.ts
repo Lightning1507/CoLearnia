@@ -1,4 +1,7 @@
 import type { createHttpAuth } from '../auth/http-auth.js';
+import { z } from 'zod';
+import { authFailure } from '../auth/http-auth.js';
+import { createAttachmentDownload } from './download-router.js';
 import { logger } from '../lib/logger.js';
 import { createR2Storage } from '../object-storage/r2-storage.js';
 import { loadUploadConfig, preflightUpload, prepareUploadScratch } from './upload-preflight.js';
@@ -48,6 +51,48 @@ export function createUploadRuntime(input: {
         logger.warn('Attachment scratch cleanup failed. Admission is closed.');
       },
     });
+  const limits = z
+    .strictObject({
+      processInFlight: z.number().int().min(1).max(8),
+      perWorkspaceInFlight: z.number().int().min(1).max(8),
+    })
+    .refine(
+      (value) =>
+        value.perWorkspaceInFlight <= value.processInFlight &&
+        value.processInFlight + (config?.budget.processInFlight ?? 0) + 1 < input.poolSize,
+    );
+  const downloadBudget = (() => {
+    if (!input.env.ATTACHMENT_DOWNLOAD_BUDGET_JSON) return undefined;
+    try {
+      return limits.parse(JSON.parse(input.env.ATTACHMENT_DOWNLOAD_BUDGET_JSON));
+    } catch {
+      logger.warn('Attachment download budget is invalid. Admission remains closed.');
+      return undefined;
+    }
+  })();
+  const download =
+    config &&
+    storage &&
+    downloadBudget &&
+    createAttachmentDownload({
+      ...input,
+      ready,
+      bucket: config.r2.bucket,
+      storage,
+      queryMs: config.budget.queryMs,
+      processLimit: downloadBudget.processInFlight,
+      workspaceLimit: downloadBudget.perWorkspaceInFlight,
+    });
+  const router = createUploadRouter(input.httpAuth, () => service, ready);
+  router.get(
+    '/:channelId/files/:fileId/content',
+    input.httpAuth.requireAuth,
+    download?.handle ??
+      ((_req, res) => {
+        authFailure(res, 'DEPENDENCY_UNAVAILABLE', 'Chưa thể tải tệp.');
+      }),
+  );
+
   async function refresh() {
     if (!config || !storage || lifetime.signal.aborted || !input.database.isConnected()) return;
     try {
@@ -70,10 +115,12 @@ export function createUploadRuntime(input: {
   }
   return {
     ready,
-    router: createUploadRouter(input.httpAuth, () => service, ready),
+    router,
     bindStagedAttachmentsHeld: service?.bindStagedAttachmentsHeld,
-    fence: (target: Parameters<NonNullable<typeof service>['fence']>[0]) =>
-      service?.fence(target) ?? Promise.resolve(),
+    registerDownload: download?.register,
+    async fence(target: Parameters<NonNullable<typeof service>['fence']>[0]) {
+      await Promise.all([service?.fence(target), download?.fence(target)]);
+    },
     async start() {
       if (!config || !storage || !input.authReady() || lifetime.signal.aborted) return;
       try {
@@ -104,7 +151,7 @@ export function createUploadRuntime(input: {
     async stop() {
       lifetime.abort();
       clearInterval(timer);
-      await service?.stop();
+      await Promise.all([service?.stop(), download?.stop()]);
       await tick?.catch(() => {});
       storage?.close();
     },
