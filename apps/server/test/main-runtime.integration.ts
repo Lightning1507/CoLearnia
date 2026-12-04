@@ -5,6 +5,7 @@ import {
   isSessionEndedNoticeCurrent,
   mediaTransportCreateAckSchema,
   meetingChatHistoryAckSchema,
+  meetingChatSendAckSchema,
   sessionEndedEventSchema,
   sessionLeaveAckSchema,
   sessionSnapshotPartSchema,
@@ -1116,4 +1117,80 @@ it('mounts device publication, source resync, bootstrap proof and cleanup throug
   );
   await vi.waitFor(() => expect(host.socket.connected).toBe(false));
   expect(f.registry.stats().ownerships).toBe(0);
+});
+
+it('sends Everyone text once and delivers Host text only to the chosen host', async () => {
+  const f = await setup({ productionRuntime: true });
+  const host = await enter(f);
+  const account = await f.signUp();
+  await f.member(account);
+  const sender = await enter(f, account);
+  const other = await f.signUp();
+  await f.member(other);
+  const peer = await enter(f, other);
+  const db = database.connection.db!;
+  await db.collection('conversations').createIndex(meetingHistoryScopeIndex.key, {
+    name: meetingHistoryScopeIndex.name,
+  });
+  const hostEvents = vi.fn();
+  const peerEvents = vi.fn();
+  host.socket.on('meeting.chat.message', hostEvents);
+  peer.socket.on('meeting.chat.message', peerEvents);
+  const input = {
+    ...sender.context,
+    scope: { type: 'MAIN' },
+    audienceEpoch: sender.snapshot.audienceEpoch,
+    expectedPolicyRevision: peer.snapshot.policyRevision,
+    clientMessageId: randomUUID(),
+    text: 'Xin chào phòng chính',
+    destination: { type: 'EVERYONE' },
+  };
+  const send = async (overrides: object = {}) =>
+    meetingChatSendAckSchema.parse(
+      await sender.socket.timeout(5000).emitWithAck('meeting.chat.send', {
+        ...input,
+        ...overrides,
+        requestId: randomUUID(),
+      }),
+    );
+  const first = await send();
+  expect(first).toMatchObject({ data: { message: { text: input.text } } });
+  if (!('data' in first)) throw new Error('Expected sent message');
+  await vi.waitFor(() => {
+    expect(hostEvents).toHaveBeenCalledTimes(1);
+    expect(peerEvents).toHaveBeenCalledTimes(1);
+  });
+  expect(await send()).toMatchObject({ data: first.data });
+  expect(await send({ text: 'Nội dung khác cùng ID' })).toMatchObject({
+    error: { code: 'CONFLICT' },
+  });
+  const hostDestination = { type: 'HOST', participantId: host.result.participantId };
+  expect(await send({ destination: hostDestination })).toMatchObject({
+    error: { code: 'CONFLICT' },
+  });
+  expect(
+    await send({ destination: { type: 'HOST', participantId: peer.result.participantId } }),
+  ).toMatchObject({ error: { code: 'CONFLICT' } });
+  const privateText = 'Chỉ gửi host hiện tại';
+  expect(
+    await send({ destination: hostDestination, clientMessageId: randomUUID(), text: privateText }),
+  ).toMatchObject({ data: { message: { text: privateText } } });
+  await vi.waitFor(() => expect(hostEvents).toHaveBeenCalledTimes(2));
+  expect(hostEvents.mock.calls[1]?.[0]).toMatchObject({
+    destination: 'HOST',
+    message: { text: privateText },
+  });
+  expect(peerEvents).toHaveBeenCalledTimes(1);
+
+  const history = await peer.socket.timeout(5000).emitWithAck('meeting.chat.history', {
+    ...peer.context,
+    requestId: randomUUID(),
+    scope: { type: 'MAIN' },
+    audienceEpoch: peer.snapshot.audienceEpoch,
+    expectedPolicyRevision: peer.snapshot.policyRevision,
+  });
+  expect(history.data?.messages).toEqual([first.data?.message]);
+  expect(await send({ audienceEpoch: input.audienceEpoch + 1 })).toMatchObject({
+    error: { code: 'CONFLICT' },
+  });
 });

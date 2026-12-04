@@ -4,7 +4,11 @@ import { createInvitationService } from '../src/workspaces/invitation-service.js
 import type { InvitationKeys } from '../src/workspaces/invitation-crypto.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createWorker } from 'mediasoup';
-export { discussionCommandAckSchema, sessionEligibilityAckSchema } from '@colearnia/contracts';
+export {
+  discussionCommandAckSchema,
+  meetingChatSendAckSchema,
+  sessionEligibilityAckSchema,
+} from '@colearnia/contracts';
 export { hostTransferAckSchema } from '@colearnia/contracts';
 export {
   mediaProducerCreateAckSchema,
