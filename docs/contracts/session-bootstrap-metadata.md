@@ -33,7 +33,26 @@ Entry `main.ts` gọi provider M2 sau khi phiên cũ chuyển ENDING và khi LIV
 
 Mỗi loại artifact xử lý tối đa tám batch, mỗi batch 32 hàng và truy vấn tối đa 1,5 giây. Batch ghi majority theo đúng filter và ID đã chọn. Nếu lỗi sau một batch, lần boot sau tiếp tục từ các hàng chưa đánh dấu. Guard chỉ đọc xác nhận kết quả sau batch. Nếu còn metadata chưa xử lý hoặc scope không xác minh được, phiên giữ ENDING và readiness vẫn đóng. CHANNEL, DIRECT và recording nằm ngoài phạm vi đóng này.
 
-Trước khi đưa vào môi trường có dữ liệu lớn, kiểm query plan cho `conversations.scope.sessionId` và `files.scope.sessionId` cùng cấu hình index của consumer. Phần đăng ký closer khi LIVE đang chạy, dọn ref/byte R2, đối soát lượt upload WRITING chưa rõ và kiểm cấu hình/kho private thật vẫn là công việc còn mở của SCRUM-109.
+### Dọn byte và tham chiếu sau khi phiên kết thúc
+
+Runtime upload dùng cùng lịch sweep và cùng bucket private đã preflight. Mỗi lượt kiểm tối đa 4 frame đến hạn và 2 cuộc hội thoại đã đóng, mỗi hội thoại xử lý tối đa một file hoặc 16 message. Frame phải khớp Workspace, session và epoch của phiên đã ENDED. Hội thoại SESSION/GROUP/HOST_PRIVATE phải khớp Workspace/kênh/phiên đã ENDED và tới hạn purge. CHANNEL, DIRECT, recording và phiên đang chạy không đi vào job này.
+
+File giữ nguyên binding và storage key trong lúc DELETE_PENDING. Job giữ lại file nếu có document khác dùng cùng bucket/key hoặc có tin ngoài hội thoại tham chiếu tới nó. Marker ghi dưới Workspace gate, HEAD/DELETE của kho chạy ngoài gate. Khi mất ACK DELETE, lượt sau thử lại từ marker. Job bỏ metadata file sau khi xác nhận dọn byte, rồi mới xóa message và conversation theo thứ tự. File WRITING chỉ được xử lý khi kho đã xác nhận đúng ID/kích thước theo [contract upload](attachment-upload.md#giới-hạn-thu-quyền-và-dọn-byte).
+
+Provision các index dưới đây trên DB được chỉ định sau khi DBA review. Startup không tạo index. Thiếu index khiến job giữ nguyên dữ liệu và log cần cleanup. Các lượt attachment upload thường vẫn dùng preflight hiện hành.
+
+```js
+db.files.createIndex(
+  { purpose: 1, storageBucket: 1, cleanupAfter: 1, _id: 1 },
+  { name: 'ix_frame_pending_cleanup' },
+);
+db.files.createIndex({ 'scope.conversationId': 1 }, { name: 'ix_file_conversation' });
+db.files.createIndex({ storageBucket: 1, storageKey: 1 }, { name: 'ix_file_bucket_key' });
+db.conversations.createIndex({ purgeAt: 1, _id: 1 }, { name: 'ix_meeting_purge' });
+db.messages.createIndex({ attachmentIds: 1 }, { name: 'ix_message_attachment_reference' });
+```
+
+Trước rollout, kiểm query plan theo session của hướng cold bootstrap và xác nhận các index sweep trên build tích hợp. Việc dọn nhóm đã đóng trong khi phiên còn ACTIVE vẫn chờ marker thu ref của consumer hot. Ca nghiệm thu với kho private và writer/reader frame/chat thật vẫn cần chạy trên bucket test riêng.
 
 Đây là kiểm cold startup của baseline một process. Trước khi bật runtime/join, composition phải giữ điều kiện isOffline, bootstrap xong và providers đúng miền; không chạy cùng một instance app khác còn giữ các phiên này.
 
