@@ -38,6 +38,7 @@ import { createMediaBootstrapComposition } from './media/media-bootstrap-composi
 import type { createMediaRuntime } from './media/runtime.js';
 import type { AccessRevocationBarrier } from '../workspaces/access-revocation.js';
 import { createMainSocketPort } from './main-socket-port.js';
+import { createMeetingHistory } from '../messaging/meeting-history.js';
 
 type Registry = ReturnType<typeof createMainJoinRegistry>;
 type RegistryOptions = Omit<
@@ -172,6 +173,11 @@ export function createMainRuntime(options: {
     endCleanup: cleanup,
   });
   const bootstrap = createMediaBootstrapComposition(options.config, options.httpAuth, registry);
+  const attachMeetingHistory = createMeetingHistory(
+    options.database,
+    withContext,
+    Math.min(4, Math.max(0, options.config.MONGO_MAX_POOL_SIZE - 2)),
+  );
   const channelRouter = createMainTicketRouter(options.httpAuth, options.database, registry, ready);
   const mediaRouter = Router();
   mediaRouter.use((_req, res, next) => {
@@ -266,20 +272,21 @@ export function createMainRuntime(options: {
         }
         const candidate =
           input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+        const isMeetingHistoryAck = event === 'meeting.chat.history.ack';
         const parsed = liveContextRequestSchema.safeParse({
           auth: rawSocket.data.auth,
           sessionId: candidate.sessionId,
           epoch: candidate.epoch,
           callGeneration: candidate.callGeneration,
         });
-        if (!parsed.success) return false;
+        if (!parsed.success) return isMeetingHistoryAck ? 'discard' : false;
         const { auth: _auth, ...context } = parsed.data;
         void _auth;
         if (registry.isContextRetired(rawSocket.id, context)) return 'discard';
         try {
           return await registry.withContext(rawSocket.id, context, (resolved) => {
             if (registry.isContextRetired(rawSocket.id, context)) return 'discard';
-            if (!resolved.ok) return false;
+            if (!resolved.ok) return isMeetingHistoryAck ? 'discard' : false;
             if (
               ((candidate.policyRevision ?? candidate.expectedPolicyRevision) !== undefined &&
                 (candidate.policyRevision ?? candidate.expectedPolicyRevision) !==
@@ -294,7 +301,8 @@ export function createMainRuntime(options: {
             )
               // A queued policy projection can be superseded by another group
               // transition before delivery. Drop it without disconnecting a peer.
-              return event === 'session.changed' ||
+              return isMeetingHistoryAck ||
+                event === 'session.changed' ||
                 event === 'host.changed' ||
                 event === 'session.snapshot'
                 ? 'discard'
@@ -305,7 +313,8 @@ export function createMainRuntime(options: {
         } catch (error) {
           // End/leave can retire this generation while authority awaits its gate.
           // Drop its queued grant, preserving the socket for the terminal ACK.
-          if (registry.isContextRetired(rawSocket.id, context)) return 'discard';
+          if (isMeetingHistoryAck || registry.isContextRetired(rawSocket.id, context))
+            return 'discard';
           throw error;
         }
       });
@@ -329,6 +338,7 @@ export function createMainRuntime(options: {
       attachHostTransferSocket(registry, socket, readAuth, ready);
       attachActivityDraftSocket(registry, socket, readAuth, ready);
       attachActivitySocket(registry, socket, readAuth, ready);
+      attachMeetingHistory(socket, readAuth);
       transports.attach(socket);
       sources.attach(socket);
       projections.set(socket.id, sync.attach(socket));
