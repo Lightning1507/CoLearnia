@@ -56,6 +56,7 @@ export function createMainRuntime(options: {
   access: ReturnType<typeof createWorkspaceAccessService>;
   barrier: AccessRevocationBarrier;
   media: Awaited<ReturnType<typeof createMediaRuntime>>;
+  closeRuntimeDownloads?(request: SessionCleanupRequest): Promise<void>;
   createRegistry(input: RegistryOptions): Registry;
   isReady(): boolean;
   isAuthCurrent(auth: AuthenticatedContext): boolean;
@@ -112,6 +113,7 @@ export function createMainRuntime(options: {
     },
   });
   const sync = createMediaSourceSync({ withContext, transports, media: sources });
+  const verifyBoardArtifacts = createMainArtifactGuard(options.database, 'board');
   const cleanup = {
     media: {
       revoke(request: SessionCleanupRequest): SessionCleanupResult {
@@ -129,7 +131,13 @@ export function createMainRuntime(options: {
       },
     },
     messaging: createMainArtifactGuard(options.database, 'messaging'),
-    board: createMainArtifactGuard(options.database, 'board'),
+    async board(request: SessionCleanupRequest) {
+      const [verified] = await Promise.all([
+        verifyBoardArtifacts(request),
+        options.closeRuntimeDownloads?.(request),
+      ]);
+      return verified;
+    },
   };
   const ready = () => !closed && media.isReady() && options.isReady();
   const repository = createSessionRepository(options.database);

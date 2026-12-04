@@ -118,6 +118,7 @@ export function createUploadRuntime(input: {
     router,
     bindStagedAttachmentsHeld: service?.bindStagedAttachmentsHeld,
     registerDownload: download?.register,
+    closeRuntimeDownloads: download?.closeSessionResources,
     async fence(target: Parameters<NonNullable<typeof service>['fence']>[0]) {
       await Promise.all([service?.fence(target), download?.fence(target)]);
     },
