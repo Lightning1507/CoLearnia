@@ -149,7 +149,7 @@ export type AttachmentUploadDocument = {
   mimeType: StagedAttachment['mimeType'] | null;
   dimensions: StagedAttachment['dimensions'];
   byteSize: number | null;
-  scope: { conversationId: Types.ObjectId; channelId: Types.ObjectId };
+  scope: { conversationId: Types.ObjectId; channelId: Types.ObjectId; meetingStamp?: string };
   authorization: {
     memberships: [{ membershipId: Types.ObjectId; incarnation: number; revision: number }];
     channel: { channelId: Types.ObjectId; revision: number };

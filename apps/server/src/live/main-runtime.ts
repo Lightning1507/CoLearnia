@@ -39,6 +39,9 @@ import type { createMediaRuntime } from './media/runtime.js';
 import type { AccessRevocationBarrier } from '../workspaces/access-revocation.js';
 import { createMainSocketPort } from './main-socket-port.js';
 import { createMeetingChatAdmission } from '../messaging/meeting-chat-admission.js';
+import type { ResolveMeetingFile } from '../files/meeting-file-context.js';
+import { UploadError } from '../files/upload-error.js';
+import type { MeetingImageBinder } from '../messaging/meeting-send.js';
 import { createMeetingSend } from '../messaging/meeting-send.js';
 import { createMeetingHistory } from '../messaging/meeting-history.js';
 
@@ -59,6 +62,7 @@ export function createMainRuntime(options: {
   access: ReturnType<typeof createWorkspaceAccessService>;
   barrier: AccessRevocationBarrier;
   media: Awaited<ReturnType<typeof createMediaRuntime>>;
+  bindMeetingImage?: MeetingImageBinder;
   closeRuntimeDownloads?(request: SessionCleanupRequest): Promise<void>;
   createRegistry(input: RegistryOptions): Registry;
   isReady(): boolean;
@@ -182,11 +186,39 @@ export function createMainRuntime(options: {
     admitMeetingChat,
   );
   const attachMeetingSend = createMeetingSend({
+    ...(options.bindMeetingImage && { bindImage: options.bindMeetingImage }),
     database: options.database,
     withContext,
     admit: admitMeetingChat,
     recipients: registry.meetingChatRecipients,
     publish: (socketId, event) => sockets.get(socketId)?.emit('meeting.chat.message', event),
+  });
+  const meetingFileGate: ResolveMeetingFile = (input, actor) => ({
+    destination: input.destination,
+    async run(work) {
+      return await withContext(
+        input.socketId,
+        input,
+        async (result) => {
+          if (!result.ok) throw new UploadError('CONFLICT');
+          const { context } = result;
+          if (
+            context.auth.userId !== actor.userId ||
+            context.auth.authSessionId !== actor.authSessionId ||
+            !options.isAuthCurrent(actor)
+          )
+            throw new UploadError('FORBIDDEN');
+          if (
+            context.audienceEpoch !== input.audienceEpoch ||
+            context.policyRevision !== input.expectedPolicyRevision ||
+            !sameSessionScope(context.scope, input.scope)
+          )
+            throw new UploadError('CONFLICT');
+          return work(context);
+        },
+        'BOUNDED_MEETING_WRITE',
+      );
+    },
   });
   const channelRouter = createMainTicketRouter(options.httpAuth, options.database, registry, ready);
   const mediaRouter = Router();
@@ -213,6 +245,7 @@ export function createMainRuntime(options: {
       });
   }, 1000).unref();
   return {
+    meetingFileGate,
     registry,
     channelRouter,
     mediaRouter,

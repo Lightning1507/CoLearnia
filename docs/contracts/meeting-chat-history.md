@@ -10,4 +10,16 @@ Trước rollout, provision index `ix_meeting_history_scope` trên `conversation
 
 `meeting.chat.send` nhận các trường context như history, `clientMessageId` (UUID), `text` và `destination`. Với Everyone truyền `{ type: 'EVERYONE' }`. Với Host truyền `{ type: 'HOST', participantId }` của host hiện trên projection. Server kiểm host hiện hành, trả CONFLICT khi context hoặc host cũ và không đổi đích. ACK thành công trả `{ message }`. Gửi lại cùng ID, nội dung và hội thoại trả cùng message. Đổi nội dung hoặc hội thoại với cùng ID trả CONFLICT.
 
-Ghi text dùng một write có deadline 600 ms dưới gate hiện có, dùng chung admission với history, tối đa một thao tác/socket và hai send/process. Mongo cập nhật conversation trong transaction để đồng bộ với close. Dùng index `ix_meeting_history_scope` và unique `uq_message_retry` từ schema tin nhắn. Sau commit, `meeting.chat.message` tới socket thuộc cùng scope Everyone hoặc đúng hai bên Host, trừ người gửi đã có ACK. Event chứa `destination`, `message` và context người nhận. Server kiểm lại generation, audience và quyền trước khi giao hàng đợi. Tin Everyone vẫn được đọc qua history nếu lỡ event. Inbox HOST_PRIVATE, ảnh và UI còn trong SCRUM-110.
+Ghi text dùng một write có deadline 600 ms dưới gate hiện có, dùng chung admission với history, tối đa một thao tác/socket và hai send/process. Mongo cập nhật conversation trong transaction để đồng bộ với close. Dùng index `ix_meeting_history_scope` và unique `uq_message_retry` từ schema tin nhắn. Sau commit, `meeting.chat.message` tới socket thuộc cùng scope Everyone hoặc đúng hai bên Host, trừ người gửi đã có ACK. Event chứa `destination`, `message` và context người nhận. Server kiểm lại generation, audience và quyền trước khi giao hàng đợi. Tin Everyone vẫn được đọc qua history nếu lỡ event. Panel cuộc họp mở cùng call socket hiện có. Khi thu gọn hoặc mất quyền, panel bỏ nội dung và URL ảnh đã mở.
+
+## Hộp thư Host
+
+`meeting.chat.inbox` nhận context như history và cursor `before` tùy chọn. Kết quả gồm tối đa 20 cặp đang mở thuộc chính actor, tên người trao đổi và cursor. Dùng `conversationId` từ inbox trên `meeting.chat.history` để mở đúng cặp. Chỉ hai người ban đầu trong phiên còn quyền đọc cặp khi host đổi. Host hiện hành trả lời bằng đích `{ type: 'HOST_REPLY', conversationId }`; server yêu cầu host thuộc cặp và đã có tin đến từ người còn lại. Host mới không nhận cặp của host trước.
+
+## Ảnh
+
+Upload và download dùng các đường `uploads` và `files/:fileId/content` của kênh cùng cookie và quy tắc CSRF hiện có. Header `X-Meeting-Chat-Context` chứa socketId, sessionId, epoch, callGeneration, audienceEpoch, expectedPolicyRevision và scope. Upload thêm destination. Server so cookie với auth của socket rồi kiểm lại scope/host trước ghi, sau ghi và khi bind.
+
+Ảnh JPEG, PNG hoặc WebP giữ cùng ngưỡng byte, pixel và quota của adapter upload. Gửi một ảnh bằng `imageId` từ receipt STAGED, có thể gửi kèm text hoặc để text rỗng. Tin và binding READY ghi cùng transaction. Đọc ảnh kiểm conversation ở scope hiện tại hoặc cặp HOST_PRIVATE và kiểm binding message. Stream được đăng ký để thu theo scope, phiên hoặc quyền. Khi runtime đổi quyền, client hủy việc đọc và bỏ blob URL của phạm vi cũ.
+
+Ca kiểm local dùng MongoDB, Socket.IO, multipart thật và adapter byte trong RAM. Nghiệm thu kho R2 private, proxy HTTPS và luồng hai browser vẫn cần môi trường test tích hợp.

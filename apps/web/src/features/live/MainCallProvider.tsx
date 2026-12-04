@@ -14,6 +14,7 @@ import type { CallControllerOwner } from './runtime/callController';
 import { MainCall } from './runtime/mainCall';
 import { LobbyDeviceCheck } from './lobby/LobbyDeviceCheck';
 import { ParticipantRoster } from './room/ParticipantRoster';
+import { MeetingChatPanel } from './room/MeetingChatPanel';
 import { RoomShell } from './room/RoomShell';
 import { ScreenShareControls } from './share/ScreenShareControls';
 import { DeviceMediaControls } from './room/DeviceMediaControls';
@@ -448,7 +449,22 @@ function MainCallHost({
                   label: panel === 'participants' ? 'Người tham gia' : 'Chat cuộc họp',
                   content:
                     panel === 'chat' ? (
-                      <p>Chat cuộc họp chưa khả dụng.</p>
+                      state.phase === 'active' && state.projection ? (
+                        <MeetingChatPanel
+                          key={[
+                            state.projection.sessionId,
+                            state.projection.epoch,
+                            state.projection.viewer.callGeneration,
+                            state.projection.viewer.audienceEpoch,
+                            state.projection.viewer.role,
+                            state.projection.hostParticipantId,
+                          ].join(':')}
+                          call={call}
+                          projection={state.projection}
+                        />
+                      ) : (
+                        <p role="status">Đang đồng bộ quyền chat cuộc họp…</p>
+                      )
                     ) : (
                       <>
                         <ParticipantRoster projection={state.projection} />
