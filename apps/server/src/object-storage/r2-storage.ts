@@ -4,6 +4,7 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadBucketCommand,
+  HeadObjectCommand,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -62,6 +63,7 @@ export function createR2Storage(config: R2Config) {
       body: Uint8Array | Readable,
       contentLength: number,
       caller?: AbortSignal,
+      attachmentFileId?: string,
     ) {
       if (
         !Number.isSafeInteger(contentLength) ||
@@ -87,6 +89,7 @@ export function createR2Storage(config: R2Config) {
               Key: key,
               Body: upload,
               ContentLength: contentLength,
+              ...(attachmentFileId && { Metadata: { 'colearnia-file-id': attachmentFileId } }),
             }),
             { abortSignal: requestSignal },
           );
@@ -106,6 +109,17 @@ export function createR2Storage(config: R2Config) {
         // The adapter owns the upload source for the duration of this call.
         if (body instanceof Readable) body.destroy();
       }
+    },
+    async matchesAttachment(key: string, fileId: string, byteSize: number) {
+      return run(undefined, async (signal) => {
+        const object = await client.send(
+          new HeadObjectCommand({ Bucket: config.bucket, Key: key }),
+          { abortSignal: signal },
+        );
+        return (
+          object.ContentLength === byteSize && object.Metadata?.['colearnia-file-id'] === fileId
+        );
+      });
     },
     async readTo(
       key: string,
