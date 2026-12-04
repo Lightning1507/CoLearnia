@@ -12,6 +12,8 @@ Eligibility được đọc một lần tự động cho context/revision khi m�
 
 Đồng bộ lại phòng do người dùng chủ động cho phép đúng một lượt eligibility mới kể cả revision giữ nguyên. Closed là terminal riêng với syncing/error dù cursor đều null: hủy intent ngay, không xử lý ACK hoặc retry đời đã đóng. Kiểm lifetime cả trước khi emit sau notify và sau await; subscriber teardown đồng bộ không phát command/read mới.
 
+Resync tự động cũng xóa đồng thời danh sách, read token và lastReadKey. Khi projection trở lại ready với cùng binding/revision, picker nạp đúng một lượt mới; panel theo dõi eligibility idle kể cả khi React gộp syncing → ready thành cùng lượt render. Read đang chờ được gộp; ACK/finally của read đã invalidate không cập nhật dữ liệu hoặc xóa read mới. Read lỗi giữ error và không tự polling/resync.
+
 Về phòng chung chỉ gửi discussion.leave; Rời/Kết thúc cuộc họp tiếp tục đi MainCall departure/navigation contract. Khi về MAIN, mic tắt và camera đang bật tiếp tục theo policy SCRUM-117; UI báo phạm vi camera mới, không tự xin track hoặc cấp scope.
 
 ## Slot cho M2/M5

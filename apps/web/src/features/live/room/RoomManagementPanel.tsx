@@ -30,9 +30,10 @@ export function RoomManagementPanel({
     : 'syncing';
   const ready = projection !== null;
   useEffect(() => {
-    if (ready) void runtime.ensureEligibility();
-    // The key identifies the accepted context; panel state updates do not poll.
-  }, [runtime, key, ready]);
+    if (ready && eligibility.phase === 'idle') void runtime.ensureEligibility();
+    // Invalidation can be observed even if syncing -> ready was coalesced into
+    // the same projection render. Loading/ready/error do not start another read.
+  }, [runtime, key, ready, eligibility.phase]);
   return (
     <div className="room-management">
       <ParticipantRoster projection={projection} />

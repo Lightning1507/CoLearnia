@@ -128,6 +128,9 @@ export class DiscussionRuntime {
   }
   #clearEligibility() {
     this.#read = undefined;
+    // Invalidation discards both the data and its read marker. Automatic
+    // resync may return to the same revision and still needs one fresh read.
+    this.#lastReadKey = null;
     this.#setEligibility({ phase: 'idle' });
   }
   ensureEligibility = async () => {

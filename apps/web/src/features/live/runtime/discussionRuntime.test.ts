@@ -261,6 +261,84 @@ it('reloads eligibility once after an explicit resync that keeps the same policy
   f.abort.abort();
 });
 
+it('reloads eligibility after automatic projection resync at the same binding and revision', async () => {
+  const f = fixture();
+  f.command.mockImplementation(async (_, input) => ({
+    requestId: input.requestId,
+    data: {
+      status: 'completed',
+      result: { policyRevision: context.policyRevision, participants: [] },
+    },
+  }));
+  await f.runtime.ensureEligibility();
+  f.change({ status: 'syncing', projection: null, cursor: null });
+  expect(f.runtime.getEligibility().phase).toBe('idle');
+  f.change({ status: 'ready', projection: null, cursor: { ...context } });
+  await f.runtime.ensureEligibility();
+  await f.runtime.ensureEligibility();
+  expect(f.runtime.getEligibility().phase).toBe('ready');
+  expect(f.command).toHaveBeenCalledTimes(2);
+  expect(f.projection.resync).not.toHaveBeenCalled();
+  f.abort.abort();
+});
+
+it('deduplicates the replacement eligibility read and ignores the old ACK and finally after automatic resync', async () => {
+  const f = fixture();
+  const reads: { input: { requestId: string }; resolve: (value: unknown) => void }[] = [];
+  f.command.mockImplementation(
+    (_, input) =>
+      new Promise((resolve) => {
+        reads.push({ input, resolve });
+      }),
+  );
+  const first = f.runtime.ensureEligibility();
+  f.change({ status: 'syncing', projection: null, cursor: null });
+  f.change({ status: 'ready', projection: null, cursor: { ...context } });
+  const second = f.runtime.ensureEligibility();
+  expect(reads).toHaveLength(2);
+  const ack = (index: number, displayName: string) => ({
+    requestId: reads[index]!.input.requestId,
+    data: {
+      status: 'completed',
+      result: {
+        policyRevision: context.policyRevision,
+        participants: [
+          {
+            participantId: '3'.repeat(24),
+            displayName,
+            role: 'MEMBER',
+            connected: true,
+            scope: { type: 'MAIN' },
+          },
+        ],
+      },
+    },
+  });
+  reads[0]!.resolve(ack(0, 'Danh sách cũ'));
+  await first;
+  expect(f.runtime.getEligibility().phase).toBe('loading');
+  expect(f.runtime.getEligibility().result).toBeUndefined();
+  await f.runtime.ensureEligibility();
+  await f.runtime.refreshEligibility();
+  expect(reads).toHaveLength(2);
+  reads[1]!.resolve(ack(1, 'Danh sách mới'));
+  await second;
+  expect(f.runtime.getEligibility().result?.participants[0]?.displayName).toBe('Danh sách mới');
+  f.abort.abort();
+});
+
+it('does not automatically retry failed eligibility reads without a new context or explicit refresh', async () => {
+  const f = fixture();
+  f.command.mockRejectedValue(new Error('Read unavailable'));
+  await f.runtime.ensureEligibility();
+  await f.runtime.ensureEligibility();
+  await f.runtime.ensureEligibility();
+  expect(f.command).toHaveBeenCalledOnce();
+  expect(f.runtime.getEligibility().phase).toBe('error');
+  expect(f.projection.resync).not.toHaveBeenCalled();
+  f.abort.abort();
+});
+
 it('does not emit a command if the call closes during the sending notification', async () => {
   const f = fixture();
   f.runtime.subscribe(() => {

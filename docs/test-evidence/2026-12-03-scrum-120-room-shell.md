@@ -48,3 +48,11 @@ Người dùng yêu cầu rà lại và sửa ngay nếu có lỗi. Đã tái hi
 3. Slot giữ tham chiếu object cặp do provider cung cấp. Provider sửa cache rồi rerender có thể đổi conversation/người nhận mà chưa có lựa chọn mới. Regression đổi object cache xác nhận lỗi; sửa copy/freeze conversationId và metadata hai bên, readonly các participant trong type bàn giao.
 
 Sau sửa: bốn file regression liên quan đạt 25/25, exit 0; gồm các ca mới syncing/error → closed, refresh cùng revision, cache mutation và teardown trong notify. Native media smoke chạy lại đạt. pnpm check toàn repo đạt, exit 0: 115 file/1460 test, harness/format/lint/typecheck/build qua; cảnh báo chunk web >500 kB giữ như trước. Không coi regression provider giả là bằng chứng chat/ACL/media thật. Không đổi server/schema/env, không commit/push, giữ GR2.
+
+## Sửa sau review PR 186 — 04/12/2026
+
+Nền 0cbb51c, nhánh feat/SCRUM-120-discussion-host-ui cộng working-tree delta; chưa commit/push. Reviewer chỉ ra resync tự động cùng revision: clearEligibility xóa danh sách/read nhưng giữ lastReadKey, khác với đường runtime.resync chủ động đã được kiểm trước. Hai regression runtime chạy trước sửa đều tái hiện lỗi: danh sách vẫn idle và read mới không được phát khi read cũ còn pending.
+
+Sửa clearEligibility để reset marker cùng data/token. Thêm regression UI tái hiện React gộp syncing → ready vào cùng lượt render; riêng reset marker vẫn để select disabled. Effect panel nay xét eligibility idle khi projection ready, không chỉ key/ready prop; loading/ready/error không tự gửi request mới.
+
+Regression gần thay đổi: bốn file đạt 29/29, exit 0. Bao gồm resync tự động không gọi runtime.resync, cùng binding/revision, read mới được gộp, ACK/finally cũ không ghi đè hoặc xóa pending mới, read lỗi không tự retry và picker trở lại khả dụng khi React coalesce. pnpm check đạt, exit 0: 115 file/1464 test, harness/format/lint/typecheck/build qua; native media smoke chạy lại đạt. Cảnh báo chunk web >500 kB giữ như trước. Không thay server/ACL/schema/env; giữ nguyên GR2 và .review-artifacts. Lượt này không chạy lại browser hay hai tài khoản/media/TURN thật; các giới hạn nghiệm thu nêu trên tiếp tục có hiệu lực.

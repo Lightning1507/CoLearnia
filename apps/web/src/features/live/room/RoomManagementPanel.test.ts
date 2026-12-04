@@ -21,15 +21,24 @@ afterEach(() => {
 async function fixture(initial = roomProjection) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   let current = initial;
+  let syncing = false;
+  const listeners = new Set<() => void>();
   const projection = {
     getSnapshot: () =>
-      ({
-        status: 'ready',
-        projection: current,
-        cursor: roomCursor(current),
-      }) as SessionProjectionState,
+      (syncing
+        ? { status: 'syncing', projection: null, cursor: null }
+        : {
+            status: 'ready',
+            projection: current,
+            cursor: roomCursor(current),
+          }) as SessionProjectionState,
     resync: vi.fn(),
-    subscribe: () => () => {},
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
   };
   const command = vi.fn<ConstructorParameters<typeof DiscussionRuntime>[1]>(async (_, input) => ({
     requestId: input.requestId,
@@ -69,6 +78,16 @@ async function fixture(initial = roomProjection) {
     runtime,
     projection,
     render,
+    async resyncAutomatically() {
+      await act(async () => {
+        // Both notifications may be coalesced before React commits. The final
+        // projection prop keeps the same identity/revision in this case.
+        syncing = true;
+        for (const listener of listeners) listener();
+        syncing = false;
+        for (const listener of listeners) listener();
+      });
+    },
     async click(text: string) {
       const button = [...container.querySelectorAll('button')].find((b) => b.textContent === text);
       expect(button, text).toBeDefined();
@@ -83,6 +102,20 @@ async function fixture(initial = roomProjection) {
     },
   };
 }
+
+it('restores the picker after an automatic resync coalesced into the same ready projection', async () => {
+  const f = await fixture();
+  try {
+    expect(f.container.querySelector('select')!.disabled).toBe(false);
+    await f.resyncAutomatically();
+    expect(f.container.querySelector('select')!.disabled).toBe(false);
+    expect(f.container.querySelector('select')!.textContent).toContain('Bình trong nhóm');
+    expect(f.command).toHaveBeenCalledTimes(2);
+    expect(f.command.mock.calls.every(([event]) => event === 'session.eligibility')).toBe(true);
+  } finally {
+    f.dispose();
+  }
+});
 
 it('selects a connected LIVE participant in DISCUSSION for direct host transfer and never applies the ACK as a role', async () => {
   const f = await fixture();
