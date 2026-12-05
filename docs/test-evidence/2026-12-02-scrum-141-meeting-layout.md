@@ -56,6 +56,28 @@ Kết quả bổ sung: có ảnh camera và share thật để review bố cục
 
 Thay đổi của lượt bổ sung chỉ gồm Markdown, JPEG và JSON. `pnpm check:harness`, Prettier trên hai tệp văn bản và `git diff --check` đạt; đã mở kiểm tra năm ảnh và đối chiếu kích thước file. `pnpm check` với 1.443 test ở phần trên chạy trên cùng source runtime/layout, chưa chạy lặp lại cho phần bổ sung ảnh này.
 
+## Điều chỉnh nền thừa theo góp ý Google Meet ngày 05/12
+
+Baseline `56d3ecf`. Camera trong `.meeting-tile` chuyển từ `object-fit: contain` sang `cover`, đặt giữa ô: ảnh lấp đầy chiều cao/rộng, giữ tỉ lệ và crop phần mép dư thay vì để dải nền trên/dưới. Quy tắc áp dụng cho grid, ô ghim và camera rail. Video sân khấu chia sẻ vẫn dùng `contain` để thấy trọn nội dung.
+
+Đối chiếu Chrome 1280×800, cùng roster hai ô và camera vật lý 640×480. Dùng preview local tạm dựa trên `cameraShareLayoutFixture`, bật `meetingLayout`, lấy một stream qua `getUserMedia` rồi clone cho các ô; snapshot/roster và nội dung share vẫn mô phỏng. Đây là kiểm hình học CSS, **không phải hai client qua SFU hoặc bằng chứng thay cho ca năm client**. Preview có nhãn mô phỏng trong ảnh; các tệp preview tạm không đưa vào PR. Không thao tác cuộc họp Google Meet thật; chỉ tham khảo ảnh người dùng gửi.
+
+Ảnh rail trước chụp trên source baseline trước khi đổi CSS. Ảnh ô ghim trước được tái hiện bằng override `object-fit: contain` trong preview tạm; đã xác nhận nút “Bỏ ghim Minh Anh”, ô ghim rộng khoảng 735,6 px và metadata 640×480 trước khi capture, cùng hình học với ảnh sau.
+
+| Camera rail trước (`contain`)                                                              | Camera rail sau (`cover`)                                                                 |
+| ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| ![Rail trước khi bỏ nền thừa, 1280×800](images/scrum-141/camera-fill-before-rail-1280.jpg) | ![Rail sau khi ảnh lấp đầy ô, 1280×800](images/scrum-141/camera-fill-after-rail-1280.jpg) |
+
+| Ô ghim trước (`contain`)                                                                    | Ô ghim sau (`cover`)                                                                       |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| ![Ô ghim trước khi bỏ nền thừa, 1280×800](images/scrum-141/camera-fill-before-pin-1280.jpg) | ![Ô ghim sau khi ảnh lấp đầy ô, 1280×800](images/scrum-141/camera-fill-after-pin-1280.jpg) |
+
+Kiểm thêm roster năm ô (bốn track camera clone đang phát, một ô paused) tại 1280×800 và 390×844: camera có computed style `cover`, sân khấu video 1280×720 có `contain`, không tràn ngang. Camera trong lượt vật lý nhận metadata 640×480 và thời gian phát tiếp tục tăng qua CSS HMR. Giữ giới hạn nghiệm thu SFU/audio đã nêu phía trên.
+
+`pnpm exec vitest run apps/web/src/features/live/room/CameraTiles.test.ts apps/web/src/features/live/room/RoomShell.test.ts apps/web/src/features/live/room/stageVideoContentRect.test.ts`: 3 file, 10 test đạt. Không thêm test chỉ để lặp lại giá trị CSS; hình ảnh đối chiếu và computed style là kiểm trực tiếp cho thay đổi này.
+
+`pnpm check` đạt: harness (55 pass, một ca symlink skip trên Windows), format, lint, typecheck, 119 file/1.457 test và build. `pnpm media:smoke` đạt worker/Router Opus/VP8; không thay kiểm camera/mic/SFU/TURN.
+
 ## Bàn giao SCRUM-133
 
 `RoomShell.onStageVideoContentRect` nhận `StageVideoContentRect | null` từ [trình đo vùng video](../../apps/web/src/features/live/room/stageVideoContentRect.ts). Gốc `(0, 0)` đặt tại góc trên trái của `.live-stage-video-frame`, cùng gốc với video. `x` và `y` chứa offset letterbox. `width` và `height` là kích thước ảnh thật. Các giá trị là CSS px có thể lẻ. Phần vẽ có thể nhân với DPR khi cấp backing store cho canvas.
