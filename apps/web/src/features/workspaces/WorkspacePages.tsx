@@ -364,7 +364,9 @@ export function WorkspaceOpen({
           key[1] === userId &&
           ((key[0] === 'channels' && key[2] === workspaceId) ||
             (key[0] === 'workspaces' &&
-              (key[2] === 'open' || key[2] === 'members') &&
+              ['open', 'members', 'private-access', 'private-member-picker'].includes(
+                String(key[2]),
+              ) &&
               key[3] === workspaceId)),
       }),
     );
