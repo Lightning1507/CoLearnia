@@ -32,6 +32,30 @@ Harness bổ sung là công cụ chẩn đoán local tạm thời. Kết quả V
 
 Kiểm lại trên worktree này sau khi cất công cụ chẩn đoán tạm: `pnpm check` exit 0 (harness, format, lint, typecheck, 1.443 test, build); `pnpm media:smoke` exit 0 (worker/Router Opus/VP8); `pnpm audit --audit-level=high` exit 0, còn một cảnh báo low. Các lệnh này không xác nhận AC manual bị chặn ở trên. Dịch vụ Vite, harness SFU và container Mongo riêng đã được dừng sau lượt thử.
 
+## Ảnh luồng thật bổ sung chiều 05/12/2026
+
+Source `ffc1db4` (phần runtime/layout không đổi so với `f323bb6`). Các ảnh dưới đây chụp trực tiếp Chrome trong phiên MAIN thật, với **hai client đang kết nối**, hai lần capture độc lập từ cùng camera vật lý 640×480 trên một máy. Không dùng canvas hoặc fake media device. Đã thử thêm đủ năm client nhưng lượt đó lại rớt signaling; các ảnh dưới đây **không phải bằng chứng năm client/năm camera ổn định**.
+
+Hai cặp 1280×800 giữ cùng roster, thiết bị và bản code. “Trước/sau” ở đây là trước/sau thao tác UI; chưa có cặp chạy luồng thật trên baseline code cũ. Panel chat chỉ kiểm bố cục, nội dung chat trong harness vẫn báo chưa khả dụng.
+
+| Trước ghim, hai camera thật                                                                    | Sau ghim client 4, hai camera thật                                                          |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| ![Hai camera thật trước ghim, 1280×800](images/scrum-141/real-two-cameras-before-pin-1280.jpg) | ![Hai camera thật sau ghim, 1280×800](images/scrum-141/real-two-cameras-after-pin-1280.jpg) |
+
+| Panel đóng, giữ ghim                                                                            | Panel chat mở, giữ ghim                                                                          |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| ![Camera thật với panel đóng, 1280×800](images/scrum-141/real-two-cameras-chat-closed-1280.jpg) | ![Camera thật với panel chat mở, 1280×800](images/scrum-141/real-two-cameras-chat-open-1280.jpg) |
+
+Share được chọn qua **bộ chọn Chrome Tab thật**, nguồn là tab client 2 chứa Workspace thử nghiệm, tắt âm thanh tab. Phía client 4 nhận được video share 1044×960 qua SFU và hai camera 640×480; ảnh nhận thực tế có kích thước 768×706. Hai ảnh phía gửi bị crop ngoài ý muốn khi capture nên không dùng làm cặp đối chiếu 1280×800.
+
+![Client nhận share thật qua SFU và hai camera, 768×706](images/scrum-141/real-sfu-share-receiver-768.jpg)
+
+Đã đo 20 mẫu phía nhận từ `2026-12-05T11:25:30.257Z` đến `11:25:49.378Z` (18:25 ICT), trong lúc ghim host và mở panel chat. Hai PeerConnection hiện hành giữ `connected`, số PeerConnection đã tạo và số lần `track.stop()` không tăng; ba DOM video giữ binding 1/2/3 và thời gian phát tiếp tục tăng. RTP audio giữ cùng SSRC, packet tăng từ 872 lên 1.828, `totalSamplesReceived` từ 836.640 lên 1.754.400, `concealedSamples = 0`. Tuy nhiên `totalAudioEnergy = 0` suốt lượt đo: chỉ xác nhận RTP liên tục trong lượt hai client, **chưa xác nhận giọng nói nghe được hoặc audio không gián đoạn theo AC năm client**. [Số liệu đã lọc](data/scrum-141-real-audio-2026-12-05.json) không chứa cookie/token/payload signaling.
+
+Kết quả bổ sung: có ảnh camera và share thật để review bố cục; nghiệm thu đầy đủ năm client và audio giọng nói vẫn **BLOCKED**, không thay kết luận của lượt trước. Không sửa code server để tạo các ảnh này.
+
+Thay đổi của lượt bổ sung chỉ gồm Markdown, JPEG và JSON. `pnpm check:harness`, Prettier trên hai tệp văn bản và `git diff --check` đạt; đã mở kiểm tra năm ảnh và đối chiếu kích thước file. `pnpm check` với 1.443 test ở phần trên chạy trên cùng source runtime/layout, chưa chạy lặp lại cho phần bổ sung ảnh này.
+
 ## Bàn giao SCRUM-133
 
 `RoomShell.onStageVideoContentRect` nhận `StageVideoContentRect | null` từ [trình đo vùng video](../../apps/web/src/features/live/room/stageVideoContentRect.ts). Gốc `(0, 0)` đặt tại góc trên trái của `.live-stage-video-frame`, cùng gốc với video. `x` và `y` chứa offset letterbox. `width` và `height` là kích thước ảnh thật. Các giá trị là CSS px có thể lẻ. Phần vẽ có thể nhân với DPR khi cấp backing store cho canvas.
