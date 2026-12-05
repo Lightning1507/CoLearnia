@@ -127,6 +127,9 @@ export const channelAccessSnapshotSchema = z.strictObject({
   membershipIncarnation: membershipIncarnationSchema,
   membershipRevision: accessRevisionSchema,
   channelRevision: accessRevisionSchema,
+  // PRIVATE issuance watermark. Unrelated users' grant changes must not invalidate
+  // an upload, while re-add must never reuse artifacts from an older grant.
+  privateGrantRevision: accessRevisionSchema.optional(),
   canReadContent: z.boolean(),
   canManageChannel: z.boolean(),
 });

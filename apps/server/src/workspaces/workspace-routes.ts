@@ -1,3 +1,5 @@
+import { installPrivateAccessRoutes } from './private-access-routes.js';
+import type { createPrivateAccessService } from './private-access-service.js';
 import { installInvitationRoutes } from './invitation-routes.js';
 import type { createInvitationService } from './invitation-service.js';
 import { Router } from 'express';
@@ -53,6 +55,7 @@ export function createWorkspaceRouter(
   createChannel?: ReturnType<typeof createChannelCreator>,
   members?: ReturnType<typeof createMemberService>,
   invitations?: ReturnType<typeof createInvitationService>,
+  privateAccess?: ReturnType<typeof createPrivateAccessService>,
 ) {
   const router = Router();
   router.use((_req, res, next) => {
@@ -60,6 +63,7 @@ export function createWorkspaceRouter(
     next();
   });
   if (createChannel) installChannelCreationRoute(router, auth, createChannel);
+  if (privateAccess) installPrivateAccessRoutes(router, auth, privateAccess);
   if (members) installMemberRoutes(router, auth, members);
   if (invitations) installInvitationRoutes(router, auth, invitations);
   for (const mode of ['content', 'manage'] as const) {

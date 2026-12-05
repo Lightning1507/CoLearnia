@@ -43,7 +43,8 @@ Tests harness dùng repo/fixture tạm để thử nguồn thiếu, link hỏng,
 - lint-staged chỉ xử lý phần được staged, tự cập nhật kết quả format. Không dùng `git add .` trong hook để tránh đưa nhầm phần chưa muốn commit.
 - Commit message có scope: `feat(channels): add live channel creation`. Message như `update files` bị chặn.
 - Hooks có thể bị bỏ qua trên máy cá nhân; CI vẫn chạy format/lint và kiểm commit range của PR.
-- Chạy `pnpm check` trước khi mở PR. Không ép build/test toàn bộ trong mỗi commit để tránh làm chậm vòng làm việc.
+- Trước push/mở PR chạy `pnpm check:prepush`: gồm `pnpm check` và `pnpm audit --audit-level=high`. Audit gửi metadata dependency tới registry; không gửi mã nguồn. `pnpm check` riêng không gồm audit, DB integration, media smoke, commit range hoặc secret scan; chạy thêm các cổng phù hợp thay đổi như CI và đối chiếu đúng HEAD sau push. Không gọi check local xanh là CI đã xanh. Advisory có thể thay đổi sau lượt kiểm nên vẫn cần kết quả CI trên SHA cuối.
+- Không ép build/test toàn bộ trong mỗi commit để tránh làm chậm vòng làm việc. Khi thay dependency native/patch installer, kiểm cài từ frozen lockfile, native smoke và Docker smoke; Docker phải copy `patches/` trước bước install. Không override major nếu chưa đối chiếu API consumer và kiểm tương thích.
 
 ## Review và bảo vệ main
 

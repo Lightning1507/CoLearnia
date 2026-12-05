@@ -40,6 +40,7 @@ import {
   registerDisposer,
   setup,
   Message,
+  Membership,
   Conversation,
 } from './main-auth-media-harness.js';
 
@@ -69,11 +70,13 @@ async function fixture(
   store?: Parameters<typeof createUploadService>[0]['storage'],
   bucket = 'fixture-private-bucket',
   bind = false,
+  privateAccess = false,
 ) {
   const ledger = bind ? createTextSendLedger(database, 2) : undefined;
   if (ledger) await ledger.start(() => 2500);
   const f = await setup({
     text: true,
+    privateAccess,
     ...(ledger && {
       textSendLedger: ledger,
       bindAttachments: (...args) => service.bindStagedAttachmentsHeld(...args),
@@ -734,3 +737,134 @@ it.runIf(process.env.COLEARNIA_UPLOAD_TEST_BUCKET !== undefined)(
     }
   },
 );
+
+it('PRIVATE grant changes preserve peer uploads but revoke/re-add cannot bind older staged files or restore old media', async () => {
+  const f = await fixture(undefined, 'fixture-private-revisions', true, true);
+  const { Channel } = channelModels(database.connection);
+  await Channel.collection.updateOne({ _id: f.general._id }, { $set: { accessMode: 'PRIVATE' } });
+  const peer = await f.signUp('Other member');
+  await Membership.create({
+    workspaceId: f.workspaceId,
+    userId: peer.auth.userId,
+    role: 'MEMBER',
+    joinedAt: new Date(),
+  });
+  async function grant(account: typeof peer, remove = false, expectedStatus = 200) {
+    const membership = await Membership.findOne({
+      workspaceId: f.workspaceId,
+      userId: account.auth.userId,
+    }).orFail();
+    const channel = await Channel.findById(f.general.id).orFail();
+    const response = await f.http[remove ? 'delete' : 'put'](
+      `/api/v1/workspaces/${f.workspaceId}/channels/${f.general.id}/access-grants/${membership.id}`,
+    )
+      .set('Cookie', f.host.cookie)
+      .set('Origin', origin)
+      .set('X-CSRF-Token', f.host.data.csrfToken)
+      .send({
+        operationId: randomUUID(),
+        expectedIncarnation: membership.incarnation,
+        expectedMembershipRevision: membership.revision,
+        expectedChannelRevision: channel.revision,
+      })
+      .expect(expectedStatus);
+    if (expectedStatus === 200) expect(response.body.data.status).toBe('completed');
+    else expect(response.body.error.code).toBe('CONFLICT');
+  }
+  await grant(f.host);
+  const one = await f
+    .upload(uploadId(), Buffer.from('still valid'), 'one.txt', 'text/plain')
+    .expect(200);
+  const old = await f
+    .upload(uploadId(), Buffer.from('must not revive'), 'old.txt', 'text/plain')
+    .expect(200);
+  await grant(peer); // Changes channel revision but not the uploader's grant.
+  await grant(f.host, false, 409); // Redundant ADD must preserve valid staged uploads.
+  await f
+    .send({
+      clientMessageId: randomUUID(),
+      text: 'valid after peer grant',
+      attachmentIds: [one.body.data.fileId],
+    })
+    .expect(201);
+  await grant(f.host, true);
+  await f
+    .send({ clientMessageId: randomUUID(), text: 'denied', attachmentIds: [old.body.data.fileId] })
+    .expect(403);
+  await grant(f.host);
+  await f
+    .send({
+      clientMessageId: randomUUID(),
+      text: 'old staged artifact',
+      attachmentIds: [old.body.data.fileId],
+    })
+    .expect(409);
+  // History already bound before revoke is still visible under the new grant.
+  const history = await f.http
+    .get(f.messagesPath)
+    .set('Cookie', f.host.cookie)
+    .set(textAttachmentsHeader, '1')
+    .expect(200);
+  expect(
+    history.body.data.items.some((m: { text: string }) => m.text === 'valid after peer grant'),
+  ).toBe(true);
+});
+
+it('PRIVATE revoke aborts an active object writer through the bound upload fence', async () => {
+  let entered!: () => void;
+  const writing = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const remove = vi.fn(async () => {});
+  const f = await fixture(
+    {
+      async put(_key, stream, _size, signal) {
+        for await (const chunk of stream) void chunk;
+        signal?.throwIfAborted();
+        entered();
+        await new Promise<void>((_resolve, reject) => {
+          const abort = () => reject(signal?.reason ?? new Error('test abort'));
+          if (signal?.aborted) abort();
+          else signal?.addEventListener('abort', abort, { once: true });
+        });
+      },
+      delete: remove,
+    },
+    'fixture-private-writer',
+    false,
+    true,
+  );
+  const { Channel } = channelModels(database.connection);
+  await Channel.collection.updateOne({ _id: f.general._id }, { $set: { accessMode: 'PRIVATE' } });
+  const member = await Membership.findOne({
+    workspaceId: f.workspaceId,
+    userId: f.host.auth.userId,
+  }).orFail();
+  async function change(remove = false) {
+    const channel = await Channel.findById(f.general.id).orFail();
+    await f.http[remove ? 'delete' : 'put'](
+      `/api/v1/workspaces/${f.workspaceId}/channels/${f.general.id}/access-grants/${member.id}`,
+    )
+      .set('Cookie', f.host.cookie)
+      .set('Origin', origin)
+      .set('X-CSRF-Token', f.host.data.csrfToken)
+      .send({
+        operationId: randomUUID(),
+        expectedIncarnation: member.incarnation,
+        expectedMembershipRevision: member.revision,
+        expectedChannelRevision: channel.revision,
+      })
+      .expect(200);
+  }
+  await change();
+  const pending = f
+    .upload(uploadId(), Buffer.from('private in-flight writer'), 'writer.txt', 'text/plain')
+    .then((response) => response);
+  await writing;
+  await change(true);
+  expect((await pending).status).toBe(403);
+  const retained = await f.files.findOne({ workspaceId: new Types.ObjectId(f.workspaceId) });
+  expect(retained).toMatchObject({ state: 'DELETE_PENDING', binding: null });
+  expect(retained!.reservedBytes).toBeGreaterThan(0); // Unconfirmed object deletion must not release quota.
+  expect(await readdir(f.scratchRoot)).toEqual([]);
+});

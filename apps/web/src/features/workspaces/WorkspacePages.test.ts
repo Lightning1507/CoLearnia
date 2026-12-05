@@ -66,6 +66,9 @@ async function mount(initialError?: Error) {
     ['channels', uid, wid, expiresAt, 'content'],
     ['workspaces', uid, 'members', wid, expiresAt],
     ['workspaces', uid, 'members', wid, expiresAt, 'operation'],
+    ['workspaces', uid, 'private-access', wid, expiresAt, 'channel'],
+    ['workspaces', uid, 'private-access', wid, expiresAt, 'channel', 'operation'],
+    ['workspaces', uid, 'private-member-picker', wid, expiresAt],
   ];
   for (const key of ownKeys) client.setQueryData(key, 'old scope');
   const otherKey = ['channels', uid, other, expiresAt, 'content'];

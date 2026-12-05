@@ -61,6 +61,25 @@ const channelSchema = new Schema(
   { collection: 'channels', strict: 'throw', timestamps: true, versionKey: false },
 );
 
+const grantOperationSchema = new Schema(
+  {
+    revocationId: { type: String, required: true },
+    operationId: { type: String, required: true },
+    fingerprint: { type: String, required: true },
+    actorUserId: { type: String, required: true },
+    userId: { type: String, required: true },
+    incarnation: integer(1),
+    revision: integer(0),
+    action: { type: String, enum: ['ADD', 'REMOVE'], required: true },
+    state: { type: String, enum: ['PENDING', 'COMMITTED', 'SETTLED'], required: true },
+    startedAt: { type: Date, required: true },
+  },
+  { _id: false, strict: 'throw' },
+);
+
+// Shared durable deny: raw grants must never admit a pending removal after restart.
+export const privateGrantAdmission = { 'grantOperation.state': { $ne: 'PENDING' } } as const;
+
 const grantSchema = new Schema(
   {
     workspaceId: { ...reference, immutable: true },
@@ -70,11 +89,29 @@ const grantSchema = new Schema(
     grantedByUserId: reference,
     grantedAt: { type: Date, required: true },
     revokedAt: { type: Date, default: null },
+    grantOperation: { type: grantOperationSchema, default: undefined },
   },
   { collection: 'channelAccessGrants', strict: 'throw', timestamps: true, versionKey: false },
 );
 
-for (const { collection, key, ...options } of channelIndexRequirements) {
+export const privateAccessIndexRequirements: readonly IndexRequirement[] = [
+  {
+    collection: 'channelAccessGrants',
+    name: 'uq_grant_operation',
+    key: { 'grantOperation.operationId': 1 },
+    unique: true,
+    partialFilterExpression: { 'grantOperation.operationId': { $exists: true } },
+  },
+  {
+    collection: 'channelAccessGrants',
+    name: 'ix_grant_pending',
+    key: { 'grantOperation.state': 1, _id: 1 },
+  },
+];
+for (const { collection, key, ...options } of [
+  ...channelIndexRequirements,
+  ...privateAccessIndexRequirements,
+]) {
   (collection === 'channels' ? channelSchema : grantSchema).index(key, options);
 }
 
@@ -156,6 +193,40 @@ export const channelCollectionValidators = {
         membershipId: objectId,
         membershipIncarnation: safeInteger(1),
         grantedByUserId: objectId,
+        grantOperation: {
+          bsonType: 'object',
+          additionalProperties: false,
+          required: [
+            'operationId',
+            'revocationId',
+            'fingerprint',
+            'actorUserId',
+            'userId',
+            'incarnation',
+            'revision',
+            'action',
+            'state',
+            'startedAt',
+          ],
+          properties: {
+            revocationId: {
+              bsonType: 'string',
+              pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$',
+            },
+            operationId: {
+              bsonType: 'string',
+              pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$',
+            },
+            fingerprint: { bsonType: 'string', pattern: '^[a-f0-9]{64}$' },
+            actorUserId: { bsonType: 'string', pattern: '^[a-f0-9]{24}$' },
+            userId: { bsonType: 'string', pattern: '^[a-f0-9]{24}$' },
+            incarnation: safeInteger(1),
+            revision: safeInteger(0),
+            action: { enum: ['ADD', 'REMOVE'] },
+            state: { enum: ['PENDING', 'COMMITTED', 'SETTLED'] },
+            startedAt: { bsonType: 'date' },
+          },
+        },
         grantedAt: { bsonType: 'date' },
         revokedAt: nullableDate,
       },
