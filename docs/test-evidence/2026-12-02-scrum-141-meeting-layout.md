@@ -56,27 +56,27 @@ Kết quả bổ sung: có ảnh camera và share thật để review bố cục
 
 Thay đổi của lượt bổ sung chỉ gồm Markdown, JPEG và JSON. `pnpm check:harness`, Prettier trên hai tệp văn bản và `git diff --check` đạt; đã mở kiểm tra năm ảnh và đối chiếu kích thước file. `pnpm check` với 1.443 test ở phần trên chạy trên cùng source runtime/layout, chưa chạy lặp lại cho phần bổ sung ảnh này.
 
-## Điều chỉnh nền thừa theo góp ý Google Meet ngày 05/12
+## Kiểm trực tiếp nền camera trên localhost:5199 ngày 05/12
 
-Baseline `56d3ecf`. Camera trong `.meeting-tile` chuyển từ `object-fit: contain` sang `cover`, đặt giữa ô: ảnh lấp đầy chiều cao/rộng, giữ tỉ lệ và crop phần mép dư thay vì để dải nền trên/dưới. Quy tắc áp dụng cho grid, ô ghim và camera rail. Video sân khấu chia sẻ vẫn dùng `contain` để thấy trọn nội dung.
+Cổng `5199` chạy Vite từ checkout chính `ce99752`, proxy vào server local `3099`. Khi bắt đầu kiểm, checkout này vẫn dùng `object-fit: contain`; bản `cover` ở PR/worktree trước đó chưa được áp vào source đang phục vụ cổng này. Đã áp đúng quy tắc camera `cover` + căn giữa của commit `9cdc21e` vào checkout chính và xác nhận qua CSS HMR trên tab cuộc họp thật, không đổi server/config hoặc dùng preview.
 
-Đối chiếu Chrome 1280×800, cùng roster hai ô và camera vật lý 640×480. Dùng preview local tạm dựa trên `cameraShareLayoutFixture`, bật `meetingLayout`, lấy một stream qua `getUserMedia` rồi clone cho các ô; snapshot/roster và nội dung share vẫn mô phỏng. Đây là kiểm hình học CSS, **không phải hai client qua SFU hoặc bằng chứng thay cho ca năm client**. Preview có nhãn mô phỏng trong ảnh; các tệp preview tạm không đưa vào PR. Không thao tác cuộc họp Google Meet thật; chỉ tham khảo ảnh người dùng gửi.
+Bộ ảnh camera-fill preview của lượt trước đã rút khỏi evidence theo yêu cầu người dùng. Hai ảnh dưới lấy trực tiếp từ cuộc họp **Local Meeting trên `http://localhost:5199`**, roster thật có Local owner, Local member4 và Local member5. Chỉ Local member4 bật camera vật lý 640×480 trong cặp ảnh này; hai ô còn lại tắt camera. Không clone stream vào các ô, không canvas camera, không snapshot demo.
 
-Ảnh rail trước chụp trên source baseline trước khi đổi CSS. Ảnh ô ghim trước được tái hiện bằng override `object-fit: contain` trong preview tạm; đã xác nhận nút “Bỏ ghim Minh Anh”, ô ghim rộng khoảng 735,6 px và metadata 640×480 trước khi capture, cùng hình học với ảnh sau.
+Cùng viewport 1536×712 CSS px, rail tại `(1296, 76)`, kích thước 220×544. Chụp riêng rail bằng screenshot clip để không đưa nội dung tab đang được share vào evidence. Trước và sau đều xác nhận camera bật, metadata 640×480 và video tiếp tục phát:
 
-| Camera rail trước (`contain`)                                                              | Camera rail sau (`cover`)                                                                 |
-| ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| ![Rail trước khi bỏ nền thừa, 1280×800](images/scrum-141/camera-fill-before-rail-1280.jpg) | ![Rail sau khi ảnh lấp đầy ô, 1280×800](images/scrum-141/camera-fill-after-rail-1280.jpg) |
+- Trước: computed `object-fit: contain`, `video.currentTime` khoảng 9,48 giây trước chụp và 10,31 giây sau chụp.
+- Sau CSS HMR: computed `object-fit: cover`, căn giữa; `video.currentTime` khoảng 39,81 giây trước chụp và 40,53 giây sau chụp. Rail giữ nguyên tọa độ/kích thước.
+- Camera lấp đầy ô thay vì để dải nền do chênh tỉ lệ. Video share thật vẫn có computed `contain`, trang không tràn ngang. Sau đo đã trả camera về trạng thái tắt; không kết thúc cuộc họp hoặc dừng nguồn share của người dùng.
 
-| Ô ghim trước (`contain`)                                                                    | Ô ghim sau (`cover`)                                                                       |
-| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| ![Ô ghim trước khi bỏ nền thừa, 1280×800](images/scrum-141/camera-fill-before-pin-1280.jpg) | ![Ô ghim sau khi ảnh lấp đầy ô, 1280×800](images/scrum-141/camera-fill-after-pin-1280.jpg) |
+| Rail thật trên 5199 trước (`contain`)                                                           | Rail thật trên 5199 sau (`cover`)                                                            |
+| ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| ![Rail cuộc họp thật localhost 5199 trước sửa](images/scrum-141/localhost-5199-before-rail.jpg) | ![Rail cuộc họp thật localhost 5199 sau sửa](images/scrum-141/localhost-5199-after-rail.jpg) |
 
-Kiểm thêm roster năm ô (bốn track camera clone đang phát, một ô paused) tại 1280×800 và 390×844: camera có computed style `cover`, sân khấu video 1280×720 có `contain`, không tràn ngang. Camera trong lượt vật lý nhận metadata 640×480 và thời gian phát tiếp tục tăng qua CSS HMR. Giữ giới hạn nghiệm thu SFU/audio đã nêu phía trên.
+Checkout chính còn thiếu phép tính `pinRows`, được typecheck báo TS2304; kiểm tập trung ban đầu cũng báo lỗi giữ ghim qua share và assertion nhãn Host cũ. Đã đồng bộ phần SCRUM-141 vốn có trong PR: tính số hàng ghim, giữ ghim qua share/xóa ghim khi người rời và assertion tên Host có thuộc tính `title`. Không sửa code server hoặc các công cụ sandbox có sẵn của người dùng.
 
-`pnpm exec vitest run apps/web/src/features/live/room/CameraTiles.test.ts apps/web/src/features/live/room/RoomShell.test.ts apps/web/src/features/live/room/stageVideoContentRect.test.ts`: 3 file, 10 test đạt. Không thêm test chỉ để lặp lại giá trị CSS; hình ảnh đối chiếu và computed style là kiểm trực tiếp cho thay đổi này.
+Kiểm lại ngay tại checkout đang phục vụ `5199`: `pnpm --filter @colearnia/web typecheck` exit 0; ba file `CameraTiles.test.ts`, `RoomShell.test.ts`, `stageVideoContentRect.test.ts` đạt 10/10 test; ESLint hai file TSX/test đã đồng bộ và Prettier ba file source/test đã thay đổi đạt. Không chạy cổng `pnpm check` trên toàn bộ checkout local đang có các thay đổi khác của người dùng. Worktree cập nhật evidence đạt `pnpm check:harness` (55 pass, một ca symlink skip), Prettier và `git diff --check`.
 
-`pnpm check` đạt: harness (55 pass, một ca symlink skip trên Windows), format, lint, typecheck, 119 file/1.457 test và build. `pnpm media:smoke` đạt worker/Router Opus/VP8; không thay kiểm camera/mic/SFU/TURN.
+Cặp ảnh này chỉ xác nhận camera fill trên app thật ở cổng 5199 với roster ba người/ một camera bật. Không suy ra nghiệm thu năm camera hoặc audio liên tục. Kết quả kiểm đủ PR trước đó là `pnpm check` 1.457 test và native media smoke; kết quả đó không thay việc kiểm đúng checkout local.
 
 ## Bàn giao SCRUM-133
 
