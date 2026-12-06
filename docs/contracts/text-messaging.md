@@ -1,6 +1,6 @@
 # Gửi tin, lịch sử và subscribe kênh TEXT (SCRUM-40)
 
-Phạm vi triển khai đợt PR #117 là history-only. `main.ts` chỉ bật budget history; REST POST và socket send giữ tắt kể cả khi biến cấu hình còn text budget. Thiết kế gửi/retry bên dưới tiếp tục là phần cần nghiệm thu của SCRUM-42. History đọc ACL bằng snapshot session trên pool chung, dưới gate User/Workspace hiện hành, không tạo transaction ghi hoặc chờ commit ACL.
+PR #117 bàn giao history-only ở thời điểm đó. Phần [runtime SCRUM-113](#runtime-thread-text-scrum-113) mô tả backend thread và các điều kiện mở admission hiện hành. History đọc ACL bằng snapshot session trên pool chung, dưới gate User/Workspace hiện hành.
 
 Contract dùng chung cho Web và API, ưu tiên tin văn bản trong kênh TEXT. Timeline và thread một cấp có cùng quy tắc quyền nhưng tải lịch sử riêng. DM, chat cuộc họp, đính kèm, avatar và recording có contract riêng. M2 cung cấp schema cho SCRUM-41/42/43/46 và M1 review cùng consumer trước khi tích hợp. Phạm vi truy vết CHAT-01 và phần văn bản của FR-13-01/02. [Nghiệp vụ](../product/messaging.md) · [FR](../product/functional-requirements.md) · [Schema](../../packages/contracts/src/text-messaging.ts)
 
@@ -58,6 +58,12 @@ Gắn listener trước subscribe và giữ event trong bộ đệm có giới h
 
 Các endpoint `messages`, `messages/:rootMessageId/replies` và `thread-reply-counts` dùng quyền kênh TEXT cùng admission hiện hành. Reply dùng cùng ledger, transaction và schema attachment với timeline. Transaction cập nhật `replyCount`, `replyCountRevision` và bind file cùng khi ghi reply. Hai index phân trang và tải bù hiện tại đã có `rootMessageId`; không cần tạo index mới. Root cũ thiếu `replyCountRevision` trả revision 0. Gửi file trong reply dùng luồng upload/download TEXT hiện hành.
 
+- History thường và đối soát count cần auth/Workspace/TEXT preflight và budget `history` trong `MESSAGING_BUDGET_JSON`.
+- Subscribe, snapshot/catch-up và event cần `TEXT_SYNC_LIMITS_JSON`, index commit-order và đúng messaging revocation port đã bind vào coordinator cùng adapter LIVE. Subscribe/fanout còn cần budget `subscription`; các trang đọc vẫn dùng budget `history`.
+- REST POST và socket `message.send` cần budget `text`, `TEXT_SEND_RECOVERY_JSON`, ledger đã qua preflight và cổng sync sẵn sàng. Bind/tải tệp reply cần cả upload/download private tương ứng.
+
+SCRUM-105 ghép panel theo các API này. Trạng thái cấu hình và nghiệm thu browser/R2 trên staging cần xác nhận riêng.
+
 ## Đồng bộ số reply trên timeline
 
 - Khi một reply mới commit, server phát `thread.reply-count.updated` đến subscription **timeline** còn quyền của kênh. Payload gồm `subscriptionId, channelId, conversationId, rootMessageId, replyCount, revision`. `replyCount` là số tuyệt đối sau commit, và `revision` là `commitSeq` của reply đó. Server lấy số đếm nhất quán với revision từ lần commit. Retry cùng `clientMessageId` trả tin đã có và không tạo mutation số đếm mới. `message.created` của reply vẫn đi theo scope thread.
@@ -95,13 +101,13 @@ Web khai báo `textPersistentSubscription: true` trong handshake để duy trì 
 
 Trong cùng Workspace và phiên đăng nhập, Web giữ tối đa hai kênh TEXT đã mở gần nhất trong RAM, mỗi kênh có controller và subscription riêng. Đổi kênh chỉ hiện panel được chọn. Các subscription vẫn tính vào giới hạn runtime hiện hành. Nếu subscribe của kênh đang xem trả `SERVER_BUSY` khi còn kênh ẩn, Web đóng kênh ẩn và thử lại tối đa ba lần trong lượt đang chạy. Nếu đổi kênh trong lúc đợi, kênh cũ không thử tiếp. Kênh rời nhóm hai kênh gần nhất, kênh bị thu quyền hoặc thiếu trong danh sách kênh hiện hành sẽ được đóng và dọn dữ liệu. Đổi Workspace hoặc đăng xuất dọn cả hai.
 
-Registry cung cấp `MessagingRevocationPort` với fence đồng bộ và watermark generation, cleanup idempotent chỉ thu resource cũ. **Main chỉ cho subscribe khi chính port này đã được bind cùng adapter LIVE thật vào coordinator thu quyền**, có index sync, cấu hình resource và budget history/subscription. Không bind LIVE giả để mở tính năng. Composition LIVE hiện tại vẫn chờ các port thật theo SCRUM-88; do đó merge code này hoặc chỉ điền env không tự bật sync trên môi trường dùng chung. Phần thêm ở coordinator chỉ kiểm identity adapter đã bind; không đổi FIFO, deny, thứ tự commit/cleanup hay pool.
+Registry cung cấp `MessagingRevocationPort` với fence đồng bộ và watermark generation, cleanup idempotent chỉ thu resource cũ. **Main chỉ cho subscribe khi chính port này đã được bind cùng adapter LIVE thật vào coordinator thu quyền**, có index sync, cấu hình resource và budget history/subscription. Không bind LIVE giả để mở tính năng. Ở snapshot SCRUM-43, composition LIVE còn chờ các port SCRUM-88. Điều kiện admission hiện hành được ghi tại [runtime SCRUM-113](#runtime-thread-text-scrum-113).
 
-REST POST và `message.send` tiếp tục bị main vô hiệu hóa theo rollout history-only của PR #117. Hook fanout chỉ được gọi sau kết quả commit xác định; commit chưa rõ hoặc event bị mất cần lượt đối soát, không tự suy rollback hoặc nâng checkpoint. Bản sửa này không đóng P2/recovery của đường gửi.
+Trong snapshot history-only của PR #117, REST POST và `message.send` còn bị vô hiệu hóa. Hook fanout chỉ được gọi sau kết quả commit xác định; commit chưa rõ hoặc event bị mất cần lượt đối soát, không tự suy rollback hoặc nâng checkpoint. Bản sửa này không đóng P2/recovery của đường gửi.
 
 SCRUM-47 nối controller vào [TextChannel](../../apps/web/src/features/text/TextChannel.tsx) ở luồng đăng nhập `/workspaces/:workspaceId`, dùng [adapter REST/Socket.IO](../../apps/web/src/features/text/text-api.ts). UI nhận dạng từ session, gửi CSRF cho REST POST và handshake, giữ nguyên clientMessageId khi retry. Projection mặc định 500 tin/2 MB, buffer 128 event, tối đa 64 trang/lượt, trang 30 tin và deadline lượt 12 giây. Trang 30 tin tách khỏi trần projection để phù hợp budget response của history. Controller cũ giữ hành vi khi không truyền tùy chọn `pageSize`. Thu quyền xóa projection/checkpoint, unmount composer/outbox/draft và reset cache danh sách kênh của Workspace đang mở. Đổi danh tính/kênh hoặc logout dừng controller/socket và hủy request cũ. ACK subscribe đến sau abort phải trả lease lại bằng unsubscribe.
 
-Route `/workspace` vẫn là fixture SCRUM-46. DM, thread/reply-count runtime và chat cuộc họp chưa được bật bởi triển khai này. Bằng chứng SCRUM-47 dùng hai tài khoản đăng ký thật, Mongo/HTTP/Socket.IO và adapter messaging/LIVE thật trong harness dùng database riêng. Quyết định bật main vẫn theo điều kiện composition/rollout ở trên, đường gửi trên main còn history-only. [Bằng chứng SCRUM-47 và điều kiện bàn giao](../test-evidence/2026-11-19-scrum-47-text-chat.md) · [Bàn giao SCRUM-43](../test-evidence/2026-11-18-scrum-43-text-sync.md)
+Ở snapshot SCRUM-47, route `/workspace` là fixture SCRUM-46. Đợt đó bàn giao timeline TEXT, trước khi có runtime thread/reply-count SCRUM-113. Bằng chứng SCRUM-47 dùng hai tài khoản đăng ký thật, Mongo/HTTP/Socket.IO và adapter messaging/LIVE thật trong harness dùng database riêng. Điều kiện admission hiện hành xem tại [runtime SCRUM-113](#runtime-thread-text-scrum-113). [Bằng chứng SCRUM-47 và điều kiện bàn giao](../test-evidence/2026-11-19-scrum-47-text-chat.md) · [Bàn giao SCRUM-43](../test-evidence/2026-11-18-scrum-43-text-sync.md)
 
 ### Projection nhỏ và ngân sách byte của controller
 
