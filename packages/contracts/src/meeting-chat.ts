@@ -62,9 +62,12 @@ export const meetingChatSendAckSchema = commandAckSchema(
   z.strictObject({ message: meetingChatMessageSchema }),
 );
 
-export const meetingChatInboxInputSchema = meetingChatContextSchema.extend({
-  before: workspaceDocumentIdSchema.optional(),
-});
+export const meetingChatInboxInputSchema = meetingChatContextSchema
+  .extend({
+    before: workspaceDocumentIdSchema.optional(),
+    conversationId: workspaceDocumentIdSchema.optional(),
+  })
+  .refine(({ before, conversationId }) => !before || !conversationId);
 
 export const meetingChatInboxAckSchema = commandAckSchema(
   z.strictObject({

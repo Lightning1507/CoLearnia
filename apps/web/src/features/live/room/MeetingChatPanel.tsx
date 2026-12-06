@@ -116,19 +116,35 @@ export function MeetingChatPanel({
       const context = latest.current;
       try {
         if (tab === 'HOST') {
-          const reply = meetingChatInboxAckSchema.parse(
-            await call.meetingChatCommand(context, 'meeting.chat.inbox', {}, abort.signal),
-          );
-          if ('error' in reply) throw new Error(reply.error.message);
+          const readInbox = async (input: { conversationId?: string }) => {
+            const reply = meetingChatInboxAckSchema.parse(
+              await call.meetingChatCommand(context, 'meeting.chat.inbox', input, abort.signal),
+            );
+            if ('error' in reply) throw new Error(reply.error.message);
+            return reply.data;
+          };
+          const page = await readInbox({});
+          const selectedId = String(pairId ?? '');
+          const refreshSelected =
+            selectedId !== '' && !page.conversations.some(({ id }) => id === selectedId);
+          const selected = refreshSelected
+            ? (await readInbox({ conversationId: selectedId })).conversations.find(
+                ({ id }) => id === selectedId,
+              )
+            : undefined;
           if (!abort.signal.aborted) {
             setPairs((existing) => {
-              const incoming = new Set(reply.data.conversations.map(({ id }) => id));
+              const incoming = new Set(page.conversations.map(({ id }) => id));
               return [
-                ...reply.data.conversations,
-                ...existing.filter(({ id }) => !incoming.has(id)),
+                ...page.conversations,
+                ...existing.flatMap((pair) => {
+                  if (incoming.has(pair.id)) return [];
+                  if (refreshSelected && pair.id === selectedId) return selected ? [selected] : [];
+                  return [pair];
+                }),
               ].slice(0, 100);
             });
-            if (!loaded) setPairCursor(reply.data.nextBefore);
+            if (!loaded && !pairId) setPairCursor(page.nextBefore);
           }
         }
         if (tabHasHistory && !browsingOlder) {
