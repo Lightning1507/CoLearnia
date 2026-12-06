@@ -13,7 +13,6 @@ import { UNSAFE_DataRouterContext, useLocation, useNavigate } from 'react-router
 import type { CallControllerOwner } from './runtime/callController';
 import { MainCall } from './runtime/mainCall';
 import { LobbyDeviceCheck } from './lobby/LobbyDeviceCheck';
-import { ParticipantRoster } from './room/ParticipantRoster';
 import { RoomShell } from './room/RoomShell';
 import { ScreenShareControls } from './share/ScreenShareControls';
 import { DeviceMediaControls } from './room/DeviceMediaControls';
@@ -24,7 +23,8 @@ import './live-v11.css';
 
 import { MainCallContext } from './runtime/mainCallContext';
 import { WorkspaceDepartureGuard } from './WorkspaceDepartureGuard';
-import { DiscussionControls } from './room/DiscussionControls';
+import { RoomManagementPanel, CurrentHost } from './room/RoomManagementPanel';
+import { RoomCollaborationPanel } from './room/RoomCollaborationSlots';
 
 const workspaceBrowseRoute = /^\/workspaces(?:\/[a-f0-9]{24}(?:\/channels\/[a-f0-9]{24})?)?$/i;
 
@@ -155,7 +155,7 @@ function MainCallHost({
       ? state.message
       : undefined,
   );
-  const [panel, setPanel] = useState<'participants' | 'chat'>();
+  const [panel, setPanel] = useState<'participants' | 'chat' | 'board'>();
   const screen = useRef<HTMLDivElement>(null);
   const departure = useRef<HTMLDialogElement>(null);
   const [departureRole, setDepartureRole] = useState<'HOST' | 'MEMBER'>();
@@ -379,7 +379,14 @@ function MainCallHost({
                 <WorkspaceIcon name="menu" />
               </button>
             ),
-            description: `${state.projection?.viewer.scope.type === 'GROUP' ? (state.projection.viewer.scope.mode === 'DISCUSSION' ? 'Nhóm thảo luận' : 'Nhóm hoạt động') : 'Phòng chung'} · ${state.projection?.viewer.role === 'HOST' ? 'Bạn là host' : 'Bạn là thành viên'}`,
+            description: (
+              <>
+                {state.projection
+                  ? `${state.projection.viewer.scope.type === 'GROUP' ? (state.projection.viewer.scope.mode === 'DISCUSSION' ? 'Nhóm thảo luận' : 'Nhóm hoạt động') : 'Phòng chung'} · ${host ? 'Bạn là host' : 'Bạn là thành viên'} · `
+                  : 'Đang đồng bộ phòng · '}
+                <CurrentHost projection={state.projection} />
+              </>
+            ),
             position: (
               <button
                 type="button"
@@ -431,6 +438,17 @@ function MainCallHost({
               <button
                 type="button"
                 className="live-toolbar-control"
+                data-meeting-panel="board"
+                aria-label="Bảng cộng tác"
+                title="Bảng cộng tác"
+                aria-expanded={panel === 'board'}
+                onClick={() => (panel === 'board' ? closePanel() : setPanel('board'))}
+              >
+                <WorkspaceIcon name="pin" />
+              </button>
+              <button
+                type="button"
+                className="live-toolbar-control"
                 data-state="danger"
                 aria-label={leaveLabel}
                 title={leaveLabel}
@@ -445,18 +463,20 @@ function MainCallHost({
           sidePanel={
             panel
               ? {
-                  label: panel === 'participants' ? 'Người tham gia' : 'Chat cuộc họp',
+                  label:
+                    panel === 'participants'
+                      ? 'Người tham gia'
+                      : panel === 'chat'
+                        ? 'Chat cuộc họp'
+                        : 'Bảng cộng tác',
                   content:
-                    panel === 'chat' ? (
-                      <p>Chat cuộc họp chưa khả dụng.</p>
+                    panel !== 'participants' ? (
+                      <RoomCollaborationPanel kind={panel} projection={state.projection} />
                     ) : (
-                      <>
-                        <ParticipantRoster projection={state.projection} />
-                        <DiscussionControls
-                          runtime={state.resources.discussion}
-                          projection={state.projection}
-                        />
-                      </>
+                      <RoomManagementPanel
+                        runtime={state.resources.discussion}
+                        projection={state.projection}
+                      />
                     ),
                   onBackToStage: closePanel,
                 }

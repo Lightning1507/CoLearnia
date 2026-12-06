@@ -1,13 +1,15 @@
 import { useState, useSyncExternalStore } from 'react';
 import type { SessionProjection } from '@colearnia/contracts';
-import type { DiscussionRuntime } from '../runtime/discussionRuntime';
+import type { DiscussionRuntime, EligibilityState } from '../runtime/discussionRuntime';
 
 export function DiscussionControls({
   runtime,
   projection,
+  eligibility,
 }: {
   runtime: DiscussionRuntime;
   projection: SessionProjection | null;
+  eligibility: EligibilityState;
 }) {
   const state = useSyncExternalStore(runtime.subscribe, runtime.getSnapshot, runtime.getSnapshot);
   const [name, setName] = useState('');
@@ -19,24 +21,21 @@ export function DiscussionControls({
   return (
     <details className="discussion-controls">
       <summary>Nhóm thảo luận</summary>
-      {state.message && <p role="status">{state.message}</p>}
-      {(state.phase === 'pending' || state.phase === 'unknown') && (
-        <button type="button" onClick={() => void runtime.retry()}>
-          Kiểm tra lại yêu cầu
-        </button>
-      )}
       {!projection ? (
         <p>Đang đồng bộ nhóm…</p>
       ) : (
         <>
           {scope?.type === 'GROUP' && scope.mode === 'DISCUSSION' && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void runtime.run('discussion.leave', { groupId: scope.groupId })}
-            >
-              Về phòng chung
-            </button>
+            <>
+              <p>Mic sẽ tắt khi về phòng chung. Camera đang bật sẽ hiển thị ở phòng chung.</p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void runtime.run('discussion.leave', { groupId: scope.groupId })}
+              >
+                Về phòng chung
+              </button>
+            </>
           )}
           <ul>
             {projection.groups
@@ -44,17 +43,20 @@ export function DiscussionControls({
               .map((group) => (
                 <li key={group.groupId}>
                   {group.name} · {group.memberCount} người trong nhóm
-                  {group.canJoin && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        void runtime.run('discussion.join', { groupId: group.groupId })
-                      }
-                    >
-                      Vào nhóm {group.name}
-                    </button>
-                  )}
+                  {group.canJoin &&
+                    projection.phase === 'GUIDANCE' &&
+                    scope?.type === 'MAIN' &&
+                    !host && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void runtime.run('discussion.join', { groupId: group.groupId })
+                        }
+                      >
+                        Vào nhóm {group.name}
+                      </button>
+                    )}
                   {host && (
                     <button
                       type="button"
@@ -69,60 +71,82 @@ export function DiscussionControls({
                 </li>
               ))}
           </ul>
+          {host && projection.groups.some((group) => group.mode === 'DISCUSSION') && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void runtime.run('discussion.closeAll', {})}
+            >
+              Đóng tất cả nhóm thảo luận
+            </button>
+          )}
           {projection.phase === 'GUIDANCE' && scope?.type === 'MAIN' && (
             <form
               onSubmit={(event) => {
                 event.preventDefault();
-                void runtime.run('discussion.create', {
-                  name,
-                  purpose,
-                  rosterParticipantIds: roster,
-                });
+                void runtime.run(
+                  'discussion.create',
+                  {
+                    name,
+                    purpose,
+                    rosterParticipantIds: roster,
+                  },
+                  eligibility.result?.policyRevision,
+                );
               }}
             >
-              <label>
-                Tên nhóm
-                <input
-                  maxLength={80}
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                />
-              </label>
-              <label>
-                Mục đích
-                <textarea
-                  maxLength={500}
-                  value={purpose}
-                  onChange={(event) => setPurpose(event.target.value)}
-                />
-              </label>
-              <fieldset disabled={busy}>
-                <legend>Thành viên dự kiến (chưa cấp quyền vào nhóm)</legend>
-                {projection.participants
-                  .filter((person) => person.role !== 'HOST')
-                  .map((person) => (
-                    <label key={person.participantId}>
-                      <input
-                        type="checkbox"
-                        checked={roster.includes(person.participantId)}
-                        onChange={(event) =>
-                          setRoster((current) =>
-                            event.target.checked
-                              ? [...current, person.participantId]
-                              : current.filter((id) => id !== person.participantId),
-                          )
-                        }
-                      />
-                      {person.displayName}
-                    </label>
-                  ))}
+              <fieldset disabled={busy || eligibility.phase !== 'ready'}>
+                <label>
+                  Tên nhóm
+                  <input
+                    maxLength={80}
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                  />
+                </label>
+                <label>
+                  Mục đích
+                  <textarea
+                    maxLength={500}
+                    value={purpose}
+                    onChange={(event) => setPurpose(event.target.value)}
+                  />
+                </label>
+                <fieldset>
+                  <legend>Thành viên dự kiến (chưa cấp quyền vào nhóm)</legend>
+                  {eligibility.result?.participants
+                    .filter((person) => person.role !== 'HOST' && person.connected)
+                    .map((person) => (
+                      <label key={person.participantId}>
+                        <input
+                          type="checkbox"
+                          checked={roster.includes(person.participantId)}
+                          onChange={(event) =>
+                            setRoster((current) =>
+                              event.target.checked
+                                ? [...current, person.participantId]
+                                : current.filter((id) => id !== person.participantId),
+                            )
+                          }
+                        />
+                        {person.displayName}
+                        {person.scope.type === 'GROUP' ? ' · Đang ở nhóm' : ' · Phòng chung'}
+                      </label>
+                    ))}
+                </fieldset>
+                <button
+                  type="submit"
+                  disabled={
+                    busy ||
+                    eligibility.phase !== 'ready' ||
+                    roster.length === 0 ||
+                    !name.trim() ||
+                    !purpose.trim()
+                  }
+                >
+                  Tạo nhóm thảo luận
+                </button>
               </fieldset>
-              <button
-                type="submit"
-                disabled={busy || roster.length === 0 || !name.trim() || !purpose.trim()}
-              >
-                Tạo nhóm thảo luận
-              </button>
             </form>
           )}
         </>

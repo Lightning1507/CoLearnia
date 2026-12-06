@@ -771,3 +771,40 @@
 .discussion-controls button:disabled {
   opacity: 0.6;
 }
+
+.room-management,
+.room-management section,
+.room-management label,
+.room-chat-slot {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.room-management :is(h4, p),
+.room-chat-slot p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.room-management :is(select, input:not([type='checkbox']), textarea, button),
+.room-chat-slot button {
+  max-width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  color: var(--meeting-ink);
+  background: var(--meeting-surface);
+  border: 1px solid var(--meeting-line);
+  border-radius: 8px;
+  font: inherit;
+}
+.room-management button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.room-management fieldset {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
