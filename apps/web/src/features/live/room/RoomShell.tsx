@@ -12,6 +12,8 @@ import {
   useCameraPlaybackReporter,
 } from '../runtime/callControllerContext';
 import { CameraTiles, MeetingTiles } from './CameraTiles';
+import { observeStageVideoContentRect } from './stageVideoContentRect';
+import type { StageVideoContentRect } from './stageVideoContentRect';
 
 const statusLabels: Record<CallSnapshot['status'], string> = {
   idle: 'Chưa tham gia cuộc gọi',
@@ -25,6 +27,8 @@ type RoomShellProps = {
   useWorkspaceWidth?: boolean;
   stage?: ReactNode;
   stageMedia?: { call: CallHandle; stream: MediaStream } | undefined;
+  /** Use the video frame as the overlay origin. Treat null as no visible video content. */
+  onStageVideoContentRect?: (rect: StageVideoContentRect | null) => void;
   sidePanel?:
     | {
         label: string;
@@ -47,7 +51,13 @@ type RoomShellProps = {
   participantProjection?: SessionProjection | undefined;
 };
 
-function StageVideo({ stream }: { stream: MediaStream }) {
+function StageVideo({
+  stream,
+  onContentRect,
+}: {
+  stream: MediaStream;
+  onContentRect: RoomShellProps['onStageVideoContentRect'];
+}) {
   const video = useRef<HTMLVideoElement>(null);
 
   useLayoutEffect(() => {
@@ -60,16 +70,23 @@ function StageVideo({ stream }: { stream: MediaStream }) {
     };
   }, [stream]);
 
+  useLayoutEffect(() => {
+    if (video.current && onContentRect)
+      return observeStageVideoContentRect(video.current, onContentRect);
+  }, [stream, onContentRect]);
+
   // This is a visual binding to a borrowed stream. Audio output belongs to the call runtime.
   return (
-    <video
-      ref={video}
-      aria-label="Hình ảnh sân khấu"
-      className="block h-full min-h-0 w-full object-contain"
-      autoPlay
-      muted
-      playsInline
-    />
+    <div className="live-stage-video-frame relative size-full min-h-0 min-w-0">
+      <video
+        ref={video}
+        aria-label="Hình ảnh sân khấu"
+        className="absolute inset-0 size-full object-contain object-center"
+        autoPlay
+        muted
+        playsInline
+      />
+    </div>
   );
 }
 
@@ -79,6 +96,7 @@ export function RoomShell({
   useWorkspaceWidth = false,
   stage,
   stageMedia,
+  onStageVideoContentRect,
   sidePanel,
   controls,
   devices,
@@ -181,6 +199,7 @@ export function RoomShell({
       shared={sharedStage}
     />
   );
+  const showCameraStage = Boolean(meetingTiles && !sharedStage && !error);
 
   return (
     <article
@@ -212,32 +231,32 @@ export function RoomShell({
             ref={stageElement}
             onBlur={restorePanelFocus}
           >
-            <div className={sharedStage ? 'live-call-share-layout' : 'live-call-grid-layout'}>
-              <section className="live-call-stage" aria-label="Sân khấu cuộc gọi">
-                {sharedStage && shareLabel && <p className="live-share-status">{shareLabel}</p>}
-                {error ? (
-                  <p role="alert">{error}</p>
-                ) : (
-                  (stage ??
-                  (stream ? (
-                    <StageVideo stream={stream} />
-                  ) : roomCall?.status === 'active' ? (
-                    meetingTiles || (
-                      <CameraTiles snapshot={cameras} participantNames={participantNames} />
-                    )
+            <div
+              className={sharedStage ? 'live-call-share-layout' : 'live-call-grid-layout'}
+              role={showCameraStage ? 'region' : undefined}
+              aria-label={showCameraStage ? 'Sân khấu cuộc gọi' : undefined}
+            >
+              {!showCameraStage && (
+                <section className="live-call-stage" aria-label="Sân khấu cuộc gọi">
+                  {sharedStage && shareLabel && <p className="live-share-status">{shareLabel}</p>}
+                  {error ? (
+                    <p role="alert">{error}</p>
                   ) : (
-                    <p>Chưa có hình ảnh sân khấu.</p>
-                  )))
-                )}
-              </section>
-              {sharedStage &&
-                (meetingTiles || (
-                  <CameraTiles
-                    snapshot={cameras}
-                    layout="rail"
-                    participantNames={participantNames}
-                  />
-                ))}
+                    (stage ??
+                    (stream ? (
+                      <StageVideo stream={stream} onContentRect={onStageVideoContentRect} />
+                    ) : roomCall?.status === 'active' ? (
+                      <CameraTiles snapshot={cameras} participantNames={participantNames} />
+                    ) : (
+                      <p>Chưa có hình ảnh sân khấu.</p>
+                    )))
+                  )}
+                </section>
+              )}
+              {(showCameraStage || sharedStage) && meetingTiles}
+              {sharedStage && !meetingTiles && (
+                <CameraTiles snapshot={cameras} layout="rail" participantNames={participantNames} />
+              )}
             </div>
           </div>
           {sidePanel && (
