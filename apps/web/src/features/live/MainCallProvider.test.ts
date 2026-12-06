@@ -7,12 +7,129 @@ import type { SessionProjection } from '@colearnia/contracts';
 import { MainCallProvider } from './MainCallProvider';
 import { MainCall } from './runtime/mainCall';
 import type { MainCallState } from './runtime/mainCall';
-import type { CallControllerOwner } from './runtime/callController';
+import { CallControllerOwner } from './runtime/callController';
+import { CallControllerProvider } from './runtime/CallControllerProvider';
+import { DeviceMedia } from './runtime/deviceMedia';
+import { DiscussionRuntime } from './runtime/discussionRuntime';
+import {
+  roomProjection,
+  roomCursor,
+  eligibilityParticipants,
+} from '../../../test/browser/room-management/fixtures';
 
 vi.mock('./runtime/mainCall', () => ({ MainCall: vi.fn() }));
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it('mounts DISCUSSION/host and collaboration panels in the call entry without replacing stage stream or owner', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    callback(0);
+    return 1;
+  });
+  const owner = new CallControllerOwner();
+  const initialize = vi.fn(() => vi.fn());
+  const handle = await owner.acquire(roomCursor(), initialize);
+  const abort = new AbortController();
+  const discussion = new DiscussionRuntime(
+    {
+      getSnapshot: () => ({ status: 'ready', cursor: roomCursor(), projection: roomProjection }),
+      resync: vi.fn(),
+      subscribe: () => () => {},
+    },
+    async (_, input) => ({
+      requestId: input.requestId,
+      data: {
+        status: 'completed',
+        result: { policyRevision: 1, participants: eligibilityParticipants },
+      },
+    }),
+    abort.signal,
+  );
+  const devices = new DeviceMedia(vi.fn(), vi.fn());
+  const pickerSnapshot = { status: 'hidden' };
+  const resources = {
+    devices,
+    discussion,
+    picker: { subscribe: () => () => {}, getSnapshot: () => pickerSnapshot },
+  } as unknown as NonNullable<MainCallState['resources']>;
+  const stream = {} as MediaStream;
+  const workspaceId = 'a'.repeat(24),
+    channelId = 'b'.repeat(24);
+  const state: MainCallState = {
+    phase: 'active',
+    expanded: true,
+    handle,
+    resources,
+    projection: roomProjection,
+    stream,
+    target: { workspaceId, channelId, channelName: 'Phòng thử entry' },
+  };
+  const fake = {
+    getSnapshot: () => state,
+    subscribe: () => () => {},
+    canResume: () => true,
+    clear: vi.fn(),
+    expand: vi.fn(),
+  } as unknown as MainCall;
+  vi.mocked(MainCall).mockImplementation(function () {
+    return fake;
+  });
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const click = async (label: string) =>
+    act(async () =>
+      container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click(),
+    );
+  try {
+    await act(async () =>
+      root.render(
+        createElement(
+          MemoryRouter,
+          { initialEntries: [`/workspaces/${workspaceId}/channels/${channelId}/live`] },
+          createElement(CallControllerProvider, {
+            owner,
+            children: createElement(MainCallProvider, {
+              owner,
+              children: createElement('p', null, 'Workspace'),
+            }),
+          }),
+        ),
+      ),
+    );
+    const video = container.querySelector('video')!;
+    expect(video.srcObject).toBe(stream);
+    await click('Người tham gia');
+    expect(container.querySelector('select')!.textContent).toContain('Bình trong nhóm');
+    expect(container.textContent).toContain('Nhóm thảo luận');
+    await click('Chat cuộc họp');
+    expect(container.textContent).toContain('Đích gửi: Chưa chọn');
+    await click('Bảng cộng tác');
+    expect(container.textContent).toContain('Bảng cộng tác chưa khả dụng');
+    await click('Đóng panel');
+    expect(container.querySelector('video')).toBe(video);
+    expect(video.srcObject).toBe(stream);
+    expect(owner.getSnapshot()).toEqual({ status: 'active', identity: handle.identity });
+    expect(initialize).toHaveBeenCalledOnce();
+  } finally {
+    act(() => {
+      root.unmount();
+      abort.abort();
+      devices.dispose();
+      owner.shutdown();
+    });
+    container.remove();
+  }
 });
 
 it('requires the host warning again from the pending departure strip and allows cancelling it', async () => {
