@@ -28,7 +28,12 @@ function receipt(status: number, body: unknown) {
   throw new AttachmentApiError('DEPENDENCY_UNAVAILABLE');
 }
 
-export function createTextAttachmentApi(base: string, channelId: string, csrfToken: string) {
+export function createTextAttachmentApi(
+  base: string,
+  channelId: string,
+  csrfToken: string,
+  headers?: Record<string, string>,
+) {
   const uploads = `${base}/channels/${encodeURIComponent(channelId)}/uploads`;
   const url = (id: string) => `${uploads}/${id}`;
   let downloading = false;
@@ -44,7 +49,7 @@ export function createTextAttachmentApi(base: string, channelId: string, csrfTok
             '/files/' +
             encodeURIComponent(id) +
             '/content',
-          { credentials: 'include', cache: 'no-store', signal },
+          { credentials: 'include', cache: 'no-store', signal, ...(headers && { headers }) },
         );
         const length = Number(response.headers.get('Content-Length'));
         if (
@@ -82,6 +87,7 @@ export function createTextAttachmentApi(base: string, channelId: string, csrfTok
     },
     async check(id: string, signal: AbortSignal) {
       const response = await fetch(url(id), {
+        ...(headers && { headers }),
         credentials: 'include',
         cache: 'no-store',
         signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
@@ -103,6 +109,8 @@ export function createTextAttachmentApi(base: string, channelId: string, csrfTok
         request.open('PUT', url(id));
         request.withCredentials = true;
         request.timeout = 120_000;
+        for (const [name, value] of Object.entries(headers ?? {}))
+          request.setRequestHeader(name, value);
         request.setRequestHeader('X-CSRF-Token', csrfToken);
         request.setRequestHeader('X-Upload-Bytes', String(file.size));
         request.setRequestHeader('X-Upload-Sha256', sha);
