@@ -106,16 +106,23 @@ export function bindActivityMediaTransitions(
     // the server rejects the duplicate command. Leave any pending resume intact.
     if (sameSessionScope(cursor.scope, target)) return;
     cancel();
-    const token = devices.holdMicrophone(cursor, target, deadline);
-    if (!token) return;
     const hold: Hold = {
-      token,
+      token: {},
       before: cursor,
       target,
       roundId: view.round.roundId,
       resuming: false,
     };
+    // Reserve before DeviceMedia publishes its synchronous "starting" state.
+    // Media/camera subscribers can immediately re-enter updateContext and must
+    // see this continuation's token, rather than cancel it as an unknown hold.
     active = hold;
+    const token = devices.holdMicrophone(cursor, target, deadline, hold.token);
+    if (!token) {
+      if (active === hold) active = undefined;
+      return;
+    }
+    if (active !== hold) return;
     return {
       cancel: () => cancel(hold),
       complete(ack) {

@@ -1,11 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { sessionControlBudget } from '@colearnia/contracts';
-import type { MediaSourcesSnapshot, SessionProjectionCursor } from '@colearnia/contracts';
+import type {
+  MediaSourcesSnapshot,
+  SessionProjectionCursor,
+  SessionProjection,
+} from '@colearnia/contracts';
 import { participantMediaState } from './participantMedia';
+import type { AudioGraph } from '../../audio';
 import { CallControllerOwner } from './callController';
 import { MediaSnapshotRuntime } from './mediaSnapshotRuntime';
 import { bindMediaSourceSocket } from './mediaSourceSocket';
 import type { ConsumerBinding } from './mediaSnapshot';
+import { roomProjection } from '../../../../test/browser/room-management/fixtures';
 
 const uuid = (suffix: number) => `10000000-0000-4000-8000-${String(suffix).padStart(12, '0')}`;
 const context = {
@@ -90,6 +96,163 @@ async function apply(
 }
 
 describe('SCRUM-67 media snapshot runtime', () => {
+  it('clears announcement on disconnect, host/help change and ACTIVITY, ignoring old calls', () => {
+    const audio = { attach: vi.fn<AudioGraph['attach']>(() => vi.fn()), setAnnouncement: vi.fn() };
+    const runtime = new MediaSnapshotRuntime(context, new AbortController().signal, audio);
+    runtime.updateContext(context);
+    const projection: SessionProjection = {
+      ...roomProjection,
+      sessionId: context.sessionId,
+      epoch: context.epoch,
+      policyRevision: context.policyRevision,
+      hostParticipantId: mic.ownerParticipantId,
+      viewer: { ...roomProjection.viewer, ...context, role: 'MEMBER' },
+      serverTime: '2026-12-07T00:00:00.000Z',
+      hostControl: {
+        helpingGroupId: null,
+        announcement: {
+          announcementId: uuid(90),
+          participantId: mic.ownerParticipantId,
+          callGeneration: 5,
+          deadline: '2026-12-07T00:00:30.000Z',
+        },
+      },
+    };
+    runtime.updateAudioProjection({ cursor: context, projection });
+    expect(audio.setAnnouncement).toHaveBeenLastCalledWith(
+      expect.objectContaining({ participantId: mic.ownerParticipantId }),
+    );
+    const calls = audio.setAnnouncement.mock.calls.length;
+    runtime.updateAudioProjection({ cursor: { ...context, callGeneration: 1 }, projection });
+    runtime.updateAudioProjection({
+      cursor: { ...context, policyRevision: context.policyRevision - 1 },
+      projection,
+    });
+    runtime.updateAudioProjection({
+      cursor: { ...context, audienceEpoch: context.audienceEpoch - 1 },
+      projection,
+    });
+    runtime.updateAudioProjection({
+      cursor: { ...context, projectionSequence: context.projectionSequence - 1 },
+      projection,
+    });
+    expect(audio.setAnnouncement).toHaveBeenCalledTimes(calls);
+    runtime.setSignalingAvailable(false);
+    expect(audio.setAnnouncement).toHaveBeenLastCalledWith(null);
+    runtime.setSignalingAvailable(true);
+    runtime.updateAudioProjection({
+      cursor: context,
+      projection: { ...projection, hostParticipantId: '4'.repeat(24) },
+    });
+    expect(audio.setAnnouncement).toHaveBeenLastCalledWith(null);
+    runtime.updateAudioProjection({
+      cursor: context,
+      projection: {
+        ...projection,
+        hostControl: { ...projection.hostControl!, helpingGroupId: uuid(91) },
+      },
+    });
+    expect(audio.setAnnouncement).toHaveBeenLastCalledWith(null);
+    const group = { type: 'GROUP' as const, groupId: uuid(92) };
+    runtime.updateContext({ ...context, scope: group });
+    runtime.updateAudioProjection({
+      cursor: { ...context, scope: group },
+      projection: {
+        ...projection,
+        phase: 'ACTIVITY',
+        viewer: {
+          ...projection.viewer,
+          scope: {
+            ...group,
+            mode: 'ACTIVITY',
+            roundId: uuid(93),
+            deadline: '2026-12-07T00:01:00.000Z',
+          },
+        },
+      },
+    });
+    expect(audio.setAnnouncement).toHaveBeenLastCalledWith(null);
+    runtime.updateContext(null);
+  });
+  it.each(['DISCUSSION', 'ACTIVITY'] as const)(
+    'routes only permitted group and lecture sources in %s, without local loopback',
+    async (mode) => {
+      const group = { type: 'GROUP' as const, groupId: uuid(70) };
+      const cursor = { ...context, scope: group };
+      const audio = {
+        attach: vi.fn<AudioGraph['attach']>(() => vi.fn()),
+        route: vi.fn(),
+        setAnnouncement: vi.fn(),
+      };
+      const runtime = new MediaSnapshotRuntime(context, new AbortController().signal, audio);
+      runtime.updateContext(cursor);
+      const projection: SessionProjection = {
+        sessionId: context.sessionId,
+        epoch: context.epoch,
+        phase: 'GUIDANCE',
+        policyRevision: context.policyRevision,
+        hostParticipantId: mic.ownerParticipantId,
+        viewer: {
+          ...cursor,
+          role: 'MEMBER',
+          scope:
+            mode === 'DISCUSSION'
+              ? { ...group, mode }
+              : { ...group, mode, roundId: uuid(71), deadline: '2099-01-01T00:00:00Z' },
+        },
+        participants: [],
+        groups: [],
+        permissions: {
+          publishMic: true,
+          publishCamera: true,
+          publishScreen: mode === 'ACTIVITY',
+          readBoard: true,
+          drawBoard: true,
+          freezeBoard: true,
+        },
+      };
+      runtime.updateAudioProjection({ cursor, projection });
+      const sources = [
+        mic,
+        {
+          ...mic,
+          sourceId: 'peer',
+          producerId: 'peer',
+          scope: group,
+          ownerParticipantId: '4'.repeat(24),
+        },
+        {
+          ...mic,
+          sourceId: 'other',
+          producerId: 'other',
+          scope: { type: 'GROUP' as const, groupId: uuid(72) },
+        },
+      ];
+      const snapshot = await apply(runtime, { ...empty, sources });
+      for (const source of sources)
+        runtime.attachConsumer(
+          snapshot,
+          { ...binding, sourceId: source.sourceId, producerId: source.producerId },
+          {
+            attach: vi.fn(),
+            close: vi.fn(),
+            audioTrack: { id: source.sourceId } as MediaStreamTrack,
+          },
+        );
+      expect(audio.attach.mock.calls.map((call) => call[1])).toEqual(
+        mode === 'DISCUSSION'
+          ? [
+              { participantId: mic.ownerParticipantId, bus: 'priority' },
+              { participantId: '4'.repeat(24), bus: 'discussion' },
+            ]
+          : [{ participantId: '4'.repeat(24), bus: 'discussion' }],
+      );
+      const detachCount = audio.attach.mock.calls.length;
+      runtime.updateContext(null);
+      expect(audio.setAnnouncement).toHaveBeenLastCalledWith(null);
+      expect(audio.attach).toHaveBeenCalledTimes(detachCount);
+    },
+  );
   it.each(['MIC', 'SCREEN_AUDIO'] as const)(
     'routes an authorized remote MAIN %s to audio and detaches it on revoke',
     async (sourceKind) => {
@@ -105,7 +268,10 @@ describe('SCRUM-67 media snapshot runtime', () => {
 
       expect(runtime.attachConsumer(snapshot, binding, handle)).toBe(true);
       expect(runtime.attachConsumer(snapshot, binding, handle)).toBe(true);
-      expect(audio.attach).toHaveBeenCalledExactlyOnceWith(handle.audioTrack);
+      expect(audio.attach).toHaveBeenCalledExactlyOnceWith(handle.audioTrack, {
+        participantId: mic.ownerParticipantId,
+        bus: sourceKind === 'MIC' ? 'discussion' : 'screen',
+      });
 
       runtime.updateContext(null);
       expect(detach).toHaveBeenCalledOnce();

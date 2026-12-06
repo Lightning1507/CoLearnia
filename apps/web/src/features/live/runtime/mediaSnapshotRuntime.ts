@@ -4,6 +4,7 @@ import {
   mediaSourcesSnapshotSchema,
   requestIdSchema,
   sessionControlBudget,
+  sameSessionScope,
 } from '@colearnia/contracts';
 import type {
   MediaSourcesResyncInput,
@@ -11,6 +12,7 @@ import type {
   MediaSourceEventName,
   MediaSourceDescriptor,
   SessionProjectionCursor,
+  SessionProjection,
 } from '@colearnia/contracts';
 import type { CallIdentity } from './callController';
 import type { AudioGraph } from '../../audio';
@@ -133,12 +135,114 @@ export class MediaSnapshotRuntime {
   constructor(
     private readonly identity: CallIdentity,
     private readonly signal: AbortSignal,
-    private readonly audio?: Pick<AudioGraph, 'attach'> & Partial<Pick<AudioGraph, 'observeMic'>>,
+    private readonly audio?: Pick<AudioGraph, 'attach'> &
+      Partial<Pick<AudioGraph, 'observeMic' | 'route' | 'setAnnouncement'>>,
   ) {
     signal.addEventListener('abort', () => this.updateContext(null), { once: true });
   }
 
   getSnapshot = () => this.#snapshot;
+  #audioProjection: { cursor: SessionProjectionCursor; projection: SessionProjection } | null =
+    null;
+
+  updateAudioProjection(
+    binding: { cursor: SessionProjectionCursor; projection: SessionProjection } | null,
+  ) {
+    if (
+      binding &&
+      (this.signal.aborted ||
+        !this.#context ||
+        !matchesCall(binding.cursor, this.identity) ||
+        binding.cursor.participantId !== this.identity.participantId ||
+        binding.cursor.audienceEpoch !== this.#context.audienceEpoch ||
+        binding.cursor.policyRevision !== this.#context.policyRevision ||
+        binding.cursor.projectionSequence < this.#context.projectionSequence ||
+        !sameSessionScope(binding.cursor.scope, this.#context.scope))
+    )
+      return;
+    this.#audioProjection = binding;
+    const view = binding?.projection;
+    const announcement = view?.hostControl?.announcement;
+    const scope = view?.viewer.scope;
+    const inherited =
+      scope?.type === 'MAIN' || (scope?.type === 'GROUP' && scope.mode === 'DISCUSSION');
+    const remaining =
+      announcement && view?.serverTime
+        ? Date.parse(announcement.deadline) - Date.parse(view.serverTime)
+        : NaN;
+    this.audio?.setAnnouncement?.(
+      this.#signalingAvailable &&
+        binding &&
+        view &&
+        inherited &&
+        !view.hostControl?.helpingGroupId &&
+        announcement &&
+        announcement.participantId === view.hostParticipantId &&
+        Number.isFinite(remaining)
+        ? {
+            key: `${binding.cursor.sessionId}:${binding.cursor.epoch}:${announcement.announcementId}:${announcement.callGeneration}`,
+            participantId: announcement.participantId,
+            deadline: performance.now() + Math.max(0, remaining),
+          }
+        : null,
+    );
+    this.#syncAudio();
+  }
+
+  #syncAudio() {
+    const context = this.#context;
+    const candidate = this.#audioProjection;
+    const view =
+      context &&
+      candidate &&
+      candidate.cursor.audienceEpoch === context.audienceEpoch &&
+      candidate.cursor.policyRevision === context.policyRevision &&
+      sameSessionScope(candidate.cursor.scope, context.scope)
+        ? candidate.projection
+        : undefined;
+    for (const [sourceId, local] of this.#consumers) {
+      const source = this.#snapshot?.payload.sources.find(
+        (s) => s.sourceId === sourceId && sameSourceBinding(s, local.binding),
+      );
+      const track = local.handle.audioTrack;
+      const sameScope = context && source && sameSessionScope(context.scope, source.scope);
+      const lecture =
+        view?.viewer.scope.type === 'GROUP' &&
+        view.viewer.scope.mode === 'DISCUSSION' &&
+        source?.scope.type === 'MAIN' &&
+        (source.ownerParticipantId === view.hostParticipantId ||
+          source.sourceKind === 'SCREEN_AUDIO');
+      if (
+        !this.audio ||
+        !context ||
+        !source ||
+        !track ||
+        source.ownerParticipantId === this.identity.participantId ||
+        (source.sourceKind !== 'MIC' && source.sourceKind !== 'SCREEN_AUDIO') ||
+        source.publicationState !== 'PUBLISHING' ||
+        (!sameScope && !lecture)
+      ) {
+        local.detachAudio?.();
+        delete local.detachAudio;
+        continue;
+      }
+      const route = {
+        participantId: source.ownerParticipantId,
+        bus:
+          source.sourceKind === 'SCREEN_AUDIO'
+            ? ('screen' as const)
+            : source.scope.type === 'MAIN' && source.ownerParticipantId === view?.hostParticipantId
+              ? ('priority' as const)
+              : ('discussion' as const),
+      };
+      if (local.detachAudio) this.audio.route?.(track, route);
+      else {
+        const detach = this.audio.attach(track, route);
+        if (this.#consumers.get(sourceId) !== local) detach();
+        else local.detachAudio = detach;
+      }
+    }
+  }
 
   getCameraSnapshot = () => this.#cameraSnapshot;
   getParticipantMediaSnapshot = () => this.#participantSnapshot;
@@ -236,6 +340,7 @@ export class MediaSnapshotRuntime {
   refreshLocalMedia = () => this.#publishCameras();
 
   setSignalingAvailable(available: boolean) {
+    if (!available) this.audio?.setAnnouncement?.(null);
     this.#signalingAvailable = available;
     if (available) this.resync();
     else {
@@ -343,6 +448,7 @@ export class MediaSnapshotRuntime {
       this.#needsResync = true;
     }
     this.#context = next ? { ...next, scope: { ...next.scope } } : null;
+    if (!next || scopeChanged) this.updateAudioProjection(null);
     if (this.#context) this.#latestContext = this.#context;
     if (scopeChanged) {
       this.#preview = undefined;
@@ -583,21 +689,7 @@ export class MediaSnapshotRuntime {
     try {
       handle.attach();
       if (this.#consumers.get(binding.sourceId) !== local) return false;
-      if (
-        handle.audioTrack &&
-        this.audio &&
-        this.#context?.scope.type === 'MAIN' &&
-        source.scope.type === 'MAIN' &&
-        source.ownerParticipantId !== this.identity.participantId &&
-        (source.sourceKind === 'MIC' || source.sourceKind === 'SCREEN_AUDIO')
-      ) {
-        const detach = this.audio.attach(handle.audioTrack);
-        if (this.#consumers.get(binding.sourceId) !== local) {
-          detach();
-          return false;
-        }
-        local.detachAudio = detach;
-      }
+      this.#syncAudio();
       this.#publishCameras();
       return true;
     } catch (error) {
@@ -911,6 +1003,7 @@ export class MediaSnapshotRuntime {
   }
 
   #publishCameras() {
+    this.#syncAudio();
     const snapshot = this.#snapshot;
     const synchronized = Boolean(
       snapshot &&
