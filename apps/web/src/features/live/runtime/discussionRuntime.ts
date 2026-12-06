@@ -15,6 +15,8 @@ import {
   hostHelpEnterInputSchema,
   hostHelpLeaveInputSchema,
   hostControlsAckSchema,
+  announcementStartInputSchema,
+  announcementStopInputSchema,
 } from '@colearnia/contracts';
 import type { SessionEligibilityAck, HostControlsAck } from '@colearnia/contracts';
 import type { SessionProjectionRuntime } from './sessionProjectionRuntime';
@@ -31,7 +33,9 @@ export type RoomCommandEvent =
   | 'activity.join'
   | 'activity.leave'
   | 'host.help.enter'
-  | 'host.help.leave';
+  | 'host.help.leave'
+  | 'announcement.start'
+  | 'announcement.stop';
 type Event = RoomCommandEvent;
 type Input =
   | ReturnType<typeof discussionCreateInputSchema.parse>
@@ -42,7 +46,9 @@ type Input =
   | ReturnType<typeof activityCancelInputSchema.parse>
   | ReturnType<typeof activityMembershipInputSchema.parse>
   | ReturnType<typeof hostHelpEnterInputSchema.parse>
-  | ReturnType<typeof hostHelpLeaveInputSchema.parse>;
+  | ReturnType<typeof hostHelpLeaveInputSchema.parse>
+  | ReturnType<typeof announcementStartInputSchema.parse>
+  | ReturnType<typeof announcementStopInputSchema.parse>;
 export type RoomMediaTransition = {
   complete(ack: Extract<HostControlsAck, { data: unknown }>['data']): void;
   cancel(): void;
@@ -248,23 +254,27 @@ export class DiscussionRuntime {
       payload,
     };
     const parsed = (
-      event === 'activity.start'
-        ? activityStartInputSchema
-        : event === 'activity.cancel'
-          ? activityCancelInputSchema
-          : event === 'activity.join' || event === 'activity.leave'
-            ? activityMembershipInputSchema
-            : event === 'host.help.enter'
-              ? hostHelpEnterInputSchema
-              : event === 'host.help.leave'
-                ? hostHelpLeaveInputSchema
-                : event === 'host.transfer'
-                  ? hostTransferInputSchema
-                  : event === 'discussion.create'
-                    ? discussionCreateInputSchema
-                    : event === 'discussion.closeAll'
-                      ? discussionCloseAllInputSchema
-                      : discussionGroupInputSchema
+      event === 'announcement.start'
+        ? announcementStartInputSchema
+        : event === 'announcement.stop'
+          ? announcementStopInputSchema
+          : event === 'activity.start'
+            ? activityStartInputSchema
+            : event === 'activity.cancel'
+              ? activityCancelInputSchema
+              : event === 'activity.join' || event === 'activity.leave'
+                ? activityMembershipInputSchema
+                : event === 'host.help.enter'
+                  ? hostHelpEnterInputSchema
+                  : event === 'host.help.leave'
+                    ? hostHelpLeaveInputSchema
+                    : event === 'host.transfer'
+                      ? hostTransferInputSchema
+                      : event === 'discussion.create'
+                        ? discussionCreateInputSchema
+                        : event === 'discussion.closeAll'
+                          ? discussionCloseAllInputSchema
+                          : discussionGroupInputSchema
     ).safeParse(input);
     if (!parsed.success) {
       this.#set({ phase: 'error', message: 'Kiểm tra tên, mục đích và danh sách thành viên.' });
@@ -286,7 +296,7 @@ export class DiscussionRuntime {
       const ack = (
         intent.event.startsWith('activity.')
           ? activityLifecycleAckSchema
-          : intent.event.startsWith('host.help.')
+          : intent.event.startsWith('host.help.') || intent.event.startsWith('announcement.')
             ? hostControlsAckSchema
             : intent.event === 'host.transfer'
               ? hostTransferAckSchema
@@ -299,6 +309,7 @@ export class DiscussionRuntime {
         this.#clearEligibility();
         this.#set({
           phase: 'error',
+          event: intent.event,
           message:
             ack.error.code === 'CONFLICT' || ack.error.code === 'FORBIDDEN'
               ? 'Trạng thái, người được chọn hoặc quyền đã thay đổi. Tải lại và chọn lại trước khi gửi.'

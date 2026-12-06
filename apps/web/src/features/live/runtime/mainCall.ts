@@ -670,6 +670,9 @@ export class MainCall {
         },
         ...(initialize && { initialize }),
       }),
+      this.#auth && this.#state.target
+        ? { userId: this.#auth.user.id, workspaceId: this.#state.target.workspaceId }
+        : undefined,
     );
   }
   #disconnected() {

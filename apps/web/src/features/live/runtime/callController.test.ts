@@ -18,6 +18,18 @@ function deferred<T>() {
 }
 
 describe('CallControllerOwner', () => {
+  it('ignores volume callbacks from an older call generation', async () => {
+    const owner = new CallControllerOwner();
+    await owner.acquire(identity, () => () => {});
+    owner.setAudioLevel(identity, 'master', { volume: 0.4 });
+    expect(owner.getAudioSettings().levels.master?.volume).toBe(0.4);
+    owner.end(identity);
+    const next = { ...identity, callGeneration: identity.callGeneration + 1 };
+    await owner.acquire(next, () => () => {});
+    owner.setAudioLevel(identity, 'master', { muted: true });
+    expect(owner.getAudioSettings().levels.master).toBeUndefined();
+    owner.shutdown();
+  });
   it('shares one read-only identity handle without exposing the controller lifecycle', async () => {
     const owner = new CallControllerOwner();
     const pending = deferred<() => void>();

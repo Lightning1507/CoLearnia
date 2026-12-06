@@ -307,6 +307,7 @@ export async function initializeMainMedia({
   };
   const updateView = () => {
     const binding = projection.getMediaBinding();
+    media.updateAudioProjection?.(binding);
     const accepted = binding?.projection;
     const cursor = binding?.cursor ?? null;
     if (accepted)
@@ -430,6 +431,7 @@ export async function initializeMainMedia({
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    media.updateAudioProjection?.(null);
     lifetime.abort();
     unsubscribeProjection();
     unsubscribeMedia();
