@@ -26,7 +26,7 @@ import { createUploadRouter } from '../src/files/upload-router.js';
 import { createUploadService } from '../src/files/upload-service.js';
 import { preflightIndexes } from '../src/lib/database-preflight.js';
 import { loadR2Config } from '../src/object-storage/r2-config.js';
-import { createR2Storage } from '../src/object-storage/r2-storage.js';
+import { createR2Storage, ObjectStorageError } from '../src/object-storage/r2-storage.js';
 import { verifyPrivateUploadBucket } from '../src/files/upload-privacy.js';
 import { createWorkspaceAccessService } from '../src/workspaces/access-service.js';
 import { channelModels } from '../src/workspaces/channel-models.js';
@@ -114,7 +114,7 @@ async function fixture(
       config.SESSION_SECRET,
     ),
     database,
-    storage: store ?? { put, delete: remove },
+    storage: store ?? { put, delete: remove, matchesAttachment: async () => false },
     bucket,
     budget: {
       scratchRoot,
@@ -544,7 +544,7 @@ it.each([
         signal?.throwIfAborted();
       },
     );
-    const f = await fixture({ put, delete: async () => {} });
+    const f = await fixture({ put, delete: async () => {}, matchesAttachment: async () => false });
     const id = uploadId();
     const data = Buffer.from('quota retained after a possibly committed put');
     const channelId = formatId(f.general.id);
@@ -637,6 +637,62 @@ it('releases quota only after confirmed R2 deletion and retains retryable cleanu
   expect(await f.files.findOne({ uploadId: id })).toBeNull();
 });
 
+it('reconciles an abandoned WRITING row only after the object identity is confirmed', async () => {
+  const put = vi.fn<Parameters<typeof createUploadService>[0]['storage']['put']>(
+    async (_key, stream, size) => {
+      let consumed = 0;
+      for await (const chunk of stream) consumed += (chunk as Buffer).length;
+      expect(consumed).toBe(size);
+      throw new ObjectStorageError('UNAVAILABLE');
+    },
+  );
+  const matchesAttachment = vi.fn(async () => false);
+  const remove = vi.fn(async () => {});
+  const f = await fixture(
+    { put, matchesAttachment, delete: remove },
+    'fixture-ambiguous-write-cleanup',
+  );
+  const id = uploadId();
+  const body = Buffer.from('fixture upload');
+  await f.upload(id, body, 'file.txt', 'text/plain').expect(503);
+  const pending = await f.files.findOne({ uploadId: id });
+  expect(pending).toMatchObject({
+    state: 'DELETE_PENDING',
+    objectState: 'WRITING',
+    reservedBytes: body.length,
+  });
+  const fileId = pending!._id.toHexString();
+  expect(put.mock.calls[0]?.[4]).toBe(fileId);
+  await f.files.updateOne(
+    { uploadId: id },
+    { $set: { expiresAt: new Date(0), cleanupAfter: new Date(0) } },
+  );
+  const restarted = await f.restartSweeper();
+
+  matchesAttachment.mockRejectedValueOnce(new ObjectStorageError('NOT_FOUND'));
+  await restarted.sweep();
+  await restarted.sweep();
+  expect(remove).not.toHaveBeenCalled();
+  expect(matchesAttachment).toHaveBeenLastCalledWith(pending!.storageKey, fileId, body.length);
+  expect(await f.files.findOne({ uploadId: id })).toMatchObject({
+    objectState: 'WRITING',
+    reservedBytes: body.length,
+  });
+
+  matchesAttachment.mockResolvedValueOnce(true);
+  remove.mockRejectedValueOnce(new ObjectStorageError('UNAVAILABLE'));
+  await restarted.sweep();
+  expect(await f.files.findOne({ uploadId: id })).toMatchObject({
+    objectState: 'STORED',
+    reservedBytes: body.length,
+  });
+  matchesAttachment.mockClear();
+  await restarted.sweep();
+  expect(matchesAttachment).not.toHaveBeenCalled();
+  expect(remove).toHaveBeenCalledTimes(2);
+  expect(await f.files.findOne({ uploadId: id })).toBeNull();
+});
+
 it('visits later expired uploads across Workspaces and retries earlier failures after restart', async () => {
   const blockedKeys = new Set<string>();
   const remove = vi.fn(async (key: string) => {
@@ -649,6 +705,7 @@ it('visits later expired uploads across Workspaces and retries earlier failures 
       expect(consumed).toBe(size);
     },
     delete: remove,
+    matchesAttachment: async () => false,
   };
   const bucket = 'fixture-cleanup-rotation';
   const f = await fixture(storage, bucket);
@@ -805,6 +862,9 @@ it.runIf(process.env.COLEARNIA_UPLOAD_TEST_BUCKET !== undefined)(
       await f.upload(id, body, 'test.txt', 'text/plain').expect(200);
       const row = await f.files.findOne({ uploadId: id });
       expect(row?.byteSize).toBe(body.length);
+      await expect(
+        storage.matchesAttachment(row!.storageKey, row!._id.toHexString(), body.length),
+      ).resolves.toBe(true);
       const read: Buffer[] = [];
       await storage.readTo(
         row!.storageKey,
