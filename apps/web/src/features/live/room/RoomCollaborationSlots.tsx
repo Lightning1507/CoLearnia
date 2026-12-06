@@ -1,6 +1,6 @@
 import { useCallback, useContext, useState } from 'react';
 import type { SessionProjection } from '@colearnia/contracts';
-import type { ComponentType } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 import { RoomCollaborationSlotsContext } from './roomCollaborationContext';
 import type {
   RoomSlotContext,
@@ -12,12 +12,15 @@ import type {
 export function RoomCollaborationPanel({
   projection,
   kind,
+  chatFallback,
 }: {
+  chatFallback?: ReactNode;
   projection: SessionProjection | null;
   kind: 'chat' | 'board';
 }) {
   const slots = useContext(RoomCollaborationSlotsContext);
   if (!projection) return <p role="status">Đang đồng bộ quyền truy cập…</p>;
+  if (kind === 'chat' && chatFallback && !slots.Chat && !slots.HostInbox) return chatFallback;
   const context: RoomSlotContext = {
     sessionId: projection.sessionId,
     epoch: projection.epoch,

@@ -39,6 +39,12 @@ import { createMediaBootstrapComposition } from './media/media-bootstrap-composi
 import type { createMediaRuntime } from './media/runtime.js';
 import type { AccessRevocationBarrier } from '../workspaces/access-revocation.js';
 import { createMainSocketPort } from './main-socket-port.js';
+import { createMeetingChatAdmission } from '../messaging/meeting-chat-admission.js';
+import type { ResolveMeetingFile } from '../files/meeting-file-context.js';
+import { UploadError } from '../files/upload-error.js';
+import type { MeetingImageBinder } from '../messaging/meeting-send.js';
+import { createMeetingSend } from '../messaging/meeting-send.js';
+import { createMeetingHistory } from '../messaging/meeting-history.js';
 
 type Registry = ReturnType<typeof createMainJoinRegistry>;
 type RegistryOptions = Omit<
@@ -57,6 +63,7 @@ export function createMainRuntime(options: {
   access: ReturnType<typeof createWorkspaceAccessService>;
   barrier: AccessRevocationBarrier;
   media: Awaited<ReturnType<typeof createMediaRuntime>>;
+  bindMeetingImage?: MeetingImageBinder;
   closeRuntimeDownloads?(request: SessionCleanupRequest): Promise<void>;
   createRegistry(input: RegistryOptions): Registry;
   isReady(): boolean;
@@ -178,6 +185,47 @@ export function createMainRuntime(options: {
     endCleanup: cleanup,
   });
   const bootstrap = createMediaBootstrapComposition(options.config, options.httpAuth, registry);
+  const admitMeetingChat = createMeetingChatAdmission(options.config.MONGO_MAX_POOL_SIZE);
+  const attachMeetingHistory = createMeetingHistory(
+    options.database,
+    withContext,
+    admitMeetingChat,
+  );
+  const attachMeetingSend = createMeetingSend({
+    ...(options.bindMeetingImage && { bindImage: options.bindMeetingImage }),
+    database: options.database,
+    withContext,
+    admit: admitMeetingChat,
+    recipients: registry.meetingChatRecipients,
+    publish: (socketId, event) => sockets.get(socketId)?.emit('meeting.chat.message', event),
+  });
+  const meetingFileGate: ResolveMeetingFile = (input, actor) => ({
+    destination: input.destination,
+    async run(work) {
+      return await withContext(
+        input.socketId,
+        input,
+        async (result) => {
+          if (!result.ok) throw new UploadError('CONFLICT');
+          const { context } = result;
+          if (
+            context.auth.userId !== actor.userId ||
+            context.auth.authSessionId !== actor.authSessionId ||
+            !options.isAuthCurrent(actor)
+          )
+            throw new UploadError('FORBIDDEN');
+          if (
+            context.audienceEpoch !== input.audienceEpoch ||
+            context.policyRevision !== input.expectedPolicyRevision ||
+            !sameSessionScope(context.scope, input.scope)
+          )
+            throw new UploadError('CONFLICT');
+          return work(context);
+        },
+        'BOUNDED_MEETING_WRITE',
+      );
+    },
+  });
   const channelRouter = createMainTicketRouter(options.httpAuth, options.database, registry, ready);
   const mediaRouter = Router();
   mediaRouter.use((_req, res, next) => {
@@ -203,6 +251,7 @@ export function createMainRuntime(options: {
       });
   }, 1000).unref();
   return {
+    meetingFileGate,
     registry,
     channelRouter,
     mediaRouter,
@@ -276,13 +325,14 @@ export function createMainRuntime(options: {
         }
         const candidate =
           input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+        const isMeetingPacket = event.startsWith('meeting.chat.');
         const parsed = liveContextRequestSchema.safeParse({
           auth: rawSocket.data.auth,
           sessionId: candidate.sessionId,
           epoch: candidate.epoch,
           callGeneration: candidate.callGeneration,
         });
-        if (!parsed.success) return false;
+        if (!parsed.success) return isMeetingPacket ? 'discard' : false;
         const { auth: _auth, ...context } = parsed.data;
         void _auth;
         if (registry.isContextRetired(rawSocket.id, context)) return 'discard';
@@ -292,13 +342,20 @@ export function createMainRuntime(options: {
             if (!resolved.ok) {
               // Host/scope handoff can temporarily withhold context. Drop a
               // queued old media packet; do not disconnect another valid group.
-              if (resolved.errorCode === 'CONFLICT' && event.startsWith('media.')) return 'discard';
+              if (
+                isMeetingPacket ||
+                (resolved.errorCode === 'CONFLICT' && event.startsWith('media.'))
+              )
+                return 'discard';
               return false;
             }
             if (
               ((candidate.policyRevision ?? candidate.expectedPolicyRevision) !== undefined &&
                 (candidate.policyRevision ?? candidate.expectedPolicyRevision) !==
                   resolved.context.policyRevision) ||
+              (event === 'meeting.chat.message' &&
+                candidate.recipientUserId !== undefined &&
+                candidate.recipientUserId !== resolved.context.auth.userId) ||
               (candidate.audienceEpoch !== undefined &&
                 candidate.audienceEpoch !== resolved.context.audienceEpoch) ||
               (candidate.scope !== undefined &&
@@ -309,7 +366,8 @@ export function createMainRuntime(options: {
             )
               // A queued policy projection can be superseded by another group
               // transition before delivery. Drop it without disconnecting a peer.
-              return event === 'session.changed' ||
+              return isMeetingPacket ||
+                event === 'session.changed' ||
                 event === 'host.changed' ||
                 event === 'session.snapshot' ||
                 event.startsWith('media.')
@@ -321,7 +379,7 @@ export function createMainRuntime(options: {
         } catch (error) {
           // End/leave can retire this generation while authority awaits its gate.
           // Drop its queued grant, preserving the socket for the terminal ACK.
-          if (registry.isContextRetired(rawSocket.id, context)) return 'discard';
+          if (isMeetingPacket || registry.isContextRetired(rawSocket.id, context)) return 'discard';
           if (
             event.startsWith('media.') &&
             error instanceof MainJoinError &&
@@ -352,6 +410,8 @@ export function createMainRuntime(options: {
       attachActivityDraftSocket(registry, socket, readAuth, ready);
       attachActivitySocket(registry, socket, readAuth, ready);
       attachHostControlsSocket(registry, socket, readAuth, ready);
+      attachMeetingHistory(socket, readAuth);
+      attachMeetingSend(socket, readAuth);
       transports.attach(socket);
       sources.attach(socket);
       projections.set(socket.id, sync.attach(socket));

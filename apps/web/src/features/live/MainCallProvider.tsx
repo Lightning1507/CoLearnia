@@ -13,6 +13,7 @@ import { UNSAFE_DataRouterContext, useLocation, useNavigate } from 'react-router
 import type { CallControllerOwner } from './runtime/callController';
 import { MainCall } from './runtime/mainCall';
 import { LobbyDeviceCheck } from './lobby/LobbyDeviceCheck';
+import { MeetingChatPanel } from './room/MeetingChatPanel';
 import { RoomShell } from './room/RoomShell';
 import { ScreenShareControls } from './share/ScreenShareControls';
 import { DeviceMediaControls } from './room/DeviceMediaControls';
@@ -494,7 +495,28 @@ function MainCallHost({
                         : 'Bảng cộng tác',
                   content:
                     panel !== 'participants' ? (
-                      <RoomCollaborationPanel kind={panel} projection={state.projection} />
+                      <RoomCollaborationPanel
+                        kind={panel}
+                        projection={state.projection}
+                        chatFallback={
+                          state.phase === 'active' && state.projection ? (
+                            <MeetingChatPanel
+                              key={[
+                                state.projection.sessionId,
+                                state.projection.epoch,
+                                state.projection.viewer.callGeneration,
+                                state.projection.viewer.audienceEpoch,
+                                state.projection.viewer.role,
+                                state.projection.hostParticipantId,
+                              ].join(':')}
+                              call={call}
+                              projection={state.projection}
+                            />
+                          ) : (
+                            <p role="status">Đang đồng bộ quyền chat cuộc họp…</p>
+                          )
+                        }
+                      />
                     ) : (
                       <RoomManagementPanel
                         runtime={state.resources.discussion}
