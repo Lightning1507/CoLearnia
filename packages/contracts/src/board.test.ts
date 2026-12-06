@@ -45,6 +45,7 @@ const release = {
 const invalidate = {
   ...release,
   kind: 'INVALIDATE',
+  target: 'UNPUBLISHED_INTENT',
   reason: 'RUNTIME_RESTART',
 } satisfies BoardFrameCommand;
 
@@ -127,6 +128,51 @@ describe('shared board frame port', () => {
       boardFrameAckSchema.safeParse({ status: 'completed', command: invalidate }).success,
     ).toBe(false);
     expect(boardFrameAckSchema.safeParse({ ...ack, status: 'pending' }).success).toBe(false);
+  });
+
+  it.each(['SOURCE_CHANGED', 'SOURCE_ENDED'] as const)(
+    'accepts %s for staging and provisional binds of an unpublished intent',
+    (reason) => {
+      for (const provisional of [null, artifact]) {
+        const command = { ...invalidate, reason, artifact: provisional };
+        const record = boardFrameInvalidationSchema.parse(JSON.parse(JSON.stringify(command)));
+        expect(record).toEqual(command);
+        const ack = boardFrameAckSchema.parse({ status: 'pending', command: record });
+        expect(matchesBoardFrameAck(command, ack)).toBe(true);
+      }
+    },
+  );
+
+  it.each(['SOURCE_CHANGED', 'SOURCE_ENDED'] as const)(
+    'rejects %s for a published frame in the command, cold record, and ACK',
+    (reason) => {
+      const command = { ...invalidate, target: 'PUBLISHED_FRAME', reason };
+      expect(boardFrameCommandSchema.safeParse(command).success).toBe(false);
+      expect(boardFrameInvalidationSchema.safeParse(command).success).toBe(false);
+      expect(
+        boardFrameAckSchema.safeParse({
+          status: 'completed',
+          command,
+          permissionRevoked: true,
+          pendingInvalidated: true,
+          cleanupPending: false,
+        }).success,
+      ).toBe(false);
+    },
+  );
+
+  it('allows scope teardown of a published frame only with its exact artifact', () => {
+    const command = {
+      ...invalidate,
+      target: 'PUBLISHED_FRAME',
+      reason: 'SCOPE_CLOSED',
+    } satisfies BoardFrameCommand;
+    expect(boardFrameCommandSchema.parse(command)).toEqual(command);
+    expect(boardFrameInvalidationSchema.safeParse({ ...command, artifact: null }).success).toBe(
+      false,
+    );
+    const ack = boardFrameAckSchema.parse({ status: 'pending', command });
+    expect(matchesBoardFrameAck({ ...command, target: 'UNPUBLISHED_INTENT' }, ack)).toBe(false);
   });
 
   it('matches exact retries and discards ACKs for another owner, ref, operation or source lifetime', () => {

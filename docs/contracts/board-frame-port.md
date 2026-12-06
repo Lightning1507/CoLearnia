@@ -27,6 +27,7 @@ const bound = await port.bind({
   kind: 'BIND',
   artifact,
 });
+// Chỉ release ref hết hiệu lực, ví dụ khi resume đóng context FROZEN.
 const released = await port.release({
   ...allocation,
   operationId: releaseOperationId,
@@ -50,14 +51,39 @@ async function reconcile(port: BoardFramePort, record: BoardFrameInvalidation) {
   nhận đã thu quyền đích và vô hiệu pending của đích. `cleanupPending: true`
   trong ACK đó cho phép ref/byte tiếp tục được đối soát sau.
 - M2 dùng đúng `fileId` và `referenceId` để bỏ ref của owner đã ghi trong
-  command. Artifact còn ref hợp lệ vẫn được giữ. Khi chỉ có intent, lưu
-  `artifact: null` và đối soát tệp staging theo `intentId` cùng context trước
-  khi xác nhận đã dọn. Provider phải giữ durable command cùng trạng thái/ACK
-  qua restart theo vòng đời lưu trữ M2. Đích cold phải khớp đời cũ, kể cả sau
-  khi nhóm hoặc nguồn mới xuất hiện.
+  command. Artifact còn ref hợp lệ vẫn được giữ. Provider lưu durable command
+  cùng trạng thái/ACK qua restart theo vòng đời lưu trữ M2. Đích cold phải
+  khớp đúng đời và trạng thái đã lưu của target.
 - M3 cung cấp vùng hình thực và nguồn SCREEN có revision. M5 dùng overlay ở MAIN
   GUIDANCE nếu projection cho phép host hiện hành vẽ. Cleanup local tháo nét,
   pointer, observer và bitmap; quyền sở hữu media vẫn ở call runtime.
+
+## Invalidation khi nguồn live đổi hoặc dừng
+
+- **Trước khi công bố FRAME.** M4 hủy intent thuộc đời nguồn cũ bằng
+  `target: 'UNPUBLISHED_INTENT'` với `SOURCE_CHANGED` hoặc `SOURCE_ENDED`.
+  `artifact: null` yêu cầu M2 đối soát upload staging theo đúng intent và
+  context. Nếu bind đã hoàn tất nhưng FRAME chưa công bố, truyền ref của
+  bind tạm để M2 dọn. Dựng fence trước khi dọn để commit muộn không thể
+  chuyển board sang `FROZEN`.
+- **Sau khi công bố FRAME.** Giữ ảnh, nét và quyền đọc của nhóm còn hợp lệ
+  theo context/source revision đã chốt. Đổi/dừng nguồn live chỉ cập nhật
+  nguồn bên dưới. Schema từ chối hai lý do nguồn với `PUBLISHED_FRAME`.
+  Resume dùng `release` cho ref hết hiệu lực. Đóng scope hoặc phiên dùng
+  invalidation có artifact cụ thể. Khi một thành viên rời hoặc bị thu
+  quyền, chỉ thu quyền của thành viên và xử lý intent chưa công bố của họ.
+- M2/M4 phải đối chiếu trạng thái **đã lưu** khi nhận lệnh hoặc replay cold,
+  kể cả khi command mang `UNPUBLISHED_INTENT`. Serialize hoặc kiểm tra
+  trạng thái nguyên tử với bước công bố. Nếu publish thắng, reject lệnh
+  pending bằng `CONFLICT`, giữ ref đã công bố và bỏ ACK cũ. Khi restart,
+  chỉ invalidate `PUBLISHED_FRAME` sau khi xác nhận context đã hết hiệu lực.
+
+Ca nghiệm thu lúc nối provider M2/M4
+
+| Tình huống                                                                | Kết quả cần kiểm                                                                                                                                                         |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Đổi/dừng nguồn khi upload hoặc bind đang chờ, hoặc bind xong chưa công bố | Thu quyền commit của intent cũ. ACK muộn không đưa board sang FROZEN. Dọn đúng upload/ref tạm; giữ ref của nguồn hoặc context mới.                                       |
+| Đổi/dừng nguồn sau khi nhóm đã FROZEN                                     | Thành viên hợp lệ vẫn tải được FRAME cũ và xem nét theo context cũ. Giữ ref đã công bố cả khi replay invalidation cũ có cùng intent ID. Resume/đóng context mới thu ref. |
 
 M2/M4 cần xác nhận cách persist workflow/ACK, fingerprint và các thao tác atomic
 cho ref dùng chung. M3 cần review stage/resize và kiểm media thật. Số điểm, độ

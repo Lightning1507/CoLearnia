@@ -61,30 +61,37 @@ const intent = operation.extend({ kind: z.literal('INTENT'), expiresAt: z.iso.da
 const artifact = z.strictObject({ fileId: workspaceDocumentIdSchema, referenceId: z.uuid() });
 const bind = operation.extend({ kind: z.literal('BIND'), artifact });
 const release = operation.extend({ kind: z.literal('RELEASE'), artifact });
-const invalidate = operation.extend({
-  kind: z.literal('INVALIDATE'),
-  artifact: artifact.nullable(),
-  reason: z.enum([
-    'LEFT',
-    'SESSION_ENDED',
-    'SCOPE_CLOSED',
-    'ACCESS_REVOKED',
-    'SOURCE_CHANGED',
-    'SOURCE_ENDED',
-    'INTENT_EXPIRED',
-    'RUNTIME_RESTART',
-  ]),
-});
+const contextEndReasons = ['SESSION_ENDED', 'SCOPE_CLOSED', 'RUNTIME_RESTART'] as const;
+const invalidation = operation.extend({ kind: z.literal('INVALIDATE') });
+
+// A bind can still be provisional. Consumers must fence publication and verify the
+// stored target state before applying or replaying invalidation.
+export const boardFrameInvalidationSchema = z.discriminatedUnion('target', [
+  invalidation.extend({
+    target: z.literal('UNPUBLISHED_INTENT'),
+    artifact: artifact.nullable(),
+    reason: z.enum([
+      ...contextEndReasons,
+      'LEFT',
+      'ACCESS_REVOKED',
+      'SOURCE_CHANGED',
+      'SOURCE_ENDED',
+      'INTENT_EXPIRED',
+    ]),
+  }),
+  invalidation.extend({
+    target: z.literal('PUBLISHED_FRAME'),
+    artifact,
+    reason: z.enum(contextEndReasons),
+  }),
+]);
 
 export const boardFrameCommandSchema = z.discriminatedUnion('kind', [
   intent,
   bind,
   release,
-  invalidate,
+  boardFrameInvalidationSchema,
 ]);
-// Serialize the exact command for cold cleanup. A null artifact requires lookup by intent
-// before completion, since a staged upload might have finished without a bind.
-export const boardFrameInvalidationSchema = invalidate;
 export const boardFrameAckSchema = z.union([
   z.strictObject({ status: z.literal('pending'), command: boardFrameCommandSchema }),
   z.strictObject({
@@ -93,7 +100,7 @@ export const boardFrameAckSchema = z.union([
   }),
   z.strictObject({
     status: z.literal('completed'),
-    command: z.discriminatedUnion('kind', [release, invalidate]),
+    command: z.discriminatedUnion('kind', [release, boardFrameInvalidationSchema]),
     permissionRevoked: z.literal(true),
     pendingInvalidated: z.literal(true),
     cleanupPending: z.boolean(),
