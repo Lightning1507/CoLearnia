@@ -29,7 +29,7 @@ export function createStaleSessionArtifactReconciler(database: Database): Prepar
     async function mark(
       collection: mongo.Collection,
       filter: mongo.Filter<mongo.Document>,
-      fields: mongo.Document,
+      update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
     ) {
       for (let batch = 0; batch < maxBatches; batch++) {
         signal.throwIfAborted();
@@ -45,32 +45,55 @@ export function createStaleSessionArtifactReconciler(database: Database): Prepar
         signal.throwIfAborted();
         await collection.updateMany(
           { ...filter, _id: { $in: rows.map((row) => row._id) } },
-          { $set: fields },
+          update,
           { ...query, writeConcern: { w: 'majority' } },
         );
         if (rows.length < batchSize) return;
       }
     }
 
+    const conversations = db.collection('conversations');
+    const meetingScope = {
+      workspaceId,
+      kind: { $in: ['SESSION', 'GROUP', 'HOST_PRIVATE'] },
+      'scope.sessionId': sessionId,
+      'scope.channelId': channelId,
+    };
+    const scalarScope = [
+      { $eq: ['$workspaceId', workspaceId] },
+      { $eq: ['$scope.sessionId', sessionId] },
+      { $eq: ['$scope.channelId', channelId] },
+      { $eq: [{ $type: '$kind' }, 'string'] },
+    ];
     await mark(
-      db.collection('conversations'),
+      conversations,
       {
-        workspaceId,
-        kind: { $in: ['SESSION', 'GROUP', 'HOST_PRIVATE'] },
-        'scope.sessionId': sessionId,
-        'scope.channelId': channelId,
+        ...meetingScope,
         closedAt: null,
+        $expr: { $and: [...scalarScope, { $in: [{ $type: '$closedAt' }, ['missing', 'null']] }] },
+      },
+      {
+        $set: {
+          closedAt: now,
+          purgeAt: new Date(now.getTime() + meetingRetentionMs),
+          updatedAt: now,
+        },
+      },
+    );
+    await mark(
+      conversations,
+      {
+        ...meetingScope,
+        purgeAt: null,
         $expr: {
           $and: [
-            { $eq: ['$workspaceId', workspaceId] },
-            { $eq: ['$scope.sessionId', sessionId] },
-            { $eq: ['$scope.channelId', channelId] },
-            { $eq: [{ $type: '$kind' }, 'string'] },
-            { $in: [{ $type: '$closedAt' }, ['missing', 'null']] },
+            ...scalarScope,
+            { $eq: [{ $type: '$closedAt' }, 'date'] },
+            { $in: [{ $type: '$purgeAt' }, ['missing', 'null']] },
           ],
         },
       },
-      { closedAt: now, purgeAt: new Date(now.getTime() + meetingRetentionMs), updatedAt: now },
+      [{ $set: { purgeAt: { $add: ['$closedAt', meetingRetentionMs] }, updatedAt: now } }],
     );
     await mark(
       db.collection('files'),
@@ -91,7 +114,7 @@ export function createStaleSessionArtifactReconciler(database: Database): Prepar
           ],
         },
       },
-      { state: 'DELETE_PENDING', cleanupAfter: now },
+      { $set: { state: 'DELETE_PENDING', cleanupAfter: now } },
     );
     // Keep the old fail-closed check for malformed or out-of-scope artifacts.
     // Byte and quota reconciliation cannot be inferred from these markers.

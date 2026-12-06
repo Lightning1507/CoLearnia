@@ -20,16 +20,16 @@ Một run xử lý tối đa 10.000 phiên; vượt số lượng hoặc thời 
 
 ### Phối hợp M2/M5
 
-Main hiện inject `createColdSessionArtifactGuard`, chỉ đọc để xác minh:
+Main inject `createStaleSessionArtifactReconciler`. Reconciler ghi marker trước rồi gọi `createColdSessionArtifactGuard` để xác minh:
 
-- Không còn conversation SESSION/GROUP/HOST_PRIVATE của session chưa có closedAt là Date đơn.
+- Không còn conversation SESSION/GROUP/HOST_PRIVATE của session có closedAt hoặc purgeAt thiếu, sai kiểu Date đơn, hoặc purgeAt sớm hơn closedAt.
 - FRAME cùng session có state đúng chuỗi DELETE_PENDING hoặc cleanupAfter là Date đơn; mảng chứa Date, field thiếu/sai kiểu chưa được coi là đã xử lý. Guard dùng `$expr`/`$type` để kiểm kiểu chính trường, không dùng predicate `$type` khớp phần tử mảng.
 
 Còn artifact chưa xử lý thì trả chưa xác nhận, phiên giữ ENDING và readiness `503`. Guard giữ cleanupPending=true vì không chứng minh dọn byte đã hoàn tất. Recording/file finalization thuộc miền phụ trách, không đánh READY video từ bootstrap metadata.
 
 ### Đối soát metadata của SCRUM-109
 
-Entry `main.ts` gọi provider M2 sau khi phiên cũ chuyển ENDING và khi LIVE vẫn offline. Provider đóng conversation SESSION/GROUP/HOST_PRIVATE đúng Workspace, kênh và session, giữ mốc đóng đã ghi và đặt purge sau 24 giờ theo vòng đời cuộc họp. FRAME đúng Workspace, session và epoch được đánh dấu DELETE_PENDING khi chưa có lịch dọn. Provider chỉ cập nhật metadata, giữ nguyên ref, storage key và quota để phần dọn byte có thể chạy sau.
+Entry `main.ts` gọi provider M2 sau khi phiên cũ chuyển ENDING và khi LIVE vẫn offline. Provider đóng conversation SESSION/GROUP/HOST_PRIVATE đúng Workspace, kênh và session, giữ mốc đóng đã ghi và đặt purge sau 24 giờ theo vòng đời cuộc họp. Nếu đã đóng mà purgeAt thiếu hoặc null, lấy closedAt gốc cộng 24 giờ. Lịch hợp lệ đã ghi được giữ qua các lần restart. FRAME đúng Workspace, session và epoch được đánh dấu DELETE_PENDING khi chưa có lịch dọn. Provider chỉ cập nhật metadata, giữ nguyên ref, storage key và quota để phần dọn byte có thể chạy sau.
 
 Mỗi loại artifact xử lý tối đa tám batch, mỗi batch 32 hàng và truy vấn tối đa 1,5 giây. Batch ghi majority theo đúng filter và ID đã chọn. Nếu lỗi sau một batch, lần boot sau tiếp tục từ các hàng chưa đánh dấu. Guard chỉ đọc xác nhận kết quả sau batch. Nếu còn metadata chưa xử lý hoặc scope không xác minh được, phiên giữ ENDING và readiness vẫn đóng. CHANNEL, DIRECT và recording nằm ngoài phạm vi đóng này.
 

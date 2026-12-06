@@ -263,18 +263,22 @@ describe('SCRUM-80 cold session bootstrap', () => {
     }
     await bootstrap().run();
   });
-  it.each(['conversation', 'frame'] as const)(
-    'keeps malformed date arrays in %s pending rather than accepting them as scalar dates',
-    async (kind) => {
+  it.each(['closedAt', 'purgeAt', 'cleanupAfter'] as const)(
+    'keeps an array in %s pending rather than accepting it as a scalar date',
+    async (field) => {
       const input = await seed();
       const db = database.connection.db!;
-      const collection = db.collection(kind === 'conversation' ? 'conversations' : 'files');
+      const conversation = field !== 'cleanupAfter';
+      const collection = db.collection(conversation ? 'conversations' : 'files');
       const artifactId = id();
-      const field = kind === 'conversation' ? 'closedAt' : 'cleanupAfter';
+      const closedAt = new Date();
+      const purgeAt = new Date(closedAt.getTime() + 86_400_000);
       await collection.insertOne({
         _id: artifactId,
         scope: { sessionId: input.sessionId },
-        ...(kind === 'conversation' ? { kind: 'GROUP' } : { purpose: 'FRAME', state: 'READY' }),
+        ...(conversation
+          ? { kind: 'GROUP', closedAt, purgeAt }
+          : { purpose: 'FRAME', state: 'READY' }),
         [field]: [new Date()],
       });
       const boot = bootstrap({ prepareStaleSession: createColdSessionArtifactGuard(database) });
@@ -285,7 +289,10 @@ describe('SCRUM-80 cold session bootstrap', () => {
         (await models.SessionParticipant.findById(input.participantId).lean())?.leftAt,
       ).toBeNull();
       expect(Array.isArray((await collection.findOne({ _id: artifactId }))?.[field])).toBe(true);
-      await collection.updateOne({ _id: artifactId }, { $set: { [field]: new Date() } });
+      await collection.updateOne(
+        { _id: artifactId },
+        { $set: { [field]: field === 'purgeAt' ? purgeAt : closedAt } },
+      );
       await bootstrap({ prepareStaleSession: createColdSessionArtifactGuard(database) }).run();
     },
   );
@@ -623,7 +630,10 @@ describe('SCRUM-80 cold session bootstrap', () => {
     expect((await db.collection('files').findOne({ _id: frame._id }))?.state).toBe('READY');
     await db
       .collection('conversations')
-      .updateOne({ _id: conversation._id }, { $set: { closedAt: new Date() } });
+      .updateOne(
+        { _id: conversation._id },
+        { $set: { closedAt: new Date(), purgeAt: new Date(Date.now() + 86_400_000) } },
+      );
     const second = bootstrap({ prepareStaleSession: guard });
     await expect(second.run()).rejects.toThrow();
     await db
@@ -649,7 +659,13 @@ describe('SCRUM-80 cold session bootstrap', () => {
     const direct = { ...meeting[0]!, _id: id(), kind: 'DIRECT', scope: { pairKey: 'fixture' } };
     const alreadyClosed = new Date(Date.now() - 60_000);
     const existing = { ...meeting[0]!, _id: id(), closedAt: alreadyClosed };
-    await conversations.insertMany([...meeting, direct, existing]);
+    const withoutSchedule = { ...existing, _id: id(), kind: 'GROUP', purgeAt: null };
+    const scheduled = {
+      ...existing,
+      _id: id(),
+      purgeAt: new Date(alreadyClosed.getTime() + 42_000),
+    };
+    await conversations.insertMany([...meeting, direct, existing, withoutSchedule, scheduled]);
     const frame = {
       _id: id(),
       workspaceId: input.workspaceId,
@@ -699,8 +715,15 @@ describe('SCRUM-80 cold session bootstrap', () => {
     for (const row of firstBatch)
       expect(closed.find((current) => current._id.equals(row._id))?.closedAt).toEqual(row.closedAt);
     expect(await conversations.findOne({ _id: direct._id })).toMatchObject({ closedAt: null });
-    expect(await conversations.findOne({ _id: existing._id })).toMatchObject({
+    const repaired = {
       closedAt: alreadyClosed,
+      purgeAt: new Date(alreadyClosed.getTime() + 86_400_000),
+    };
+    for (const row of [existing, withoutSchedule])
+      expect(await conversations.findOne({ _id: row._id })).toMatchObject(repaired);
+    expect(await conversations.findOne({ _id: scheduled._id })).toMatchObject({
+      closedAt: alreadyClosed,
+      purgeAt: scheduled.purgeAt,
     });
     const marked = await files.findOne({ _id: frame._id });
     expect(marked).toMatchObject({ state: 'DELETE_PENDING', cleanupAfter: expect.any(Date) });
@@ -724,6 +747,8 @@ describe('SCRUM-80 cold session bootstrap', () => {
       cleanupPending: true,
     });
     expect(await files.findOne({ _id: frame._id })).toEqual(marked);
+    for (const row of [existing, withoutSchedule])
+      expect(await conversations.findOne({ _id: row._id })).toMatchObject(repaired);
   });
 
   it('fails closed without modifying a frame from a different epoch', async () => {
