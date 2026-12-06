@@ -12,11 +12,18 @@ import { authFailure, requireVerifiedSession } from '../auth/http-auth.js';
 import type { AuthResponse, createHttpAuth } from '../auth/http-auth.js';
 import { CoordinationError } from '../lib/operation-coordinator.js';
 import { WorkspaceAccessError } from '../workspaces/access-service.js';
+import { requestMeetingGate } from './meeting-file-context.js';
+import type { ResolveMeetingFile } from './meeting-file-context.js';
+import { SendDenied } from '../messaging/meeting-send.js';
 import { UploadError } from './upload-error.js';
 import type { createUploadService } from './upload-service.js';
 
 function sendFailure(res: AuthResponse, error: unknown) {
-  if (error instanceof UploadError || error instanceof WorkspaceAccessError) {
+  if (
+    error instanceof UploadError ||
+    error instanceof WorkspaceAccessError ||
+    error instanceof SendDenied
+  ) {
     authFailure(
       res,
       error.code,
@@ -33,6 +40,7 @@ export function createUploadRouter(
   auth: ReturnType<typeof createHttpAuth>,
   service: () => ReturnType<typeof createUploadService> | undefined,
   ready: () => boolean,
+  resolveMeetingFile?: ResolveMeetingFile,
   direct = false,
 ) {
   const router = Router();
@@ -67,7 +75,12 @@ export function createUploadRouter(
       const backend = service();
       if (!backend) throw new UploadError('DEPENDENCY_UNAVAILABLE');
       const data = await backend.status(
-        { actor, ...scope(req.params), uploadId: uploadId.data.toLowerCase() },
+        {
+          actor,
+          ...scope(req.params),
+          uploadId: uploadId.data.toLowerCase(),
+          ...(!direct && { meeting: requestMeetingGate(req, actor, resolveMeetingFile) }),
+        },
         AbortSignal.timeout(5000),
       );
       res.json({ data: attachmentUploadStatusSchema.parse(data), requestId: res.locals.requestId });
@@ -113,7 +126,12 @@ export function createUploadRouter(
         if (!backend) throw new UploadError('DEPENDENCY_UNAVAILABLE');
         const data = attachmentUploadStatusSchema.parse(
           await backend.upload(
-            { actor, ...scope(req.params), uploadId: uploadId.data.toLowerCase() },
+            {
+              actor,
+              ...scope(req.params),
+              uploadId: uploadId.data.toLowerCase(),
+              ...(!direct && { meeting: requestMeetingGate(req, actor, resolveMeetingFile) }),
+            },
             { ...input.data, request: req, signal: cancellation.signal },
             length ? Number(length) : attachmentRequestBytes,
           ),

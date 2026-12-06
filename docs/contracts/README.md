@@ -8,6 +8,8 @@ Link mời Workspace: [quản trị link, preview/auth/accept và receipt rejoin
 
 **Vòng đời ACTIVITY:** [start/cancel, self-return/rejoin và projection round (SCRUM-129)](activity-lifecycle.md); [deadline, thu scope và về MAIN (SCRUM-130)](activity-deadline.md).
 
+**Consumer media ACTIVITY/help (SCRUM-118):** [interface dùng chung controller, thiết bị, deadline và proof/ICE](activity-media-client.md); UI tổ chức/countdown tiếp tục ở SCRUM-121.
+
 **Chuyển host trực tiếp (SCRUM-125):** [socket command, role cleanup, CAS và projection](host-transfer.md). Kế vị tự động tiếp tục ở SCRUM-126; UI chọn host ở SCRUM-120.
 
 **Workspace members (SCRUM-102):** [list/role/kick, receipt và cold deny](workspace-members.md); [provision/test runbook](../runbooks/workspace-members.md). Dùng shared policy/coordinator/revocation, có API/UI ứng dụng; còn review M4/M2 và evidence browser/consumer theo runbook.
@@ -155,7 +157,7 @@ Thống nhất cách đếm code point cho giới hạn text/tên giữa contrac
 
 ## Board: thay đổi nghiệp vụ 02/11/2026
 
-Theo [board](../product/board-collaboration.md), MAIN chỉ overlay LIVE do host hiện hành ở MAIN/hướng dẫn vẽ; deny freeze/resume và file FRAME MAIN cho mọi actor. Nhóm giữ freeze/vẽ/resume theo nguồn riêng. Contract nét phải phân biệt nét thường và nét tự biến mất tại MAIN, gắn author/context/source revision; thời gian/fade chưa chốt. Đổi/dừng nguồn MAIN dọn overlay, đổi host thu quyền cũ và kiểm lại mọi mutation đang chờ. Đây là yêu cầu cho task contract, chưa có schema board đã triển khai.
+Theo [board](../product/board-collaboration.md), MAIN chỉ overlay LIVE do host hiện hành ở MAIN/hướng dẫn vẽ; deny freeze/resume và file FRAME MAIN cho mọi actor. Nhóm giữ freeze/vẽ/resume theo nguồn riêng. Contract nét phải phân biệt nét thường và nét tự biến mất tại MAIN, gắn author/context/source revision; thời gian/fade chưa chốt. Đổi/dừng nguồn MAIN dọn overlay, đổi host thu quyền cũ và kiểm lại mọi mutation đang chờ. [Port FRAME và invalidation](board-frame-port.md) cung cấp DTO review cho M2/M4. Wire contract đồng bộ nét và provider FRAME thuộc các task tích hợp tiếp theo.
 
 ## Ràng buộc nhóm cập nhật ngày 02/11/2026
 

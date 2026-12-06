@@ -203,7 +203,7 @@ async function fixture(
       ),
     );
     workspaceRouter.use(createDirectChatRouter(httpAuth, chat));
-    workspaceRouter.use(createUploadRouter(httpAuth, () => service, ready, true));
+    workspaceRouter.use(createUploadRouter(httpAuth, () => service, ready, undefined, true));
     if (download)
       workspaceRouter.get(
         '/:workspaceId/direct-conversations/:conversationId/files/:fileId/content',

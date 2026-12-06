@@ -69,9 +69,14 @@ function setup() {
   runtime.bindResync((input, receive) => {
     requests.push({ input, receive });
   });
-  function packets(cursor: SessionProjectionCursor, index = requests.length - 1, count = 1) {
+  function packets(
+    cursor: SessionProjectionCursor,
+    index = requests.length - 1,
+    count = 1,
+    view = projection(cursor),
+  ) {
     const request = requests[index]!;
-    const json = JSON.stringify(projection(cursor));
+    const json = JSON.stringify(view);
     const split = Math.ceil(json.length / count);
     return {
       receive: request.receive,
@@ -108,6 +113,97 @@ afterEach(() => {
 });
 
 describe('SessionProjectionRuntime', () => {
+  it('expires only ACTIVITY group grants locally, rejects replay, and awaits an accepted MAIN binding', () => {
+    const s = setup();
+    const cursor = header(1, 1, 10);
+    const view = projection(cursor);
+    view.phase = 'ACTIVITY';
+    view.serverTime = '2026-12-06T10:00:00.000Z';
+    view.round = { roundId: uuid(99), deadline: '2026-12-06T10:00:01.000Z' };
+    view.viewer.scope = { type: 'GROUP', groupId: uuid(10), mode: 'ACTIVITY', ...view.round };
+    const p = s.packets(cursor, 0, 1, view);
+    p.receive.acceptPart(p.parts[0]);
+    p.receive.acceptAck(p.ack);
+    expect(s.runtime.getMediaBinding()?.cursor.scope).toEqual(cursor.scope);
+    const endingCursor = { ...cursor, projectionSequence: 2, policyRevision: 2 };
+    s.runtime.acceptEvent({
+      event: 'activity.changed',
+      ...endingCursor,
+      projection: { ...view, policyRevision: 2, phase: 'ACTIVITY_ENDING' },
+    });
+    expect(s.runtime.getMediaBinding()).toBeNull();
+    expect(s.runtime.getMediaTransition()?.scope).toEqual(cursor.scope);
+    vi.advanceTimersByTime(1000);
+    expect(s.runtime.getMediaBinding()).toBeNull();
+    expect(s.media.updateContext).toHaveBeenLastCalledWith(null);
+    expect(s.runtime.getMediaTransition()?.scope).toEqual(cursor.scope);
+    const replay = s.packets(endingCursor, s.requests.length - 1, 1, {
+      ...view,
+      policyRevision: 2,
+    });
+    replay.receive.acceptPart(replay.parts[0]);
+    replay.receive.acceptAck(replay.ack);
+    expect(s.runtime.getMediaBinding()).toBeNull();
+    vi.advanceTimersByTime(1000); // second bounded retry; stale grants do not reset the budget
+    s.apply(header(3, 2));
+    expect(s.runtime.getMediaBinding()?.cursor.scope).toEqual({ type: 'MAIN' });
+    s.abort.abort();
+  });
+
+  it('does not expire a host MAIN binding with the round', () => {
+    const s = setup();
+    const cursor = header(1);
+    const view = projection(cursor);
+    view.phase = 'ACTIVITY';
+    view.serverTime = '2026-12-06T10:00:00.000Z';
+    view.round = { roundId: uuid(99), deadline: '2026-12-06T10:00:01.000Z' };
+    const p = s.packets(cursor, 0, 1, view);
+    p.receive.acceptPart(p.parts[0]);
+    p.receive.acceptAck(p.ack);
+    vi.advanceTimersByTime(2000);
+    expect(s.runtime.getMediaBinding()?.cursor.scope.type).toBe('MAIN');
+    s.runtime.acceptEvent(event(header(2)));
+    vi.advanceTimersByTime(2000);
+    expect(s.runtime.getSnapshot().status).toBe('ready');
+    s.abort.abort();
+  });
+  it('cancels the old round timer before a new ACTIVITY audience is accepted', () => {
+    const s = setup();
+    const accept = (sequence: number, roundId: string, milliseconds: number) => {
+      const cursor = header(sequence, sequence, sequence + 10);
+      const view = projection(cursor);
+      view.phase = 'ACTIVITY';
+      view.serverTime = '2026-12-06T10:00:00.000Z';
+      view.round = {
+        roundId,
+        deadline: new Date(Date.parse(view.serverTime) + milliseconds).toISOString(),
+      };
+      view.viewer.scope = {
+        type: 'GROUP',
+        groupId: uuid(sequence + 10),
+        mode: 'ACTIVITY',
+        ...view.round,
+      };
+      if (sequence === 1) {
+        const p = s.packets(cursor, 0, 1, view);
+        p.receive.acceptPart(p.parts[0]);
+        p.receive.acceptAck(p.ack);
+      } else {
+        s.runtime.acceptEvent({ event: 'participant.scopeChanged', ...cursor, projection: view });
+        // A new audience requires resync even when the event is contiguous.
+        vi.advanceTimersByTime(500);
+        const p = s.packets(cursor, s.requests.length - 1, 1, view);
+        p.receive.acceptPart(p.parts[0]);
+        p.receive.acceptAck(p.ack);
+      }
+    };
+    accept(1, uuid(90), 1000);
+    vi.advanceTimersByTime(100);
+    accept(2, uuid(91), 10_000);
+    vi.advanceTimersByTime(1000);
+    expect(s.runtime.getMediaBinding()?.projection.round?.roundId).toBe(uuid(91));
+    s.abort.abort();
+  });
   it('fences a newer audience even when its sequence/revision regress', () => {
     const s = setup();
     s.apply(header(5, 1, 10));

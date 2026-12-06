@@ -19,7 +19,12 @@ type PublishIntent = {
   transportId?: string;
 };
 type CloseTarget = { producerId: string } | { createRequestId: string };
-type PendingClose = { context: DeviceMediaContext; target: CloseTarget; transportId: string };
+type PendingClose = {
+  context: DeviceMediaContext;
+  target: CloseTarget;
+  transportId: string;
+  owner: string;
+};
 
 function envelope(context: DeviceMediaContext) {
   return {
@@ -95,7 +100,17 @@ export function createDeviceMediaSocket(
           appData: { deviceIntent: key },
         });
         const transportId = intents.get(key)?.transportId ?? send.id;
-        pendingClose.delete(track.kind);
+        if (pendingClose.get(track.kind)?.owner === key) pendingClose.delete(track.kind);
+        if (signal.aborted) {
+          producer.close();
+          await close(track.kind, {
+            owner: key,
+            context,
+            transportId,
+            target: { producerId: producer.id },
+          });
+          signal.throwIfAborted();
+        }
         producer.on('transportclose', () => devices.invalidateContext(context));
         const source = intents.get(key)?.source;
         const detachPreview = source
@@ -107,15 +122,21 @@ export function createDeviceMediaSocket(
           async close() {
             detachPreview?.();
             producer.close();
-            const pending = { context, transportId, target: { producerId: producer.id } };
-            pendingClose.set(track.kind, pending);
+            const pending = {
+              owner: key,
+              context,
+              transportId,
+              target: { producerId: producer.id },
+            };
+            const current = pendingClose.get(track.kind);
+            if (!current || current.owner === key) pendingClose.set(track.kind, pending);
             await close(track.kind, pending);
           },
         };
       } catch (error) {
         track.stop();
         const unresolved = pendingClose.get(track.kind);
-        if (unresolved) await close(track.kind, unresolved);
+        if (unresolved?.owner === key) await close(track.kind, unresolved);
         throw error;
       } finally {
         intents.delete(key);
@@ -166,6 +187,7 @@ export function createDeviceMediaSocket(
       });
       intent.transportId = input.payload.transportId;
       pendingClose.set(kind, {
+        owner: String(appData.deviceIntent),
         context: intent.context,
         transportId: input.payload.transportId,
         target: { createRequestId: input.requestId },

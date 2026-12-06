@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { meetingHistoryScopeIndex } from '../../apps/server/src/messaging/meeting-history.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  Types,
+  meetingChatSendAckSchema,
   discussionCommandAckSchema,
   sessionEligibilityAckSchema,
   sessionJoinAckSchema,
@@ -11,6 +14,7 @@ import {
   initializeDatabase,
   disposeFixtures,
   closeDatabase,
+  database,
 } from '../../apps/server/test/main-auth-media-harness.js';
 
 beforeAll(initializeDatabase);
@@ -102,6 +106,43 @@ describe('DISCUSSION through production MAIN composition', () => {
       expectedPolicyRevision: metadata.policyRevision,
     });
     expect(hostAttempt.error.code).toBe('FORBIDDEN');
+    const db = database.connection.db!;
+    await db.collection('conversations').createIndex(meetingHistoryScopeIndex.key, {
+      name: meetingHistoryScopeIndex.name,
+    });
+    const audienceEpoch = await f.registry.withContext(socket.id!, identity, (current) => {
+      if (!current.ok) throw new Error(current.errorCode);
+      return current.context.audienceEpoch;
+    });
+    const groupMessage = {
+      ...identity,
+      scope: { type: 'GROUP', groupId },
+      expectedPolicyRevision: metadata.policyRevision,
+      audienceEpoch,
+      clientMessageId: randomUUID(),
+      text: 'Tin chỉ trong DISCUSSION',
+      destination: { type: 'EVERYONE' },
+    };
+    const hostEvents = vi.fn();
+    hostSocket.on('meeting.chat.message', hostEvents);
+    const send = (input: object) =>
+      socket.timeout(5000).emitWithAck('meeting.chat.send', {
+        ...input,
+        requestId: randomUUID(),
+      });
+    expect(meetingChatSendAckSchema.parse(await send(groupMessage))).toMatchObject({
+      data: { message: { text: groupMessage.text } },
+    });
+    expect(await send({ ...groupMessage, scope: { type: 'MAIN' } })).toMatchObject({
+      error: { code: 'CONFLICT' },
+    });
+    expect(hostEvents).not.toHaveBeenCalled();
+    const frame = await db.collection('files').insertOne({
+      purpose: 'FRAME',
+      workspaceId: new Types.ObjectId(f.target.workspaceId),
+      scope: { sessionId: new Types.ObjectId(identity.sessionId), epoch: identity.epoch, groupId },
+      state: 'READY',
+    });
     const disconnect = vi.spyOn(f.registry, 'disconnect');
     const socketId = socket.id!;
     socket.disconnect();
@@ -138,6 +179,24 @@ describe('DISCUSSION through production MAIN composition', () => {
       payload: { groupId },
     });
     expect(closed.error.code).toBe('CONFLICT');
+    await vi.waitFor(async () => {
+      expect(
+        await db.collection('conversations').findOne({
+          kind: 'GROUP',
+          'scope.groupId': groupId,
+        }),
+      ).toMatchObject({ closedAt: expect.any(Date), purgeAt: expect.any(Date) });
+      expect(await db.collection('files').findOne({ _id: frame.insertedId })).toMatchObject({
+        state: 'DELETE_PENDING',
+        groupClosedAt: expect.any(Date),
+      });
+    });
+    expect(
+      await db.collection('liveSessions').findOne({
+        _id: new Types.ObjectId(identity.sessionId),
+      }),
+    ).toMatchObject({ status: 'ACTIVE' });
+    await db.collection('files').deleteOne({ _id: frame.insertedId });
     expect(f.errors).toEqual([]);
   });
 });

@@ -335,6 +335,53 @@ it('still reports a current transport failure when close callbacks synchronously
   }
 });
 
+it('closes a SEND producer delivered after its scope was revoked without disturbing its replacement', async () => {
+  const f = await fixture();
+  try {
+    const old = await f.acquire('SEND');
+    let release!: () => void;
+    vi.spyOn(old, 'produce').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve(old);
+        }),
+    );
+    const pending = f.acquire('SEND');
+    const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    f.change(group());
+    const next = await f.acquire('SEND');
+    release();
+    await rejected;
+    expect(old.closed).toBe(true);
+    expect(next.closed).toBe(false);
+    expect(f.onError).not.toHaveBeenCalled();
+  } finally {
+    f.dispose();
+  }
+});
+
+it('does not surface an old receive/cleanup failure as a fault in the new audience', async () => {
+  const f = await fixture();
+  let reject!: () => void;
+  ports.receive.mockImplementationOnce(
+    () =>
+      new Promise((_resolve, fail) => {
+        reject = () => fail(new AggregateError([new Error('Old cleanup')], 'Old consumer failed'));
+      }),
+  );
+  try {
+    await f.acquire('RECV', 'old-mic');
+    f.change(group());
+    const next = f.acquire('RECV', 'new-mic');
+    reject();
+    await next;
+    expect(f.onError).not.toHaveBeenCalled();
+  } finally {
+    f.dispose();
+  }
+});
+
 it('does not retain a late old Consumer and block the same inherited MAIN source in the new audience', async () => {
   const f = await fixture();
   const receive = ports.receive.getMockImplementation()!;
