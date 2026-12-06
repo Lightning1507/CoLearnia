@@ -127,7 +127,6 @@ export function createAttachmentDownload(
               {
                 _id: row.binding.messageId,
                 conversationId,
-                rootMessageId: null,
                 attachmentIds: fileId,
               },
               { ...query, projection: { _id: 1 } },

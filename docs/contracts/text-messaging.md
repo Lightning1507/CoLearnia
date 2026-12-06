@@ -54,6 +54,10 @@ Ví dụ query tải bù. Các giá trị dưới đây minh họa hình dạng,
 
 Gắn listener trước subscribe và giữ event trong bộ đệm có giới hạn. Đối chiếu `subscriptionId` khi có ACK, bỏ event của lượt cũ, gộp tin theo ID. Chỉ lưu checkpoint mới sau khi hoàn tất snapshot hoặc tải đủ các trang tới `H`. Event có `commitSeq` cao hơn hoặc khoảng trống do timeline và thread dùng chung bộ đếm không đổi checkpoint. SCRUM-43 nối tín hiệu `RESYNC_REQUIRED` và lượt đối soát định kỳ theo SCRUM-38. Tin vừa tạo và event mới mang `commitSeq`; ACK trả tin đã có có thể mang DTO cũ thiếu trường này. [Bằng chứng SCRUM-38](../test-evidence/2026-11-09-scrum-38-history-sync.md)
 
+## Runtime thread TEXT (SCRUM-113)
+
+Các endpoint `messages`, `messages/:rootMessageId/replies` và `thread-reply-counts` dùng quyền kênh TEXT cùng admission hiện hành. Reply dùng cùng ledger, transaction và schema attachment với timeline. Transaction cập nhật `replyCount`, `replyCountRevision` và bind file cùng khi ghi reply. Hai index phân trang và tải bù hiện tại đã có `rootMessageId`; không cần tạo index mới. Root cũ thiếu `replyCountRevision` trả revision 0. Gửi file trong reply dùng luồng upload/download TEXT hiện hành.
+
 ## Đồng bộ số reply trên timeline
 
 - Khi một reply mới commit, server phát `thread.reply-count.updated` đến subscription **timeline** còn quyền của kênh. Payload gồm `subscriptionId, channelId, conversationId, rootMessageId, replyCount, revision`. `replyCount` là số tuyệt đối sau commit, và `revision` là `commitSeq` của reply đó. Server lấy số đếm nhất quán với revision từ lần commit. Retry cùng `clientMessageId` trả tin đã có và không tạo mutation số đếm mới. `message.created` của reply vẫn đi theo scope thread.

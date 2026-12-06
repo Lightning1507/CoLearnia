@@ -1,6 +1,7 @@
 import type { AuthenticatedContext } from '@colearnia/contracts';
 import {
   textMessageCreatedEventSchema,
+  textThreadReplyCountUpdatedEventSchema,
   textConversationInvalidatedEventSchema,
 } from '@colearnia/contracts';
 import type { Server as HttpServer } from 'node:http';
@@ -37,6 +38,9 @@ export function createRealtime(
   textSync?: ReturnType<typeof createTextSocketSync>,
 ) {
   type Outgoing = {
+    'thread.reply-count.updated': (
+      payload: ReturnType<typeof textThreadReplyCountUpdatedEventSchema.parse>,
+    ) => void;
     'message.created': (payload: ReturnType<typeof textMessageCreatedEventSchema.parse>) => void;
     'conversation.invalidated': (
       payload: ReturnType<typeof textConversationInvalidatedEventSchema.parse>,
@@ -115,8 +119,11 @@ export function createRealtime(
                   includeAttachments,
                 ),
               });
-            } else
+            } else if (event === 'thread.reply-count.updated') {
+              socket.volatile.emit(event, textThreadReplyCountUpdatedEventSchema.parse(payload));
+            } else {
               socket.volatile.emit(event, textConversationInvalidatedEventSchema.parse(payload));
+            }
             return true;
           },
           socket.handshake.auth?.textPersistentSubscription === true,

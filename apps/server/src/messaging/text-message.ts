@@ -57,6 +57,7 @@ const schema = new Schema(
     attachmentIds: { type: [Schema.Types.ObjectId], default: [] },
     attachments: { type: [attachmentSchema], default: undefined },
     replyCount: { type: Number, default: 0, min: 0, validate: Number.isSafeInteger },
+    replyCountRevision: { type: Number, min: 1, validate: Number.isSafeInteger },
     commitSeq: { type: Number, min: 1, validate: Number.isSafeInteger },
     createdAt: { type: Date, required: true, immutable: true },
   },
@@ -75,7 +76,6 @@ schema.pre('validate', function () {
   } else {
     for (const issue of result.error.issues) this.invalidate(String(issue.path[0]), issue.message);
   }
-  if (this.rootMessageId !== null) this.invalidate('rootMessageId', 'Expected a root message');
   const attachments = this.toObject().attachments ?? [];
   if (
     ids.length !== attachments.length ||
@@ -151,19 +151,42 @@ export function createTextMessageRepository(
         throw new Error('Invalid sync watermark');
       return high;
     },
+    async rootExists(
+      conversationId: Types.ObjectId,
+      rootId: Types.ObjectId,
+      remaining: DatabaseDeadline,
+    ) {
+      return Message.exists({ _id: rootId, conversationId, rootMessageId: null }).setOptions(
+        databaseQueryOptions(remaining),
+      );
+    },
+    async replyCounts(
+      conversationId: Types.ObjectId,
+      rootIds: string[],
+      remaining: DatabaseDeadline,
+    ) {
+      return Message.find({ conversationId, rootMessageId: null, _id: { $in: rootIds } })
+        .select('_id replyCount replyCountRevision')
+        .readConcern('majority')
+        .setOptions(databaseQueryOptions(remaining))
+        .lean();
+    },
     async catchUp(
       conversationId: Types.ObjectId,
       after: number,
       through: number,
       limit: number,
       remaining: DatabaseDeadline,
+      rootMessageId: Types.ObjectId | null = null,
     ) {
       const rows = await Message.find({
         conversationId,
-        rootMessageId: null,
+        rootMessageId,
         commitSeq: { $gt: after, $lte: through },
       })
-        .select('_id senderId clientMessageId text attachments createdAt replyCount commitSeq')
+        .select(
+          '_id senderId clientMessageId text attachments createdAt rootMessageId replyCount commitSeq',
+        )
         .sort({ commitSeq: 1 })
         .limit(limit + 1)
         .readConcern('majority')
@@ -177,6 +200,7 @@ export function createTextMessageRepository(
         senderId: Types.ObjectId;
         clientMessageId: string;
         text: string;
+        rootMessageId?: Types.ObjectId | undefined;
         attachmentIds?: readonly string[] | undefined;
         bindAttachments?: (
           fileIds: readonly string[],
@@ -190,7 +214,7 @@ export function createTextMessageRepository(
       },
       remaining?: DatabaseDeadline,
     ) {
-      const { conversationId, senderId, createdAt } = input;
+      const { conversationId, senderId, createdAt, rootMessageId } = input;
       const {
         clientMessageId,
         text,
@@ -202,7 +226,8 @@ export function createTextMessageRepository(
       });
       const key = conversationId.toString();
       const sender = senderId.toString();
-      const fingerprint = recovery && textSendFingerprint(text, attachmentIds);
+      const fingerprint =
+        recovery && textSendFingerprint(text, attachmentIds, rootMessageId?.toHexString());
       const findReceipt = (receiptId: Types.ObjectId, deadline: DatabaseDeadline) =>
         Message.findOne({ _id: receiptId, conversationId, senderId, clientMessageId })
           .readConcern('majority')
@@ -251,6 +276,7 @@ export function createTextMessageRepository(
           text,
           remaining,
           attachmentIds,
+          rootMessageId?.toHexString(),
         );
       }
       const scope = { _id: conversationId, kind: 'CHANNEL', closedAt: null };
@@ -259,6 +285,14 @@ export function createTextMessageRepository(
         inserted = false;
         if (durable && intent && !(await durable.consume(intent, session, queryTime)))
           return { outcome: 'session-denied' } as const;
+        const rootFilter = { _id: rootMessageId, conversationId, rootMessageId: null };
+        if (
+          rootMessageId &&
+          !(await Message.exists(rootFilter)
+            .session(session)
+            .setOptions(databaseQueryOptions(queryTime)))
+        )
+          return { outcome: 'not-found' } as const;
         const conversation = await Conversation.findOne(scope)
           .session(session)
           .setOptions(databaseQueryOptions(queryTime))
@@ -270,7 +304,7 @@ export function createTextMessageRepository(
           .lean();
         if (existing) {
           const existingFiles = existing.attachmentIds ?? [];
-          return existing.rootMessageId == null &&
+          return existing.rootMessageId?.toHexString() === rootMessageId?.toHexString() &&
             existingFiles.length === attachmentIds.length &&
             existingFiles.every((fileId, index) => fileId.toHexString() === attachmentIds[index]) &&
             existing.text === text
@@ -312,12 +346,23 @@ export function createTextMessageRepository(
           if (!input.bindAttachments) throw new Error('Attachment binding is required');
           attachments = await input.bindAttachments(attachmentIds, id, session, queryTime);
         }
+        const count = rootMessageId
+          ? await Message.findOneAndUpdate(
+              rootFilter,
+              {
+                $inc: { replyCount: 1 },
+                $set: { replyCountRevision: updated.lastMessageCommitSeq },
+              },
+              { session, returnDocument: 'after', ...databaseQueryOptions(queryTime) },
+            ).orFail()
+          : undefined;
         const message = new Message({
           _id: id,
           conversationId,
           senderId,
           clientMessageId,
           text,
+          rootMessageId,
           attachmentIds,
           attachments,
           createdAt,
@@ -327,7 +372,7 @@ export function createTextMessageRepository(
         const row = message.toObject();
         await Message.collection.insertOne(row, { session, ...databaseQueryOptions(queryTime) });
         inserted = true;
-        return { outcome: 'created', message: row } as const;
+        return { outcome: 'created', message: row, replyCount: count?.replyCount } as const;
       };
       const recoverCommit: RecoverCommit | undefined =
         recovery &&
@@ -395,6 +440,7 @@ export function createTextMessageRepository(
       cursor?: TextRootCursor,
       maxTimeMS = 5000,
       through?: number,
+      rootMessageId: Types.ObjectId | null = null,
     ) {
       if (!Number.isInteger(limit) || limit < 1 || limit > textHistoryMaxLimit) {
         throw new RangeError('Invalid text history limit');
@@ -408,7 +454,7 @@ export function createTextMessageRepository(
       }
       const rows = await Message.find({
         conversationId,
-        rootMessageId: null,
+        rootMessageId,
         ...(through !== undefined && {
           $and: [{ $or: [{ commitSeq: { $lte: through } }, { commitSeq: { $exists: false } }] }],
         }),
@@ -419,7 +465,9 @@ export function createTextMessageRepository(
           ],
         }),
       })
-        .select('_id senderId clientMessageId text attachments createdAt replyCount commitSeq')
+        .select(
+          '_id senderId clientMessageId text attachments createdAt rootMessageId replyCount commitSeq',
+        )
         .sort({ createdAt: -1, _id: -1 })
         .limit(limit + 1)
         .readConcern('majority')
