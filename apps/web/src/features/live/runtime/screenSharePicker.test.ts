@@ -85,6 +85,47 @@ function fixture(
 afterEach(() => vi.useRealTimers());
 
 describe('screen picker lease', () => {
+  it.each(['success', 'failure'] as const)(
+    'keeps a new ACTIVITY share intact after late old-scope release %s',
+    async (outcome) => {
+      const f = fixture();
+      let finish!: () => void;
+      f.ports.release.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            finish = () =>
+              outcome === 'success' ? resolve() : reject(new Error('Old cleanup failed'));
+          }),
+      );
+      await f.picker.start();
+      const next = {
+        ...f.context,
+        audienceEpoch: 1,
+        policyRevision: 1,
+        projectionSequence: 1,
+        scope: { type: 'GROUP' as const, groupId: crypto.randomUUID() },
+      };
+      f.picker.updateContext({
+        ...next,
+        projection: projectionFor(next, {
+          ...next.scope,
+          mode: 'ACTIVITY',
+          roundId: crypto.randomUUID(),
+          deadline: new Date(Date.now() + 60_000).toISOString(),
+        }),
+      });
+      expect(f.video.stop).toHaveBeenCalledOnce();
+      expect(f.picker.getSnapshot().status).toBe('idle');
+      await f.picker.start();
+      expect(f.picker.getSnapshot().status).toBe('sharing');
+      finish();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(f.picker.getSnapshot().status).toBe('sharing');
+      expect(f.ports.publish).toHaveBeenCalledTimes(2);
+      f.picker.dispose();
+    },
+  );
   it('opens the native picker on the first click before asking for a reservation', async () => {
     const f = fixture(async () => {});
     const pending = deferred<MediaStream>();

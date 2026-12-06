@@ -8,22 +8,49 @@ import {
   sessionEligibilityInputSchema,
   sessionEligibilityAckSchema,
   sessionControlBudget,
+  activityStartInputSchema,
+  activityCancelInputSchema,
+  activityMembershipInputSchema,
+  activityLifecycleAckSchema,
+  hostHelpEnterInputSchema,
+  hostHelpLeaveInputSchema,
+  hostControlsAckSchema,
 } from '@colearnia/contracts';
-import type { SessionEligibilityAck } from '@colearnia/contracts';
+import type { SessionEligibilityAck, HostControlsAck } from '@colearnia/contracts';
 import type { SessionProjectionRuntime } from './sessionProjectionRuntime';
 
-type Event =
+export type RoomCommandEvent =
   | 'discussion.create'
   | 'discussion.join'
   | 'discussion.leave'
   | 'discussion.close'
   | 'discussion.closeAll'
-  | 'host.transfer';
+  | 'host.transfer'
+  | 'activity.start'
+  | 'activity.cancel'
+  | 'activity.join'
+  | 'activity.leave'
+  | 'host.help.enter'
+  | 'host.help.leave';
+type Event = RoomCommandEvent;
 type Input =
   | ReturnType<typeof discussionCreateInputSchema.parse>
   | ReturnType<typeof discussionGroupInputSchema.parse>
   | ReturnType<typeof discussionCloseAllInputSchema.parse>
-  | ReturnType<typeof hostTransferInputSchema.parse>;
+  | ReturnType<typeof hostTransferInputSchema.parse>
+  | ReturnType<typeof activityStartInputSchema.parse>
+  | ReturnType<typeof activityCancelInputSchema.parse>
+  | ReturnType<typeof activityMembershipInputSchema.parse>
+  | ReturnType<typeof hostHelpEnterInputSchema.parse>
+  | ReturnType<typeof hostHelpLeaveInputSchema.parse>;
+export type RoomMediaTransition = {
+  complete(ack: Extract<HostControlsAck, { data: unknown }>['data']): void;
+  cancel(): void;
+};
+export type RoomMediaTransitionPort = (
+  event: Event,
+  input: Input,
+) => RoomMediaTransition | undefined;
 type EligibilityInput = ReturnType<typeof sessionEligibilityInputSchema.parse>;
 type EligibilityResult = Extract<SessionEligibilityAck, { data: unknown }>['data']['result'];
 function boundedAck(packet: unknown) {
@@ -49,7 +76,7 @@ type State = Readonly<{
 export class DiscussionRuntime {
   #state: State = { phase: 'idle' };
   #listeners = new Set<() => void>();
-  #intent: { event: Event; input: Input } | undefined;
+  #intent: { event: Event; input: Input; media?: RoomMediaTransition } | undefined;
   #eligibility: EligibilityState = { phase: 'idle' };
   #eligibilityListeners = new Set<() => void>();
   #read: object | undefined;
@@ -66,6 +93,7 @@ export class DiscussionRuntime {
       input: Input | EligibilityInput,
     ) => Promise<unknown>,
     private readonly signal: AbortSignal,
+    private readonly prepareMedia?: RoomMediaTransitionPort,
   ) {
     this.#contextKey = this.#key();
     this.#closed = projection.getSnapshot().status === 'closed';
@@ -77,6 +105,7 @@ export class DiscussionRuntime {
         if (this.#closed) return;
         this.#closed = true;
         this.#contextKey = null;
+        this.#intent?.media?.cancel();
         this.#intent = undefined;
         this.#clearEligibility();
         this.#set({ phase: 'error', message: 'Kết nối cuộc gọi này đã kết thúc.' });
@@ -92,6 +121,7 @@ export class DiscussionRuntime {
       () => {
         unsubscribe();
         this.#closed = true;
+        this.#intent?.media?.cancel();
         this.#intent = undefined;
         this.#clearEligibility();
         this.#listeners.clear();
@@ -218,19 +248,31 @@ export class DiscussionRuntime {
       payload,
     };
     const parsed = (
-      event === 'host.transfer'
-        ? hostTransferInputSchema
-        : event === 'discussion.create'
-          ? discussionCreateInputSchema
-          : event === 'discussion.closeAll'
-            ? discussionCloseAllInputSchema
-            : discussionGroupInputSchema
+      event === 'activity.start'
+        ? activityStartInputSchema
+        : event === 'activity.cancel'
+          ? activityCancelInputSchema
+          : event === 'activity.join' || event === 'activity.leave'
+            ? activityMembershipInputSchema
+            : event === 'host.help.enter'
+              ? hostHelpEnterInputSchema
+              : event === 'host.help.leave'
+                ? hostHelpLeaveInputSchema
+                : event === 'host.transfer'
+                  ? hostTransferInputSchema
+                  : event === 'discussion.create'
+                    ? discussionCreateInputSchema
+                    : event === 'discussion.closeAll'
+                      ? discussionCloseAllInputSchema
+                      : discussionGroupInputSchema
     ).safeParse(input);
     if (!parsed.success) {
       this.#set({ phase: 'error', message: 'Kiểm tra tên, mục đích và danh sách thành viên.' });
       return;
     }
     this.#intent = { event, input: parsed.data };
+    const transition = this.prepareMedia?.(event, parsed.data);
+    if (transition) this.#intent.media = transition;
     await this.retry();
   }
   retry = async () => {
@@ -242,10 +284,17 @@ export class DiscussionRuntime {
       const raw = await this.command(intent.event, intent.input);
       if (this.#closed || this.signal.aborted || this.#intent !== intent) return;
       const ack = (
-        intent.event === 'host.transfer' ? hostTransferAckSchema : discussionCommandAckSchema
+        intent.event.startsWith('activity.')
+          ? activityLifecycleAckSchema
+          : intent.event.startsWith('host.help.')
+            ? hostControlsAckSchema
+            : intent.event === 'host.transfer'
+              ? hostTransferAckSchema
+              : discussionCommandAckSchema
       ).parse(boundedAck(raw));
       if (ack.requestId !== intent.input.requestId) throw new Error('Wrong discussion request');
       if ('error' in ack) {
+        intent.media?.cancel();
         this.#intent = undefined;
         this.#clearEligibility();
         this.#set({
@@ -265,6 +314,10 @@ export class DiscussionRuntime {
               : 'Đang xử lý yêu cầu nhóm. Hãy kiểm tra lại trước khi thao tác tiếp.',
         });
       } else {
+        if (intent.event.startsWith('host.help.')) {
+          const hostAck = hostControlsAckSchema.parse(raw);
+          if ('data' in hostAck) intent.media?.complete(hostAck.data);
+        }
         this.#intent = undefined;
         this.#set({
           phase: 'idle',

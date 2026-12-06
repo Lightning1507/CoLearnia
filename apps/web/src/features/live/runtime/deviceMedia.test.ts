@@ -31,6 +31,47 @@ function deferred<T>() {
 }
 
 describe('DeviceMedia', () => {
+  it.each(['resolve', 'reject'] as const)(
+    'does not let old scope device cleanup %s overwrite a new ACTIVITY mic',
+    async (outcome) => {
+      const oldMic = media('audio'),
+        newMic = media('audio');
+      let finish!: () => void;
+      const close = new Promise<void>((resolve, reject) => {
+        finish = () => (outcome === 'resolve' ? resolve() : reject(new Error('Old close failed')));
+      });
+      const capture = vi
+        .fn()
+        .mockResolvedValueOnce(oldMic.stream)
+        .mockResolvedValueOnce(newMic.stream);
+      const publish = vi
+        .fn<ConstructorParameters<typeof DeviceMedia>[1]>()
+        .mockResolvedValueOnce({ close: () => close })
+        .mockResolvedValue({ close: async () => {} });
+      const devices = new DeviceMedia(capture, publish);
+      try {
+        devices.updateContext(context);
+        await devices.start('microphone');
+        devices.updateContext(null);
+        devices.updateContext({
+          ...context,
+          audienceEpoch: 1,
+          scope: { type: 'GROUP', groupId: crypto.randomUUID() },
+        });
+        await devices.start('microphone');
+        expect(devices.getSnapshot().microphone.phase).toBe('on');
+        finish();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(devices.getSnapshot().microphone).toEqual({ phase: 'on' });
+        expect(newMic.track.stop).not.toHaveBeenCalled();
+        expect(oldMic.track.stop).toHaveBeenCalled();
+      } finally {
+        finish();
+        devices.dispose();
+      }
+    },
+  );
   it('republishes only the existing enabled camera after the new MAIN grant and old close settle', async () => {
     const camera = media('video');
     const close = deferred<void>();

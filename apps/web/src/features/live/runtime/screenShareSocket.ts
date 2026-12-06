@@ -73,6 +73,7 @@ export function bindScreenShareSocket(
         ack.data.result.source.sourceKind !== share.sourceKind
       )
         throw new Error('Screen producer was not confirmed');
+      share.attempt.throwIfAborted();
       callback({ id: ack.data.result.producerId });
     })().catch(errback);
   };
