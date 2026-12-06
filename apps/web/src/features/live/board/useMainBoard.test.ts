@@ -56,6 +56,7 @@ async function releaseDuringSnapshot({
   const snapshot = { kind: 'SNAPSHOT' as const, context, sequence: 0, version: 0, strokes: [] };
   const stroke = { color: '#ff4655', width: 0.008, points: [{ x: 0.2, y: 0.3 }] };
   let release: (() => void) | undefined;
+  let releaseCurrent: (() => void) | undefined;
   let reading = false;
   let snapshots = 0;
   let serverVersion = 0;
@@ -81,7 +82,17 @@ async function releaseDuringSnapshot({
             },
           };
         }
-        return { requestId, data: snapshot };
+        if (snapshots === 3 && revision === 6 && snapshotVersion === 1) {
+          reading = true;
+          await new Promise<void>((resolve) => {
+            releaseCurrent = resolve;
+          });
+          reading = false;
+        }
+        return {
+          requestId,
+          data: { ...snapshot, version: serverVersion, sequence: serverVersion },
+        };
       }
       if (input.kind !== 'COMMIT' || input.payload.baseVersion !== serverVersion)
         return { requestId, error: { code: 'CONFLICT', message: 'Stale board version' } };
@@ -139,6 +150,15 @@ async function releaseDuringSnapshot({
       await act(async () => root.render(createElement(Board, { policyRevision: revision })));
     }
     await act(async () => release?.());
+    if (revision === 6 && snapshotVersion === 1) {
+      expect(request.mock.calls.map(([command]) => command.kind)).toEqual([
+        'SNAPSHOT',
+        'SNAPSHOT',
+        'SNAPSHOT',
+      ]);
+      expect(request.mock.lastCall?.[0].expectedPolicyRevision).toBe(6);
+      await act(async () => releaseCurrent?.());
+    }
     if (replacesBoard) {
       expect(request.mock.calls.map(([command]) => command.kind)).toEqual(['SNAPSHOT', 'SNAPSHOT']);
       return;
@@ -146,6 +166,7 @@ async function releaseDuringSnapshot({
     expect(request.mock.calls.map(([command]) => command.kind)).toEqual([
       'SNAPSHOT',
       'SNAPSHOT',
+      ...(revision !== projection.policyRevision ? ['SNAPSHOT'] : []),
       'COMMIT',
     ]);
     expect(request.mock.lastCall?.[0]).toMatchObject({
@@ -162,6 +183,12 @@ async function releaseDuringSnapshot({
 }
 
 it.each([
+  {
+    scenario: 'recovers version and revision together',
+    revision: 6,
+    snapshotVersion: 1,
+    replacesBoard: false,
+  },
   {
     scenario: 'uses the latest policy revision',
     revision: 6,

@@ -86,13 +86,16 @@ export function useMainBoard(
     async function readSnapshot() {
       let timedOut = false;
       try {
-        const input = { ...stamp(), kind: 'SNAPSHOT' as const, payload: { source } };
-        const ack = mainBoardAckSchema.parse(await transport.requestBoard(input, signal));
-        signal.throwIfAborted();
-        if (input.expectedPolicyRevision !== revision.current) {
-          timedOut = true;
-          return;
-        }
+        let input: Extract<MainBoardCommand, { kind: 'SNAPSHOT' }>;
+        let ack: MainBoardAck;
+        // Keep the same read slot while replacing a response retired by a policy change.
+        // Pending strokes await this entire task and cannot use the older local version.
+        do {
+          signal.throwIfAborted();
+          input = { ...stamp(), kind: 'SNAPSHOT', payload: { source } };
+          ack = mainBoardAckSchema.parse(await transport.requestBoard(input, signal));
+          signal.throwIfAborted();
+        } while (input.expectedPolicyRevision !== revision.current);
         if (ack.requestId !== input.requestId) return;
         if ('error' in ack) {
           if (ack.error.code !== 'SERVER_BUSY' && ack.error.code !== 'CONFLICT') {
