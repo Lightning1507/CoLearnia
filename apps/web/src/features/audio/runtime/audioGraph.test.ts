@@ -27,7 +27,9 @@ function audioFixture() {
     destination: {},
     createMediaStreamSource: vi.fn(() => node),
     createDynamicsCompressor: vi.fn(() => limiter),
-    createGain: vi.fn(() => outputGain),
+    createGain: vi
+      .fn(() => ({ gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() }))
+      .mockReturnValueOnce(outputGain),
     resume: vi.fn(async () => {
       context.state = 'running';
       context.dispatchEvent(new Event('statechange'));
@@ -60,6 +62,135 @@ function audioFixture() {
 }
 
 describe('MAIN AudioGraph', () => {
+  it('keeps only valid playback fields and treats undefined as an omitted patch', () => {
+    const f = audioFixture();
+    f.graph.setLevel('master', { volume: 0.4, extra: 'ignored' } as Parameters<
+      AudioGraph['setLevel']
+    >[1]);
+    // Deliberately malformed JS caller; typed consumers cannot send undefined.
+    f.graph.setLevel('master', { volume: undefined, muted: true } as unknown as Parameters<
+      AudioGraph['setLevel']
+    >[1]);
+    expect(f.graph.getSettings().levels.master).toEqual({ volume: 0.4, muted: true });
+    f.graph.setLevel('master', { volume: NaN });
+    expect(f.graph.getSettings().levels.master).toEqual({ volume: 0.4, muted: true });
+    f.graph.dispose();
+  });
+  it('applies saved mute before connecting a new audio output', () => {
+    vi.stubGlobal('MediaStream', class {});
+    const f = audioFixture();
+    try {
+      f.graph.setLevel('master', { muted: true });
+      f.graph.setLevel('speaker:peer', { muted: true });
+      let valueAtConnect = -1;
+      f.node.connect.mockImplementation((gain) => {
+        valueAtConnect = gain.gain.value;
+      });
+      f.graph.attach(f.track as unknown as MediaStreamTrack, {
+        participantId: 'peer',
+        bus: 'discussion',
+      });
+      expect(valueAtConnect).toBe(0);
+      expect(f.outputGain.gain.value).toBe(0);
+    } finally {
+      f.graph.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+  it('keeps participant choices through Producer replacement and removes only the announcement factor', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('MediaStream', class {});
+    const f = audioFixture();
+    try {
+      const a = f.track as unknown as MediaStreamTrack;
+      f.graph.attach(a, { participantId: 'speaker', bus: 'discussion' });
+      const gain = f.context.createGain.mock.results[1]!.value;
+      f.graph.setLevel('speaker:speaker', { volume: 0.5 });
+      f.graph.setLevel('discussion', { volume: 0.8 });
+      expect(gain.gain.value).toBeCloseTo(0.4);
+      f.graph.setAnnouncement({
+        key: 'one',
+        participantId: 'host',
+        deadline: performance.now() + 1000,
+      });
+      expect(gain.gain.value).toBeCloseTo(0.08);
+      f.graph.setLevel('speaker:speaker', { volume: 0.25, muted: true });
+      expect(gain.gain.value).toBe(0);
+      f.graph.setAnnouncement(null);
+      expect(gain.gain.value).toBe(0);
+      f.graph.setLevel('speaker:speaker', { muted: false });
+      expect(gain.gain.value).toBeCloseTo(0.2);
+      a.dispatchEvent(new Event('ended'));
+      const b = Object.assign(new EventTarget(), {
+        id: 'replacement',
+        kind: 'audio',
+        readyState: 'live',
+      }) as unknown as MediaStreamTrack;
+      f.graph.attach(b, { participantId: 'speaker', bus: 'discussion' });
+      expect(f.context.createGain.mock.results[2]!.value.gain.value).toBeCloseTo(0.2);
+      expect(f.graph.getDiagnostics().remoteAudioTracks).toBe(1);
+    } finally {
+      f.graph.dispose();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('never ducks priority/screen/host and expires without extending replay or clearing a newer announcement', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('MediaStream', class {});
+    const f = audioFixture();
+    try {
+      const attach = (id: string, bus: 'discussion' | 'priority' | 'screen') => {
+        f.graph.attach(
+          Object.assign(new EventTarget(), {
+            id,
+            kind: 'audio',
+            readyState: 'live',
+          }) as unknown as MediaStreamTrack,
+          { participantId: id, bus },
+        );
+        return f.context.createGain.mock.results.at(-1)!.value;
+      };
+      const peer = attach('peer', 'discussion'),
+        host = attach('host', 'priority'),
+        screen = attach('screen', 'screen');
+      f.graph.setAnnouncement({
+        key: 'old',
+        participantId: 'host',
+        deadline: performance.now() + 1000,
+      });
+      expect(peer.gain.value).toBeCloseTo(0.2);
+      expect(host.gain.value).toBe(1);
+      expect(screen.gain.value).toBe(1);
+      await vi.advanceTimersByTimeAsync(500);
+      f.graph.setAnnouncement({
+        key: 'old',
+        participantId: 'host',
+        deadline: performance.now() + 10_000,
+      });
+      await vi.advanceTimersByTimeAsync(501);
+      expect(peer.gain.value).toBe(1);
+      f.graph.setAnnouncement({
+        key: 'new',
+        participantId: 'host',
+        deadline: performance.now() + 1000,
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(peer.gain.value).toBeCloseTo(0.2);
+      f.graph.route(f.track as unknown as MediaStreamTrack, {
+        participantId: 'host',
+        bus: 'discussion',
+      });
+      await vi.advanceTimersByTimeAsync(501);
+      expect(peer.gain.value).toBe(1);
+      expect(f.graph.getSettings().announcement).toBe(false);
+    } finally {
+      f.graph.dispose();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
   it('ignores playback rejection after its borrowed track is detached', async () => {
     vi.stubGlobal('MediaStream', class {});
     try {
@@ -95,7 +226,9 @@ describe('MAIN AudioGraph', () => {
       expect(playbacks[0]!.muted).toBe(true);
       expect(playbacks[0]!.play).toHaveBeenCalledOnce();
       expect(playbacks[0]!.srcObject).not.toBeNull();
-      expect(node.connect).toHaveBeenCalledExactlyOnceWith(limiter);
+      const gain = node.connect.mock.calls[0]![0] as typeof limiter;
+      expect(node.connect).toHaveBeenCalledExactlyOnceWith(gain);
+      expect(gain.connect).toHaveBeenCalledExactlyOnceWith(limiter);
       detach();
       expect(playbacks[0]!.pause).not.toHaveBeenCalled();
       second();
@@ -140,7 +273,12 @@ describe('MAIN AudioGraph', () => {
       const first = attach();
       const second = attach();
       expect(graph.blocked).toBe(true);
-      expect(node.connect).toHaveBeenCalledExactlyOnceWith(limiter);
+      expect(node.connect).toHaveBeenCalledExactlyOnceWith(
+        context.createGain.mock.results[1]!.value,
+      );
+      expect(context.createGain.mock.results[1]!.value.connect).toHaveBeenCalledExactlyOnceWith(
+        limiter,
+      );
       expect(limiter.connect).toHaveBeenCalledExactlyOnceWith(outputGain);
       expect(outputGain.connect).toHaveBeenCalledExactlyOnceWith(context.destination);
       first();
@@ -171,7 +309,10 @@ describe('MAIN AudioGraph', () => {
       });
       const detach = graph.attach(other as unknown as MediaStreamTrack);
       expect(node.connect).toHaveBeenCalledTimes(2);
-      expect(node.connect).toHaveBeenLastCalledWith(limiter);
+      expect(node.connect).toHaveBeenLastCalledWith(context.createGain.mock.results[2]!.value);
+      expect(context.createGain.mock.results[2]!.value.connect).toHaveBeenCalledExactlyOnceWith(
+        limiter,
+      );
       expect(outputGain.gain.value).toBe(initialGain);
       detach();
       const detachReplacement = graph.attach(
@@ -200,7 +341,7 @@ describe('MAIN AudioGraph', () => {
       graph.resume();
       expect(context.resume).toHaveBeenCalledOnce();
       expect(graph.blocked).toBe(false);
-      expect(notify).toHaveBeenCalledTimes(2);
+      expect(notify).toHaveBeenCalledTimes(3); // output settings + blocked / recovery
       track.dispatchEvent(new Event('ended'));
       detach();
       expect(node.disconnect).toHaveBeenCalledOnce();
@@ -281,7 +422,9 @@ describe('SCRUM-142 microphone meters', () => {
       expect(f.context.createMediaStreamSource).toHaveBeenCalledOnce();
       expect(f.createAnalyser).toHaveBeenCalledOnce();
       expect(f.playbacks).toHaveLength(1);
-      expect(f.node.connect.mock.calls.filter(([target]) => target === f.limiter)).toHaveLength(1);
+      const gain = f.context.createGain.mock.results[1]!.value;
+      expect(f.node.connect.mock.calls.filter(([target]) => target === gain)).toHaveLength(1);
+      expect(gain.connect).toHaveBeenCalledExactlyOnceWith(f.limiter);
       first();
       first();
       expect(f.graph.getDiagnostics()).toMatchObject({

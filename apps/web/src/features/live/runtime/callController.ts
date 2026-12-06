@@ -1,5 +1,6 @@
 import type { LiveContext } from '@colearnia/contracts';
-import { AudioGraph } from '../../audio';
+import { AudioGraph, emptyAudioSettings } from '../../audio';
+import type { AudioPreferenceScope, AudioLevel } from '../../audio';
 import { MediaSnapshotRuntime } from './mediaSnapshotRuntime';
 import { emptyParticipantMediaSnapshot } from './participantMedia';
 import { emptyCameraSnapshot } from './cameraProjection';
@@ -100,6 +101,12 @@ export class CallControllerOwner {
 
   getAudioBlocked = () => this.#current?.controller.audio.blocked ?? false;
   getAudioDiagnostics = () => this.#current?.controller.audio.getDiagnostics() ?? null;
+  getAudioSettings = () => this.#current?.controller.audio.getSettings() ?? emptyAudioSettings;
+  setAudioLevel = (identity: CallIdentity, key: string, level: Partial<AudioLevel>) => {
+    const controller = this.#current?.controller;
+    if (controller && sameCall(controller.identity, identity))
+      controller.audio.setLevel(key, level);
+  };
 
   enableAudio = (identity: CallIdentity) => {
     const controller = this.#current?.controller;
@@ -115,7 +122,11 @@ export class CallControllerOwner {
 
   // Use only after a current, successful join ack. The caller still owns join, access
   // and takeover decisions. UI navigation never invokes this method.
-  acquire(identity: CallIdentity, initialize: InitializeRuntime): Promise<CallHandle> {
+  acquire(
+    identity: CallIdentity,
+    initialize: InitializeRuntime,
+    audioScope?: AudioPreferenceScope,
+  ): Promise<CallHandle> {
     if (this.#closed) return Promise.reject(new Error('Call controller owner is closed'));
     if (this.#current) {
       if (sameCall(this.#current.controller.identity, identity)) return this.#current.ready;
@@ -125,6 +136,7 @@ export class CallControllerOwner {
     const controller = new CallController(identity, () => {
       if (this.#current?.controller === controller) this.#notify();
     });
+    if (audioScope) controller.audio.configurePreferences(audioScope);
     let resolve!: (handle: CallHandle) => void;
     let reject!: (reason: unknown) => void;
     const ready = new Promise<CallHandle>((resolveReady, rejectReady) => {
