@@ -13,6 +13,14 @@ export const channelConversationIndex = {
   partialFilterExpression: { kind: 'CHANNEL' },
 } satisfies IndexRequirement;
 
+export const directConversationIndex = {
+  collection: 'conversations',
+  name: 'uq_conv_direct_pair',
+  key: { workspaceId: 1, 'scope.pairKey': 1 },
+  unique: true,
+  partialFilterExpression: { kind: 'DIRECT' },
+} satisfies IndexRequirement;
+
 const objectId = z.instanceof(Types.ObjectId);
 const channel = { channelId: objectId };
 const live = { ...channel, sessionId: objectId };
@@ -77,6 +85,12 @@ conversationSchema.index(channelConversationIndex.key, {
   name: channelConversationIndex.name,
   unique: channelConversationIndex.unique,
   partialFilterExpression: channelConversationIndex.partialFilterExpression,
+});
+
+conversationSchema.index(directConversationIndex.key, {
+  name: directConversationIndex.name,
+  unique: directConversationIndex.unique,
+  partialFilterExpression: directConversationIndex.partialFilterExpression,
 });
 
 function registerConversationModel(connection: Connection) {

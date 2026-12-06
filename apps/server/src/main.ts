@@ -15,6 +15,11 @@ import { createSessionReader } from './auth/read-session.js';
 import { createRegistration } from './auth/registration.js';
 import { loadConfig } from './config/env.js';
 import { createDatabase } from './lib/database.js';
+import { directConversationIndex } from './messaging/conversation.js';
+import {
+  createDirectConversationRouter,
+  createDirectConversationService,
+} from './messaging/direct-conversation.js';
 import { preflightIndexes } from './lib/database-preflight.js';
 import { logger } from './lib/logger.js';
 import { operationCoordinator } from './lib/shared-coordination.js';
@@ -271,6 +276,21 @@ const workspaceRouter = httpAuth
       privateAccess,
     )
   : undefined;
+let directConversationsReady = false;
+if (workspaceRouter && httpAuth && messagingBudget?.handlers.text) {
+  workspaceRouter.use(
+    createDirectConversationRouter(
+      httpAuth,
+      createDirectConversationService(
+        database,
+        operationCoordinator,
+        workspaceAccess,
+        () => canUseAuthIndexes() && workspaceIndexesReady && directConversationsReady,
+        messagingBudget,
+      ),
+    ),
+  );
+}
 const httpServer = createServer(
   createApp(
     config,
@@ -318,6 +338,17 @@ async function start() {
   }
 
   if (workspaceRouter && database.isConnected()) {
+    if (messagingBudget?.handlers.text) {
+      try {
+        directConversationsReady = (
+          await preflightIndexes(database.connection, [directConversationIndex])
+        ).ready;
+        if (!directConversationsReady)
+          logger.warn('DIRECT conversation index is missing; open API remains unavailable.');
+      } catch {
+        logger.warn('DIRECT conversation index preflight failed; open API remains unavailable.');
+      }
+    }
     try {
       workspaceIndexesReady = await preflightWorkspaceCreation(database);
       if (!workspaceIndexesReady)

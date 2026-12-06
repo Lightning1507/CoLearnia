@@ -79,6 +79,12 @@ Nguồn nghiệp vụ: [messaging](../product/messaging.md); nguồn scope: CHAT
 - Upload/bind kiểm loại attachment theo conversation: CHANNEL/DIRECT/thread TEXT cho text/ảnh/file; chat cuộc họp chỉ text/ảnh. Event và file content phải dùng cùng ACL như history, không gửi metadata DM tới Workspace room chung.
 - Ca contract/service phải có root sai kênh, actor/recipient giả, người thứ ba/admin dò DM, attachment khác conversation, duplicate send/reply và mất membership giữa upload/gửi/fanout.
 
+### Mở hội thoại DIRECT (SCRUM-112)
+
+`POST /api/v1/workspaces/:workspaceId/direct-conversations` nhận `{ recipientId }` và trả HTTP 200 với `{ data: { id, workspaceId, recipientId }, requestId }`. Dùng cookie session hợp lệ, Origin và CSRF như các lệnh Workspace. Actor lấy từ session. Cặp được chuẩn hóa theo ID và kiểm tra cả hai membership dưới gate Workspace hiện hành. Mở lại cùng cặp theo chiều nào cũng trả cùng ID khi cả hai thành viên còn hợp lệ.
+
+Triển khai theo budget gửi TEXT hiện hành. Sau khi kiểm tra dữ liệu DIRECT cũ, provision unique partial index `uq_conv_direct_pair` trên `conversations`, key `{ workspaceId: 1, 'scope.pairKey': 1 }`, điều kiện `{ kind: 'DIRECT' }`. Preflight giữ API ở trạng thái unavailable nếu index chưa đúng. Lượt triển khai này bàn giao open. List, lịch sử, gửi, realtime và ACL tệp DIRECT còn thuộc SCRUM-112.
+
 ## Contracts group modes và countdown v2.3
 
 [DISCUSSION lifecycle (SCRUM-127)](discussion-lifecycle.md) mô tả command tạo/vào/rời/đóng nhóm, read model eligibility, replay và wiring cleanup tại entry LIVE.
