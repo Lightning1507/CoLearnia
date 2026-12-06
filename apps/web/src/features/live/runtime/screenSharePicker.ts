@@ -34,7 +34,7 @@ type PickerPorts = {
     lease: ScreenPickerLease,
     stream: MediaStream,
     signal: AbortSignal,
-  ): Promise<void>;
+  ): Promise<string | void>;
 };
 type Attempt = {
   context: SessionProjectionCursor;
@@ -42,6 +42,7 @@ type Attempt = {
   lease?: ScreenPickerLease;
   timer?: ReturnType<typeof setTimeout>;
   stream?: MediaStream;
+  videoProducerId?: string | undefined;
   detachEnded?: () => void;
 };
 
@@ -73,6 +74,8 @@ export class ScreenSharePicker {
   getSnapshot = () => this.#snapshot;
   // The stage borrows this stream; the picker remains its only resource owner.
   getStream = () => (this.#snapshot.status === 'sharing' ? this.#attempt?.stream : undefined);
+  getVideoProducerId = () =>
+    this.#snapshot.status === 'sharing' ? this.#attempt?.videoProducerId : undefined;
   subscribe = (listener: () => void) => {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
@@ -114,7 +117,17 @@ export class ScreenSharePicker {
         'Lượt chia sẻ đã hủy vì phòng hoặc quyền chia sẻ thay đổi.',
         status,
       );
-    } else if (!this.#attempt) {
+    }
+    // #finish can create a stop intent during this very transition. Release
+    // it with its captured binding, but do not gate the newly accepted scope.
+    if (
+      this.#pendingStop &&
+      this.#context &&
+      (this.#pendingStop.context.audienceEpoch !== this.#context.audienceEpoch ||
+        !sameSessionScope(this.#pendingStop.context.scope, this.#context.scope))
+    )
+      this.#pendingStop = undefined;
+    if (!this.#attempt) {
       if (this.#pendingStop) this.#showStop(this.#pendingStop);
       else if (this.#snapshot.status !== status) this.#publish({ status });
     }
@@ -189,8 +202,14 @@ export class ScreenSharePicker {
     }, sessionControlBudget.foregroundTransitionTimeoutMs);
     this.#publish({ status: 'publishing' });
     try {
-      await this.ports.publish(context, lease, stream, attempt.abort.signal);
+      const videoProducerId = await this.ports.publish(
+        context,
+        lease,
+        stream,
+        attempt.abort.signal,
+      );
       if (this.#attempt !== attempt) return;
+      if (videoProducerId) attempt.videoProducerId = videoProducerId;
       clearTimeout(attempt.timer);
       this.#publish({ status: 'sharing' });
     } catch {
@@ -236,7 +255,7 @@ export class ScreenSharePicker {
   }
 
   #showStop(stop: PendingStop) {
-    if (this.#disposed) return;
+    if (this.#disposed || this.#pendingStop !== stop) return;
     if (this.#availability !== 'idle') {
       this.#publish({
         status: this.#availability,
@@ -264,6 +283,7 @@ export class ScreenSharePicker {
       this.#showStop(stop);
       return;
     }
+    if (this.#pendingStop !== stop) return;
     this.#pendingStop = undefined;
     if (!this.#disposed)
       this.#publish({
