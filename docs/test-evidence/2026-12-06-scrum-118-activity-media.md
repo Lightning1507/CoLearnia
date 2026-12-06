@@ -27,3 +27,9 @@ Ca browser/gate cần chạy tại SHA/image tích hợp: MAIN→ACTIVITY A/B (k
 Hai regression bổ sung đều fail trên code trước sửa: enterHelp trùng nhóm làm mic on→off; leaveHelp đã nhận MAIN nhưng publication chờ qua deadline vẫn giữ capture và có thể bật lại. Đã chặn cùng scope trước khi cancel/hold; truyền deadline/token continuation vào publish attempt và thu publication trả trễ. Regression generation mới xác nhận timer/cleanup cũ không dừng mic mới.
 
 Sau sửa: runtime web + MAIN registry **19 file, 441/441 test đạt**; typecheck toàn repo, lint, format, harness và native media smoke đạt. `pnpm check` vẫn chưa đạt: **1.506 unit đạt / một lỗi installer node-fetch như trên**; không bypass hoặc sửa test đó. Build web chạy riêng đạt, còn cảnh báo chunk >500 kB. Lượt review này chưa chạy lại Mongo/native integration hoặc browser/TURN; 20 ca integration ở phần trước là bằng chứng của lượt triển khai trước, không ghi là đã chạy lại trên delta review. Chưa commit/push delta này.
+
+## Review tiếp — delta trên 9b3444d
+
+Regression mới tái hiện thứ tự deadline đã qua nhưng timeout chưa dispatch, publish về MAIN resolve trước và publication.close còn pending. Trước sửa, track.stop chưa chạy vì chỉ ở finally sau close; regression fail đúng điểm này. Đã dừng capture đồng bộ trước abort và trước await close. Fake timer được cho chạy sau đó trong khi close vẫn pending để kiểm đường này; không log audio/credential.
+
+Sau sửa: runtime web + MAIN registry **19 file, 442/442 đạt**; harness, format, lint, typecheck toàn repo, native smoke và build web đạt (còn cảnh báo chunk >500 kB). `pnpm check` vẫn chưa đạt: **1.507 unit đạt / một lỗi installer node-fetch như trên**, giữ nguyên test/gate. Không chạy lại Mongo/native integration hoặc browser/TURN ở delta này; chưa commit/push.

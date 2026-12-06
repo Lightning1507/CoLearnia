@@ -367,3 +367,50 @@ it('bounds a held mic by the activity deadline even without another projection e
     f.dispose();
   }
 });
+
+it('stops an overdue leaveHelp capture before awaiting publication close when the timer has not run', async () => {
+  vi.useFakeTimers();
+  const f = fixture(1000);
+  let complete!: (publication: { close(): Promise<void> }) => void;
+  let releaseClose!: () => void;
+  const closing = new Promise<void>((resolve) => {
+    releaseClose = resolve;
+  });
+  const lateClose = vi.fn(() => closing);
+  try {
+    f.move({ type: 'GROUP', groupId: f.a });
+    await f.devices.start('microphone');
+    f.publish.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+    );
+    f.command.mockImplementationOnce(async (_, input) => {
+      f.move({ type: 'MAIN' });
+      return f.ack(input.requestId);
+    });
+    await f.controls.leaveHelp();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.publish).toHaveBeenCalledTimes(2);
+    // Elapsed monotonic time without dispatching the timeout callback.
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1001);
+    complete({ close: lateClose });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(lateClose).toHaveBeenCalledOnce();
+    expect(f.track.enabled).toBe(false);
+    expect(f.track.stop).toHaveBeenCalled(); // close is deliberately still pending
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(f.track.stop).toHaveBeenCalled();
+    expect(f.capture).toHaveBeenCalledOnce();
+    releaseClose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.devices.getSnapshot().microphone.phase).toBe('off');
+  } finally {
+    releaseClose();
+    await vi.advanceTimersByTimeAsync(0);
+    f.dispose();
+    vi.restoreAllMocks();
+  }
+});

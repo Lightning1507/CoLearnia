@@ -234,6 +234,11 @@ export class DeviceMedia {
         attempt.abort.signal.aborted ||
         (continuation && performance.now() >= continuation.deadline)
       ) {
+        // Capture must stop synchronously: close may never settle, and the
+        // timeout callback cannot stop an attempt once its signal is aborted.
+        attempt.detachEnded?.();
+        track.enabled = false;
+        track.stop();
         attempt.abort.abort();
         try {
           await publication.close();
