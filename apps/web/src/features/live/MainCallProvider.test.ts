@@ -80,6 +80,11 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
     canResume: () => true,
     clear: vi.fn(),
     expand: vi.fn(),
+    subscribeMeetingChat: () => () => {},
+    meetingChatCommand: vi.fn(async () => ({
+      requestId: crypto.randomUUID(),
+      data: { messages: [], nextBefore: null },
+    })),
   } as unknown as MainCall;
   vi.mocked(MainCall).mockImplementation(function () {
     return fake;
@@ -113,7 +118,15 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
     expect(container.querySelector('select')!.textContent).toContain('Bình trong nhóm');
     expect(container.textContent).toContain('Nhóm thảo luận');
     await click('Chat cuộc họp');
-    expect(container.textContent).toContain('Đích gửi: Chưa chọn');
+    expect(container.querySelector('[aria-label="Lịch sử chat"]')?.textContent).toContain(
+      'Chưa có tin nhắn.',
+    );
+    expect(fake.meetingChatCommand).toHaveBeenCalledWith(
+      expect.anything(),
+      'meeting.chat.history',
+      {},
+      expect.any(AbortSignal),
+    );
     await click('Bảng cộng tác');
     expect(container.textContent).toContain('Bảng cộng tác chưa khả dụng');
     await click('Đóng panel');
