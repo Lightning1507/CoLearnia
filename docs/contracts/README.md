@@ -141,7 +141,7 @@ Thống nhất cách đếm code point cho giới hạn text/tên giữa contrac
 
 ## Board: thay đổi nghiệp vụ 02/11/2026
 
-Theo [board](../product/board-collaboration.md), MAIN chỉ overlay LIVE do host hiện hành ở MAIN/hướng dẫn vẽ; deny freeze/resume và file FRAME MAIN cho mọi actor. Nhóm giữ freeze/vẽ/resume theo nguồn riêng. Contract nét phải phân biệt nét thường và nét tự biến mất tại MAIN, gắn author/context/source revision; thời gian/fade chưa chốt. Đổi/dừng nguồn MAIN dọn overlay, đổi host thu quyền cũ và kiểm lại mọi mutation đang chờ. Đây là yêu cầu cho task contract, chưa có schema board đã triển khai.
+Theo [board](../product/board-collaboration.md), MAIN chỉ overlay LIVE do host hiện hành ở MAIN/hướng dẫn vẽ; deny freeze/resume và file FRAME MAIN cho mọi actor. Nhóm giữ freeze/vẽ/resume theo nguồn riêng. Contract nét phải phân biệt nét thường và nét tự biến mất tại MAIN, gắn author/context/source revision; thời gian/fade chưa chốt. Đổi/dừng nguồn MAIN dọn overlay, đổi host thu quyền cũ và kiểm lại mọi mutation đang chờ. [Port FRAME và invalidation](board-frame-port.md) cung cấp DTO review cho M2/M4. Wire contract đồng bộ nét và provider FRAME thuộc các task tích hợp tiếp theo.
 
 ## Ràng buộc nhóm cập nhật ngày 02/11/2026
 

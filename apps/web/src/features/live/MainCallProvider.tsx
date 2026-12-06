@@ -409,7 +409,18 @@ function MainCallHost({
           )}
           participantProjection={state.projection ?? undefined}
           localParticipantId={state.handle.identity.participantId}
-          stageMedia={state.stream ? { call: state.handle, stream: state.stream } : undefined}
+          stageMedia={
+            state.stream
+              ? {
+                  call: state.handle,
+                  stream: state.stream,
+                  boardSource:
+                    state.phase === 'active' && !state.cleanupPending
+                      ? state.stageSource
+                      : undefined,
+                }
+              : undefined
+          }
           {...(state.shareLabel ? { shareLabel: state.shareLabel } : {})}
           controls={<ScreenShareControls picker={state.resources.picker} compact />}
           secondaryControls={

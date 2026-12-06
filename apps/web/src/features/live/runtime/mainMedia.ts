@@ -4,7 +4,7 @@ import {
   mediaTransportCreateAckSchema,
   mediaTransportConnectAckSchema,
 } from '@colearnia/contracts';
-import type { SessionProjection } from '@colearnia/contracts';
+import type { MediaSourceDescriptor, SessionProjection } from '@colearnia/contracts';
 import type { CallIdentity } from './callController';
 import type { MediaSnapshotRuntime } from './mediaSnapshotRuntime';
 import type { SessionProjectionRuntime } from './sessionProjectionRuntime';
@@ -23,6 +23,7 @@ import { DiscussionRuntime } from './discussionRuntime';
 export type MainMediaView = {
   projection: SessionProjection | null;
   stream: MediaStream | undefined;
+  stageSource?: MediaSourceDescriptor | undefined;
   shareLabel: string | undefined;
 };
 
@@ -238,20 +239,39 @@ export async function initializeMainMedia({
   const renderView = () => {
     const snapshot = projection.getSnapshot();
     const accepted = snapshot.status === 'ready' ? snapshot.projection : null;
-    const track = picker.getStream()?.getVideoTracks()[0] ?? media.getScreenTrack();
+    const localTrack = picker.getStream()?.getVideoTracks()[0];
+    const track = localTrack ?? media.getScreenTrack();
     if (track !== stageTrack) {
       stageTrack = track;
       stream = track ? new MediaStream([track]) : undefined;
     }
-    const source = media
-      .getSnapshot()
-      ?.payload.sources.find((item) => item.sourceKind === 'SCREEN');
+    const mediaSnapshot = media.getSnapshot();
+    const source = mediaSnapshot?.payload.sources.find((item) => item.sourceKind === 'SCREEN');
+    const localProducerId = localTrack ? picker.getVideoProducerId() : undefined;
+    const stageSource =
+      track &&
+      accepted &&
+      media.getCameraSnapshot().synchronized &&
+      mediaSnapshot?.policyRevision === accepted.policyRevision &&
+      mediaSnapshot.audienceEpoch === accepted.viewer.audienceEpoch
+        ? localTrack
+          ? mediaSnapshot.payload.ownProducers.find(
+              ({ source }) =>
+                source.producerId === localProducerId &&
+                source.sourceKind === 'SCREEN' &&
+                source.publicationState === 'PUBLISHING',
+            )?.source
+          : mediaSnapshot.payload.sources.find(
+              (item) => item.sourceKind === 'SCREEN' && item.publicationState === 'PUBLISHING',
+            )
+        : undefined;
     const name = accepted?.participants.find(
       (item) => item.participantId === source?.ownerParticipantId,
     )?.displayName;
     onView({
       projection: accepted,
       stream,
+      stageSource,
       shareLabel: source ? `${name ?? 'Thành viên'} đang chia sẻ` : undefined,
     });
   };
