@@ -8,6 +8,7 @@ import { createR2Storage } from './r2-storage.js';
 
 let endpoint: string;
 let stored: Buffer | undefined;
+let storedAttachmentId: string | undefined;
 const uploads = new EventEmitter();
 const server = createServer(async (request, response) => {
   const path = request.url?.split('?')[0];
@@ -39,11 +40,22 @@ const server = createServer(async (request, response) => {
   }
   if (request.method === 'PUT') {
     stored = await buffer(request);
+    const attachmentId = request.headers['x-amz-meta-colearnia-file-id'];
+    storedAttachmentId = typeof attachmentId === 'string' ? attachmentId : undefined;
     response.writeHead(200).end();
   } else if (request.method === 'DELETE') {
     stored = undefined;
     response.writeHead(204).end();
   } else if (stored) {
+    if (request.method === 'HEAD') {
+      response
+        .writeHead(200, {
+          'Content-Length': stored.length,
+          ...(storedAttachmentId && { 'x-amz-meta-colearnia-file-id': storedAttachmentId }),
+        })
+        .end();
+      return;
+    }
     const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? '');
     if (range) {
       const start = Number(range[1]);
@@ -124,6 +136,26 @@ it('uploads a stream, reads the same bytes, and deletes the object using signed 
       code: 'NOT_FOUND',
     });
   } finally {
+    storage.close();
+  }
+});
+
+it('checks attachment identity and byte length using a signed HEAD request', async () => {
+  const storage = fixture();
+  const contents = Buffer.from('fixture object');
+  try {
+    await storage.put('probe', contents, contents.length, undefined, 'fixture-file');
+    await expect(storage.matchesAttachment('probe', 'fixture-file', contents.length)).resolves.toBe(
+      true,
+    );
+    await expect(storage.matchesAttachment('probe', 'different', contents.length)).resolves.toBe(
+      false,
+    );
+    await expect(
+      storage.matchesAttachment('probe', 'fixture-file', contents.length + 1),
+    ).resolves.toBe(false);
+  } finally {
+    await storage.delete('probe');
     storage.close();
   }
 });

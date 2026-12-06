@@ -8,6 +8,7 @@ import {
   sessionLeaveAckSchema,
   sessionSnapshotPartSchema,
 } from '@colearnia/contracts';
+import { createDownloadRegistry } from '../src/files/download-registry.js';
 import {
   setup,
   initializeDatabase,
@@ -139,6 +140,56 @@ it('updates the existing MAIN client before its next media command', async () =>
   await vi.waitFor(() => expect(changes).toHaveLength(2));
   expect(changes[1]).toMatchObject({ policyRevision: 3, projectionSequence: 2 });
   expect(JSON.stringify(changes[1]!.projection)).not.toContain(member.result.participantId);
+});
+
+it('waits for the leaving participant’s runtime download to close and preserves another reader', async () => {
+  const downloads = createDownloadRegistry(4, 4);
+  const f = await setup({
+    productionRuntime: true,
+    closeRuntimeDownloads: downloads.closeSessionResources,
+  });
+  const host = await enter(f);
+  const account = await f.signUp();
+  await f.member(account);
+  const member = await enter(f, account);
+  const register = (binding: typeof member) =>
+    f.registry.withContext(binding.socket.id!, binding.context, (result) => {
+      if (!result.ok) throw new Error('Expected current LIVE authority');
+      const { auth, access, ...runtime } = result.context;
+      return downloads.register({
+        actor: auth,
+        workspaceId: access.workspaceId,
+        channelId: access.channelId,
+        runtime,
+      });
+    });
+  const leaving = await register(member);
+  const remaining = await register(host);
+  const settled = vi.fn();
+  const leave = member.socket
+    .timeout(5000)
+    .emitWithAck('session.leave', {
+      ...member.context,
+      requestId: randomUUID(),
+      expectedPolicyRevision: member.snapshot.policyRevision,
+    })
+    .then(settled)
+    .catch((error: unknown) => error);
+  try {
+    await vi.waitFor(() => expect(leaving.signal.aborted).toBe(true));
+    expect(remaining.signal.aborted).toBe(false);
+    expect(settled).not.toHaveBeenCalled();
+    leaving.release();
+    await leave;
+    expect(settled).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'completed' }) }),
+    );
+  } finally {
+    leaving.release();
+    remaining.release();
+    await leave;
+    await downloads.stop();
+  }
 });
 
 it('hands the host call to another authenticated socket, closes old native media and supports switching back', async () => {
