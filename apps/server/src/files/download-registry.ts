@@ -8,7 +8,7 @@ import type { MessagingRevocationTarget } from '../messaging/ports.js';
 import { UploadError } from './upload-error.js';
 
 type Runtime = Extract<MessagingRevocationTarget, { kind: 'RUNTIME' }>;
-type RuntimeDownload = Pick<Runtime, 'sessionId' | 'epoch' | 'scope'> &
+export type RuntimeDownload = Pick<Runtime, 'sessionId' | 'epoch' | 'scope'> &
   Pick<LiveContext, 'participantId' | 'callGeneration' | 'audienceEpoch' | 'policyRevision'> & {
     requiresHostRole?: true;
   };
@@ -16,7 +16,7 @@ type Scope = {
   actor: AuthenticatedContext;
   workspaceId: string;
   channelId: string;
-  runtime?: RuntimeDownload;
+  runtime?: RuntimeDownload | undefined;
 };
 
 function matches(
@@ -47,7 +47,10 @@ function matches(
   }
 }
 
-function matchesSessionResource({ runtime }: Scope, request: SessionCleanupRequest) {
+export function matchesSessionResource(
+  { runtime }: Pick<Scope, 'runtime'>,
+  request: SessionCleanupRequest,
+) {
   if (!runtime || runtime.sessionId !== request.sessionId || runtime.epoch !== request.epoch)
     return false;
 

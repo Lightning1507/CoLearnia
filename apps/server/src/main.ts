@@ -175,6 +175,7 @@ const attachmentUpload =
     authReady: () => authIndexesReady && workspaceIndexesReady && !stopping,
     poolSize: config.MONGO_MAX_POOL_SIZE,
     env: process.env,
+    resolveMeetingFile: (input, actor) => mainRuntime?.meetingFileGate(input, actor),
   });
 if (attachmentUpload) accessRevocations.bindUploadFence(attachmentUpload.fence);
 const textService: ReturnType<typeof createTextService> | undefined = config.SESSION_SECRET
@@ -431,6 +432,9 @@ async function start() {
                   access: workspaceAccess,
                   barrier: accessRevocations.barrier,
                   media: runtime,
+                  ...(attachmentUpload?.bindMeetingImage && {
+                    bindMeetingImage: attachmentUpload.bindMeetingImage,
+                  }),
                   ...(attachmentUpload?.closeRuntimeDownloads && {
                     closeRuntimeDownloads: attachmentUpload.closeRuntimeDownloads,
                   }),

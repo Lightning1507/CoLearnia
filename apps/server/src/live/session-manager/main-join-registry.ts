@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, randomInt } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import {
+  sameSessionScope,
   authenticatedContextSchema,
   channelAccessStampSchema,
   sessionJoinAckSchema,
@@ -3146,6 +3147,37 @@ export function createMainJoinRegistry(options: {
       );
     },
 
+    meetingChatRecipients(
+      context: import('@colearnia/contracts').LiveContext,
+      privateUsers?: readonly string[],
+    ) {
+      return [...ownerships.values()].flatMap(({ binding, room, participant, transfer }) => {
+        if (
+          room.state.sessionId !== context.sessionId ||
+          room.state.epoch !== context.epoch ||
+          transfer ||
+          !binding.isConnected() ||
+          participant.blocked ||
+          participant.scopeTransitionPending ||
+          !(privateUsers
+            ? privateUsers.includes(participant.auth.userId)
+            : sameSessionScope(participant.scope, context.scope))
+        )
+          return [];
+        return [
+          {
+            socketId: binding.socketId,
+            sessionId: context.sessionId,
+            epoch: context.epoch,
+            callGeneration: participant.callGeneration,
+            audienceEpoch: participant.audienceEpoch,
+            scope: participant.scope,
+            ...(privateUsers && { recipientUserId: participant.auth.userId }),
+          },
+        ];
+      });
+    },
+
     async withContext<T>(
       socketId: string,
       input: Omit<LiveContextRequest, 'auth'>,
@@ -3156,7 +3188,7 @@ export function createMainJoinRegistry(options: {
         share?: HeldShareLease,
         mainBoardPeers?: () => readonly { socketId: string; context: LiveContext }[],
       ) => T,
-      mode?: 'BOARD_PREVIEW',
+      mode?: 'BOARD_PREVIEW' | 'BOUNDED_MEETING_WRITE',
     ): Promise<T> {
       const owner = [...ownerships.values()].find((value) => value.binding.socketId === socketId);
       if (!owner || owner.transfer) return use({ ok: false, errorCode: 'CONFLICT' });
@@ -3258,7 +3290,11 @@ export function createMainJoinRegistry(options: {
                 }
               : undefined,
           );
-          if (result && typeof (result as { then?: unknown }).then === 'function')
+          if (
+            mode !== 'BOUNDED_MEETING_WRITE' &&
+            result &&
+            typeof (result as { then?: unknown }).then === 'function'
+          )
             throw new TypeError('Context use must be synchronous');
           return result;
         },
