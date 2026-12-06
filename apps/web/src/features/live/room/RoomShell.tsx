@@ -15,6 +15,8 @@ import { CameraTiles, MeetingTiles } from './CameraTiles';
 import { observeStageVideoContentRect } from './stageVideoContentRect';
 import type { StageVideoContentRect } from './stageVideoContentRect';
 import { StageCanvasOverlay } from '../board/StageCanvasOverlay';
+import type { MainBoardView } from '../board/MainBoardDrawingLayer';
+import type { MainBoardTransport } from '../board/useMainBoard';
 
 const statusLabels: Record<CallSnapshot['status'], string> = {
   idle: 'Chưa tham gia cuộc gọi',
@@ -27,6 +29,7 @@ type RoomShellProps = {
   sessionId: CallIdentity['sessionId'] | undefined;
   useWorkspaceWidth?: boolean;
   stage?: ReactNode;
+  boardTransport?: MainBoardTransport;
   stageMedia?:
     | {
         call: CallHandle;
@@ -62,10 +65,12 @@ function StageVideo({
   stream,
   onContentRect,
   boardKey,
+  board,
 }: {
   stream: MediaStream;
   onContentRect: RoomShellProps['onStageVideoContentRect'];
   boardKey: string | undefined;
+  board: MainBoardView | undefined;
 }) {
   const video = useRef<HTMLVideoElement>(null);
 
@@ -95,7 +100,9 @@ function StageVideo({
         muted
         playsInline
       />
-      {boardKey && <StageCanvasOverlay key={boardKey} video={video} stream={stream} />}
+      {boardKey && board && (
+        <StageCanvasOverlay key={boardKey} video={video} stream={stream} board={board} />
+      )}
     </div>
   );
 }
@@ -106,6 +113,7 @@ export function RoomShell({
   useWorkspaceWidth = false,
   stage,
   stageMedia,
+  boardTransport,
   onStageVideoContentRect,
   sidePanel,
   controls,
@@ -201,7 +209,8 @@ export function RoomShell({
   const identity = roomCall?.identity;
   const source = stageMedia?.boardSource;
   const projection = participantProjection;
-  const boardKey =
+  const board: MainBoardView | undefined =
+    boardTransport &&
     stream &&
     identity &&
     source?.sourceKind === 'SCREEN' &&
@@ -212,24 +221,36 @@ export function RoomShell({
     projection.viewer.callGeneration === identity.callGeneration &&
     projection.viewer.participantId === identity.participantId &&
     projection.viewer.scope.type === 'MAIN' &&
-    projection.phase === 'GUIDANCE' &&
-    projection.viewer.role === 'HOST' &&
-    projection.hostParticipantId === identity.participantId &&
-    projection.permissions.readBoard &&
-    projection.permissions.drawBoard
-      ? JSON.stringify([
-          identity.sessionId,
-          identity.epoch,
-          identity.callGeneration,
-          identity.participantId,
-          projection.viewer.audienceEpoch,
-          source.sourceId,
-          source.sourceGeneration,
-          source.sourceRevision,
-          source.producerId,
-          stream.id,
-        ])
+    projection.permissions.readBoard
+      ? {
+          transport: boardTransport,
+          projection,
+          source: {
+            sourceId: source.sourceId,
+            sourceGeneration: source.sourceGeneration,
+            sourceRevision: source.sourceRevision,
+            scope: { type: 'MAIN' },
+          },
+          canDraw:
+            projection.phase === 'GUIDANCE' &&
+            projection.viewer.role === 'HOST' &&
+            projection.hostParticipantId === identity.participantId &&
+            projection.permissions.drawBoard,
+        }
       : undefined;
+  const boardKey =
+    board &&
+    JSON.stringify([
+      identity?.sessionId,
+      identity?.epoch,
+      identity?.callGeneration,
+      projection?.policyRevision,
+      projection?.viewer.audienceEpoch,
+      source?.sourceId,
+      source?.sourceGeneration,
+      source?.sourceRevision,
+      stream?.id,
+    ]);
   const meetingTiles = meetingLayout && roomCall?.status === 'active' && (
     <MeetingTiles
       snapshot={cameras}
@@ -290,6 +311,7 @@ export function RoomShell({
                         stream={stream}
                         onContentRect={onStageVideoContentRect}
                         boardKey={boardKey}
+                        board={board}
                       />
                     ) : roomCall?.status === 'active' ? (
                       <CameraTiles snapshot={cameras} participantNames={participantNames} />

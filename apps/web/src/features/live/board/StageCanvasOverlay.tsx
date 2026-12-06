@@ -3,13 +3,17 @@ import type { RefObject } from 'react';
 import { observeStageVideoContentRect } from '../room/stageVideoContentRect';
 import type { StageVideoContentRect } from '../room/stageVideoContentRect';
 import { attachLocalBoard } from './localBoard';
+import { MainBoardDrawingLayer } from './MainBoardDrawingLayer';
+import type { MainBoardView } from './MainBoardDrawingLayer';
 
 export function StageCanvasOverlay({
   video,
   stream,
+  board,
 }: {
   video: RefObject<HTMLVideoElement | null>;
   stream: MediaStream;
+  board?: MainBoardView | undefined;
 }) {
   const [rect, setRect] = useState<StageVideoContentRect | null>(null);
   const [ready, setReady] = useState(false);
@@ -46,6 +50,8 @@ export function StageCanvasOverlay({
       track.removeEventListener('ended', reset);
     };
   }, [video, stream]);
+
+  if (ready && board) return <MainBoardDrawingLayer rect={rect} {...board} />;
 
   return ready ? (
     <LocalDrawingLayer rect={rect} />

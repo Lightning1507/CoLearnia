@@ -407,6 +407,7 @@ function MainCallHost({
             ]) ?? [],
           )}
           participantProjection={state.projection ?? undefined}
+          boardTransport={call}
           localParticipantId={state.handle.identity.participantId}
           stageMedia={
             state.stream

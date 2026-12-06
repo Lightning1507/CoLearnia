@@ -25,3 +25,4 @@ export * from './activity-lifecycle.js';
 export * from './private-channel-access.js';
 export * from './host-controls.js';
 export * from './board.js';
+export * from './main-board.js';

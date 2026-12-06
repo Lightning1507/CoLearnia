@@ -6,7 +6,7 @@ import {
   sessionEndedEventSchema,
   sessionTransferredEventSchema,
 } from '@colearnia/contracts';
-import type { AuthenticatedData, SessionProjection } from '@colearnia/contracts';
+import type { AuthenticatedData, MainBoardCommand, SessionProjection } from '@colearnia/contracts';
 import { authApi } from '../../auth/session';
 import type { CallControllerOwner, CallIdentity, CallHandle } from './callController';
 import type { LobbyDevicePreferences } from '../lobby/LobbyDeviceCheck';
@@ -103,6 +103,21 @@ export class MainCall {
   constructor(private readonly owner: CallControllerOwner) {}
   getSnapshot = () => this.#state;
   canResume = () => Boolean(this.#joined);
+  requestBoard = async (input: MainBoardCommand, signal: AbortSignal): Promise<unknown> => {
+    const socket = this.#socket;
+    signal.throwIfAborted();
+    if (!socket?.connected || this.#state.phase !== 'active') throw new MainCallError('CONFLICT');
+    if (input.kind === 'PREVIEW')
+      return socket.volatile.timeout(500).emitWithAck('board.main.command', input);
+    return mainCommand(socket, 'board.main.command', input, signal);
+  };
+  subscribeBoard = (listener: (packet: unknown) => void) => {
+    const socket = this.#socket;
+    socket?.on('board.main.changed', listener);
+    return () => {
+      socket?.off('board.main.changed', listener);
+    };
+  };
   inspectAudio = async () => ({
     phase: this.#state.phase,
     playback: this.owner.getAudioDiagnostics(),

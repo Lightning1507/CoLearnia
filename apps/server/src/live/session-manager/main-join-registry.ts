@@ -33,6 +33,7 @@ import type {
   AuthenticatedContext,
   ChannelAccessStamp,
   CommonErrorCode,
+  LiveContext,
   LiveContextRequest,
   LiveContextResult,
   SessionSnapshotPart,
@@ -3124,7 +3125,9 @@ export function createMainJoinRegistry(options: {
         router?: MediaTypes.Router,
         policy?: SessionPolicyInput,
         share?: HeldShareLease,
+        mainBoardPeers?: () => readonly { socketId: string; context: LiveContext }[],
       ) => T,
+      mode?: 'BOARD_PREVIEW',
     ): Promise<T> {
       const owner = [...ownerships.values()].find((value) => value.binding.socketId === socketId);
       if (!owner || owner.transfer) return use({ ok: false, errorCode: 'CONFLICT' });
@@ -3144,12 +3147,23 @@ export function createMainJoinRegistry(options: {
           )
             return use({ ok: false, errorCode: 'CONFLICT' });
           usable(owner.room);
-          await refreshPeers(owner.room, held);
-          const current = await authority(
-            owner.participant.auth,
-            { workspaceId: owner.room.state.workspaceId, channelId: owner.room.state.channelId },
-            held,
-          );
+          const participant = owner.participant;
+          if (mode !== 'BOARD_PREVIEW') await refreshPeers(owner.room, held);
+          const current =
+            mode === 'BOARD_PREVIEW'
+              ? {
+                  auth: participant.auth,
+                  access: participant.currentAccess,
+                  displayName: participant.displayName,
+                }
+              : await authority(
+                  participant.auth,
+                  {
+                    workspaceId: owner.room.state.workspaceId,
+                    channelId: owner.room.state.channelId,
+                  },
+                  held,
+                );
           usable(owner.room);
           fencePeers(owner.room, held);
           const policy = policyInput(owner, current);
@@ -3184,6 +3198,34 @@ export function createMainJoinRegistry(options: {
                     assertHeld: () =>
                       held.assertHeld({ workspaceId: owner.room.state.workspaceId }),
                   },
+                }
+              : undefined,
+            resolved.ok
+              ? () => {
+                  held.assertHeld({ workspaceId: owner.room.state.workspaceId });
+                  const peers: { socketId: string; context: LiveContext }[] = [];
+                  for (const peer of ownerships.values()) {
+                    if (
+                      peer.room !== owner.room ||
+                      peer.transfer ||
+                      peer.reconnect ||
+                      !peer.binding.isConnected()
+                    )
+                      continue;
+                    const p = peer.participant;
+                    const peerContext = resolveSessionPolicyContext({
+                      ...policy,
+                      request: {
+                        ...policy.request,
+                        auth: p.auth,
+                        callGeneration: p.callGeneration,
+                      },
+                      access: p.currentAccess,
+                    });
+                    if (peerContext.ok && peerContext.context.scope.type === 'MAIN')
+                      peers.push({ socketId: peer.binding.socketId, context: peerContext.context });
+                  }
+                  return peers;
                 }
               : undefined,
           );
