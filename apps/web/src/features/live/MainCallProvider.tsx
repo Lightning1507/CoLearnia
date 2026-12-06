@@ -17,6 +17,7 @@ import { MeetingChatPanel } from './room/MeetingChatPanel';
 import { RoomShell } from './room/RoomShell';
 import { ScreenShareControls } from './share/ScreenShareControls';
 import { DeviceMediaControls } from './room/DeviceMediaControls';
+import { RoomAudioControls } from './room/RoomAudioControls';
 import { useWorkspaceTheme } from '../workspaces/workspace-appearance';
 import { WorkspaceIcon } from '../workspaces/WorkspaceIcon';
 import { CallDockRegistration, MeetingNavigation } from '../workspaces/meeting-navigation';
@@ -123,6 +124,7 @@ export function MainCallProvider({
           </div>
           <MainCallHost
             call={call}
+            owner={owner}
             navigationOpen={navigationOpen}
             onOpenNavigation={() => setNavigationOpen(true)}
             dock={dock}
@@ -138,12 +140,14 @@ export function MainCallProvider({
 
 function MainCallHost({
   call,
+  owner,
   navigationOpen,
   onOpenNavigation,
   dock,
   onReturnToWorkspace,
 }: {
   call: MainCall;
+  owner: CallControllerOwner;
   navigationOpen: boolean;
   onOpenNavigation: () => void;
   dock: HTMLDivElement | null;
@@ -366,6 +370,14 @@ function MainCallHost({
           channelName={target.channelName}
           sessionId={state.handle.identity.sessionId}
           devices={state.resources.devices}
+          volumeControls={
+            <RoomAudioControls
+              owner={owner}
+              identity={state.handle.identity}
+              projection={state.projection}
+              commands={state.resources.discussion}
+            />
+          }
           header={{
             navigation: (
               <button

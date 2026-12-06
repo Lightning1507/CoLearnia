@@ -144,6 +144,10 @@ function fixture(duration = 60_000) {
     command,
     controls,
     projection,
+    reenterDevices: () =>
+      devices.subscribe(() =>
+        devices.updateContext(binding?.cursor ?? null, false, transitions.getMicrophoneToken()),
+      ),
     move,
     ack,
     dispose,
@@ -160,6 +164,27 @@ function fixture(duration = 60_000) {
   };
 }
 afterEach(() => vi.useRealTimers());
+
+it('reserves the help token before a synchronous device/media subscriber re-enters context update', async () => {
+  const f = fixture();
+  const unsubscribe = f.reenterDevices();
+  try {
+    await f.devices.start('microphone');
+    f.command.mockImplementation(async (_, input) => {
+      expect(f.track.enabled).toBe(false);
+      expect(f.track.stop).not.toHaveBeenCalled();
+      f.move({ type: 'GROUP', groupId: f.a });
+      return f.ack(input.requestId);
+    });
+    await f.controls.enterHelp(f.a);
+    await vi.waitFor(() => expect(f.devices.getSnapshot().microphone.phase).toBe('on'));
+    expect(f.capture).toHaveBeenCalledOnce();
+    expect(f.track.stop).not.toHaveBeenCalled();
+  } finally {
+    unsubscribe();
+    f.dispose();
+  }
+});
 
 it('moves an explicitly enabled host mic MAIN → help A → B → MAIN using one capture and accepted grants', async () => {
   const f = fixture();
