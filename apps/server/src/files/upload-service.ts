@@ -123,7 +123,10 @@ export function createUploadService(options: {
   async function inScope<T>(
     slot: Slot,
     signal: AbortSignal,
-    work: (scope: Pick<Document, 'authorization' | 'scope' | 'workspaceId'>) => Promise<T>,
+    work: (
+      scope: Pick<Document, 'authorization' | 'scope' | 'workspaceId'>,
+      minimumRevision: number,
+    ) => Promise<T>,
   ) {
     if (slot.meeting) {
       const { destination } = slot.meeting;
@@ -156,24 +159,27 @@ export function createUploadService(options: {
           () => budget.queryMs,
         );
         signal.throwIfAborted();
-        return work({
-          workspaceId: objectId(current.workspaceId),
-          scope: {
-            conversationId: id,
-            channelId: objectId(slot.channelId),
-            meetingStamp: meetingFileStamp(context),
+        return work(
+          {
+            workspaceId: objectId(current.workspaceId),
+            scope: {
+              conversationId: id,
+              channelId: objectId(slot.channelId),
+              meetingStamp: meetingFileStamp(context),
+            },
+            authorization: {
+              memberships: [
+                {
+                  membershipId: objectId(current.membershipId),
+                  incarnation: current.membershipIncarnation,
+                  revision: current.membershipRevision,
+                },
+              ],
+              channel: { channelId: objectId(slot.channelId), revision: current.channelRevision },
+            },
           },
-          authorization: {
-            memberships: [
-              {
-                membershipId: objectId(current.membershipId),
-                incarnation: current.membershipIncarnation,
-                revision: current.membershipRevision,
-              },
-            ],
-            channel: { channelId: objectId(slot.channelId), revision: current.channelRevision },
-          },
-        });
+          current.channelRevision,
+        );
       });
     }
     if (!slot.workspaceId) {
@@ -217,20 +223,23 @@ export function createUploadService(options: {
           .lean();
         if (!conversation) throw new UploadError('NOT_FOUND');
         signal.throwIfAborted();
-        return work({
-          workspaceId: objectId(workspaceId),
-          scope: { conversationId: conversation._id, channelId: objectId(slot.channelId) },
-          authorization: {
-            memberships: [
-              {
-                membershipId: objectId(current.membershipId),
-                incarnation: current.membershipIncarnation,
-                revision: current.membershipRevision,
-              },
-            ],
-            channel: { channelId: objectId(slot.channelId), revision: current.channelRevision },
+        return work(
+          {
+            workspaceId: objectId(workspaceId),
+            scope: { conversationId: conversation._id, channelId: objectId(slot.channelId) },
+            authorization: {
+              memberships: [
+                {
+                  membershipId: objectId(current.membershipId),
+                  incarnation: current.membershipIncarnation,
+                  revision: current.membershipRevision,
+                },
+              ],
+              channel: { channelId: objectId(slot.channelId), revision: current.channelRevision },
+            },
           },
-        });
+          current.privateGrantRevision ?? current.channelRevision,
+        );
       },
       { noWait: true, signal },
     );
@@ -251,6 +260,7 @@ export function createUploadService(options: {
     row: Document,
     scope: Pick<Document, 'authorization' | 'scope' | 'workspaceId'>,
     actor: AuthenticatedContext,
+    minimumRevision: number,
   ) {
     if (
       !row.workspaceId.equals(scope.workspaceId) ||
@@ -266,7 +276,8 @@ export function createUploadService(options: {
       !before.membershipId.equals(now.membershipId) ||
       before.incarnation !== now.incarnation ||
       before.revision !== now.revision ||
-      row.authorization.channel.revision !== scope.authorization.channel.revision
+      row.authorization.channel.revision < minimumRevision ||
+      row.authorization.channel.revision > scope.authorization.channel.revision
     )
       throw new UploadError('CONFLICT', 'Quyền hoặc phiên upload đã thay đổi.');
   }
@@ -341,10 +352,10 @@ export function createUploadService(options: {
 
   function status(route: Route, signal: AbortSignal) {
     return admit(route, 0, signal, (slot, deadline) =>
-      inScope(slot, deadline, async (scope) => {
+      inScope(slot, deadline, async (scope, minimumRevision) => {
         const row = await lookup(route);
         if (!row) throw new UploadError('NOT_FOUND');
-        checkScope(row, scope, route.actor);
+        checkScope(row, scope, route.actor, minimumRevision);
         return receipt(row);
       }),
     );
@@ -352,10 +363,10 @@ export function createUploadService(options: {
 
   function upload(route: Route, input: UploadInput, requestBytes: number) {
     return admit(route, requestBytes, input.signal, async (slot, signal) => {
-      const reserved = await inScope(slot, signal, async (scope) => {
+      const reserved = await inScope(slot, signal, async (scope, minimumRevision) => {
         const prior = await lookup(route);
         if (prior) {
-          checkScope(prior, scope, route.actor);
+          checkScope(prior, scope, route.actor, minimumRevision);
           if (prior.expectedBytes !== input.byteSize || prior.expectedSha256 !== input.sha256)
             throw new UploadError('CONFLICT', 'Mã upload đã dùng cho nội dung khác.');
           return { receipt: receipt(prior) } as const;
@@ -420,8 +431,8 @@ export function createUploadService(options: {
         checkUploadClaim(claim, metadata.mimeType);
         if (slot.meeting && !meetingChatImageMimeSchema.safeParse(metadata.mimeType).success)
           throw new UploadError('UNSUPPORTED_MEDIA_TYPE');
-        await inScope(slot, signal, async (scope) => {
-          checkScope(row, scope, route.actor);
+        await inScope(slot, signal, async (scope, minimumRevision) => {
+          checkScope(row, scope, route.actor, minimumRevision);
           checkIntentDate(row.uploadId);
           const write = await files().updateOne(
             { ...unfinished, objectState: 'NONE' },
@@ -446,8 +457,8 @@ export function createUploadService(options: {
           concern,
         );
         if (stored.matchedCount !== 1) throw new UploadError('CONFLICT');
-        return await inScope(slot, signal, async (scope) => {
-          checkScope(row, scope, route.actor);
+        return await inScope(slot, signal, async (scope, minimumRevision) => {
+          checkScope(row, scope, route.actor, minimumRevision);
           checkIntentDate(row.uploadId);
           const finalized = await files().findOneAndUpdate(
             { ...unfinished, objectState: 'STORED' },
@@ -626,7 +637,10 @@ export function createUploadService(options: {
       'authorization.memberships.0.incarnation': accessNow.membershipIncarnation,
       'authorization.memberships.0.revision': accessNow.membershipRevision,
       'authorization.channel.channelId': objectId(input.channelId),
-      'authorization.channel.revision': accessNow.channelRevision,
+      'authorization.channel.revision':
+        accessNow.privateGrantRevision === undefined
+          ? accessNow.channelRevision
+          : { $gte: accessNow.privateGrantRevision, $lte: accessNow.channelRevision },
       purpose: 'ATTACHMENT' as const,
       storageBucket: bucket,
       state: 'STAGED' as const,

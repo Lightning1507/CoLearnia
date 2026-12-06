@@ -284,6 +284,105 @@ describe('ACTIVITY runtime registry', () => {
     };
     return { ...f, start, state };
   }
+  it('mounts help with private group policy, voluntary MAIN return and announcement timeout', async () => {
+    const f = await prepared();
+    await f.registry.activity(f.host, 'start', f.start);
+    const activity = (await f.state()).groups.find((g) => g.mode === 'ACTIVITY')!;
+    await expect(
+      f.registry.hostControl(f.member, 'help.enter', {
+        ...(await f.command()),
+        payload: { groupId: activity.groupId },
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await f.registry.hostControl(f.host, 'help.enter', {
+      ...(await f.command(f.host)),
+      payload: { groupId: activity.groupId },
+    });
+    expect((await f.state()).viewer.scope).toMatchObject({
+      type: 'GROUP',
+      groupId: activity.groupId,
+    });
+    const denied = f.registry.hostControl(f.host, 'announcement.start', {
+      ...(await f.command(f.host)),
+      payload: {},
+    });
+    await expect(denied).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(
+      await f.registry.hostControl(f.host, 'help.leave', {
+        ...(await f.command(f.host)),
+        payload: {},
+      }),
+    ).toMatchObject({ data: { status: 'completed', result: { microphone: 'preserve' } } });
+    expect((await f.state()).viewer.scope.type).toBe('MAIN');
+    const started = await f.registry.hostControl(f.host, 'announcement.start', {
+      ...(await f.command(f.host)),
+      payload: {},
+    });
+    expect(started).toMatchObject({
+      data: {
+        status: 'completed',
+        result: { announcement: { participantId: expect.any(String) } },
+      },
+    });
+    f.advance(30_001);
+    await f.registry.sweepExpired();
+    // Access the server-held view; this fixture deliberately negotiates v1 projection.
+    await f.registry.withContext(
+      f.host.socketId,
+      { ...f.context, callGeneration: 1 },
+      (resolved, _router, policy) => {
+        expect(resolved.ok).toBe(true);
+        expect(policy!.session.announcement).toBeNull();
+      },
+    );
+  });
+
+  it('finishes ACTIVITY expiry while a voluntary help leave is pending', async () => {
+    const f = await prepared();
+    await f.registry.activity(f.host, 'start', f.start);
+    const originalHost = (await f.state()).hostParticipantId;
+    const groupId = (await f.state()).groups.find((g) => g.mode === 'ACTIVITY')!.groupId;
+    await f.registry.hostControl(f.host, 'help.enter', {
+      ...(await f.command(f.host)),
+      payload: { groupId },
+    });
+    f.board.mockImplementation(async (r) => ({
+      ...cleanupAck(r),
+      outcome: {
+        permissionRevoked: false,
+        pendingInvalidated: false,
+        cleanupPending: true,
+        errorCode: 'DEPENDENCY_UNAVAILABLE',
+        retryable: true,
+      },
+    }));
+    const leave = { ...(await f.command(f.host)), payload: {} };
+    expect(await f.registry.hostControl(f.host, 'help.leave', leave)).toMatchObject({
+      data: { status: 'pending' },
+    });
+    await f.registry.sweepExpired();
+    await f.registry.withContext(f.member.socketId, f.context, (resolved, _router, policy) => {
+      expect(resolved.ok).toBe(true);
+      expect(policy!.session.hostParticipantId).toBe(originalHost);
+    });
+    f.advance(60_000);
+    await expect(
+      f.registry.resync(f.host, {
+        ...f.context,
+        callGeneration: 1,
+        requestId: randomUUID(),
+        payload: {},
+      }),
+    ).rejects.toMatchObject({ code: 'DEPENDENCY_UNAVAILABLE' });
+    f.board.mockImplementation(async (r) => cleanupAck(r));
+    await f.registry.sweepExpired();
+    expect((await f.state()).phase).toBe('GUIDANCE');
+    expect((await f.state()).viewer.scope.type).toBe('MAIN');
+    expect(await f.registry.hostControl(f.host, 'help.leave', leave)).toMatchObject({
+      error: { code: 'CONFLICT' },
+    });
+  });
+
   it('elects a host from a started ACTIVITY without replacing the active round or assignment', async () => {
     const f = await prepared();
     await f.registry.activity(f.host, 'start', f.start);

@@ -1,3 +1,4 @@
+import { PrivateChannelAccess } from './PrivateChannelAccess';
 import { WorkspaceAdministration } from '../workspaces/WorkspaceAdministration';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -58,6 +59,7 @@ export function ChannelWorkspace({
   const location = useLocation();
   const { channelId } = useParams();
   const [manage, setManage] = useState(false);
+  const [accessChannel, setAccessChannel] = useState<ChannelSummary>();
   const [pickerOpened, setPickerOpened] = useState(false);
   const picker = useInfiniteQuery({ ...workspaceListOptions(userId), enabled: pickerOpened });
   const [searchProjection, setSearchProjection] = useState<{
@@ -450,6 +452,17 @@ export function ChannelWorkspace({
               <p role="alert">Chưa cập nhật được danh sách quản trị.</p>
             )}
             {management.isSuccess && managed.length === 0 && <p>Chưa có kênh trong trang này.</p>}
+            {accessChannel && (
+              <PrivateChannelAccess
+                key={`${userId}:${expiresAt}:${workspace.id}:${accessChannel.id}`}
+                workspaceId={workspace.id}
+                channelId={accessChannel.id}
+                channelName={accessChannel.name}
+                userId={userId}
+                expiresAt={expiresAt}
+                onClose={() => setAccessChannel(undefined)}
+              />
+            )}
             <ul className="channel-management-list">
               {managed.map((row) => (
                 <li key={row.id}>
@@ -459,6 +472,11 @@ export function ChannelWorkspace({
                       {row.type} · {row.accessMode === 'PRIVATE' ? 'Riêng tư' : 'Toàn Workspace'}
                     </p>
                   </div>
+                  {row.accessMode === 'PRIVATE' && (
+                    <button type="button" onClick={() => setAccessChannel(row)}>
+                      Quản lý quyền truy cập
+                    </button>
+                  )}
                   {'canReadContent' in row && row.canReadContent === true ? (
                     <span>Có quyền truy cập nội dung</span>
                   ) : (

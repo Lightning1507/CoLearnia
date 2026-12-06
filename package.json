@@ -27,6 +27,7 @@
     "test:watch": "vitest",
     "test:database": "pnpm --filter @colearnia/contracts build && vitest run --config vitest.database.config.ts",
     "check": "pnpm check:harness && pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "check:prepush": "pnpm check && pnpm audit --audit-level=high",
     "check:harness": "node --test scripts/check-harness.test.mjs scripts/architecture.test.mjs && node scripts/check-harness.mjs",
     "infra:up": "docker compose up -d --wait mongo && docker compose run --rm mongo-init",
     "infra:down": "docker compose down",

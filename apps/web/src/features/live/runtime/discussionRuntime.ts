@@ -3,7 +3,13 @@ import {
   discussionCreateInputSchema,
   discussionGroupInputSchema,
   discussionCloseAllInputSchema,
+  hostTransferInputSchema,
+  hostTransferAckSchema,
+  sessionEligibilityInputSchema,
+  sessionEligibilityAckSchema,
+  sessionControlBudget,
 } from '@colearnia/contracts';
+import type { SessionEligibilityAck } from '@colearnia/contracts';
 import type { SessionProjectionRuntime } from './sessionProjectionRuntime';
 
 type Event =
@@ -11,14 +17,32 @@ type Event =
   | 'discussion.join'
   | 'discussion.leave'
   | 'discussion.close'
-  | 'discussion.closeAll';
+  | 'discussion.closeAll'
+  | 'host.transfer';
 type Input =
   | ReturnType<typeof discussionCreateInputSchema.parse>
   | ReturnType<typeof discussionGroupInputSchema.parse>
-  | ReturnType<typeof discussionCloseAllInputSchema.parse>;
+  | ReturnType<typeof discussionCloseAllInputSchema.parse>
+  | ReturnType<typeof hostTransferInputSchema.parse>;
+type EligibilityInput = ReturnType<typeof sessionEligibilityInputSchema.parse>;
+type EligibilityResult = Extract<SessionEligibilityAck, { data: unknown }>['data']['result'];
+function boundedAck(packet: unknown) {
+  if (
+    new TextEncoder().encode(JSON.stringify(packet)).byteLength >
+    sessionControlBudget.maxControlBytes
+  )
+    throw new Error('Control ACK exceeds budget');
+  return packet;
+}
+export type EligibilityState = Readonly<{
+  phase: 'idle' | 'loading' | 'ready' | 'error';
+  result?: EligibilityResult;
+  message?: string;
+}>;
 type State = Readonly<{
   phase: 'idle' | 'sending' | 'pending' | 'unknown' | 'error';
   message?: string;
+  event?: Event;
 }>;
 
 // Commands use the existing call socket. ACKs are outcomes, not a media grant.
@@ -26,11 +50,140 @@ export class DiscussionRuntime {
   #state: State = { phase: 'idle' };
   #listeners = new Set<() => void>();
   #intent: { event: Event; input: Input } | undefined;
+  #eligibility: EligibilityState = { phase: 'idle' };
+  #eligibilityListeners = new Set<() => void>();
+  #read: object | undefined;
+  #lastReadKey: string | null = null;
+  #contextKey: string | null;
+  #closed = false;
   constructor(
-    private readonly projection: Pick<SessionProjectionRuntime, 'getSnapshot' | 'resync'>,
-    private readonly command: (event: Event, input: Input) => Promise<unknown>,
+    private readonly projection: Pick<
+      SessionProjectionRuntime,
+      'getSnapshot' | 'resync' | 'subscribe'
+    >,
+    private readonly command: (
+      event: Event | 'session.eligibility',
+      input: Input | EligibilityInput,
+    ) => Promise<unknown>,
     private readonly signal: AbortSignal,
-  ) {}
+  ) {
+    this.#contextKey = this.#key();
+    this.#closed = projection.getSnapshot().status === 'closed';
+    if (signal.aborted || this.#closed) return;
+    const unsubscribe = projection.subscribe(() => {
+      // Syncing/error and closed all have a null cursor. Terminal status must
+      // retire the intent even when the binding key itself did not change.
+      if (projection.getSnapshot().status === 'closed') {
+        if (this.#closed) return;
+        this.#closed = true;
+        this.#contextKey = null;
+        this.#intent = undefined;
+        this.#clearEligibility();
+        this.#set({ phase: 'error', message: 'Kết nối cuộc gọi này đã kết thúc.' });
+        return;
+      }
+      const key = this.#key();
+      if (key === this.#contextKey) return;
+      this.#contextKey = key;
+      this.#clearEligibility();
+    });
+    signal.addEventListener(
+      'abort',
+      () => {
+        unsubscribe();
+        this.#closed = true;
+        this.#intent = undefined;
+        this.#clearEligibility();
+        this.#listeners.clear();
+        this.#eligibilityListeners.clear();
+      },
+      { once: true },
+    );
+  }
+  #key() {
+    const state = this.projection.getSnapshot();
+    const c = state.status === 'ready' ? state.cursor : null;
+    return c
+      ? JSON.stringify([
+          c.sessionId,
+          c.epoch,
+          c.participantId,
+          c.callGeneration,
+          c.audienceEpoch,
+          c.scope,
+          c.policyRevision,
+        ])
+      : null;
+  }
+  getEligibility = () => this.#eligibility;
+  subscribeEligibility = (listener: () => void) => {
+    this.#eligibilityListeners.add(listener);
+    return () => {
+      this.#eligibilityListeners.delete(listener);
+    };
+  };
+  #setEligibility(state: EligibilityState) {
+    this.#eligibility = state;
+    for (const listener of this.#eligibilityListeners) listener();
+  }
+  #clearEligibility() {
+    this.#read = undefined;
+    // Invalidation discards both the data and its read marker. Automatic
+    // resync may return to the same revision and still needs one fresh read.
+    this.#lastReadKey = null;
+    this.#setEligibility({ phase: 'idle' });
+  }
+  ensureEligibility = async () => {
+    if (this.#closed || this.signal.aborted) return;
+    const key = this.#key();
+    if (!key || key === this.#lastReadKey) return;
+    await this.refreshEligibility();
+  };
+  resync = () => {
+    if (this.#closed || this.signal.aborted) return;
+    // Explicit user refresh admits one new eligibility read even when the
+    // accepted policy revision is unchanged. A failed read still cannot poll.
+    this.#lastReadKey = null;
+    this.projection.resync();
+  };
+  refreshEligibility = async () => {
+    const key = this.#key();
+    const cursor = this.projection.getSnapshot().cursor;
+    if (this.#closed || this.signal.aborted || !key || !cursor || this.#read) return;
+    this.#lastReadKey = key;
+    const read = {};
+    this.#read = read;
+    this.#setEligibility({ phase: 'loading' });
+    if (this.#closed || this.signal.aborted || this.#read !== read || key !== this.#key()) return;
+    const { sessionId, epoch, callGeneration } = cursor;
+    const input = sessionEligibilityInputSchema.parse({
+      requestId: crypto.randomUUID(),
+      sessionId,
+      epoch,
+      callGeneration,
+      payload: {},
+    });
+    try {
+      const raw = await this.command('session.eligibility', input);
+      if (this.signal.aborted || this.#read !== read || key !== this.#key()) return;
+      const ack = sessionEligibilityAckSchema.parse(boundedAck(raw));
+      if (ack.requestId !== input.requestId) throw new Error('Wrong eligibility request');
+      if ('error' in ack || ack.data.result.policyRevision !== cursor.policyRevision) {
+        this.#setEligibility({
+          phase: 'error',
+          message: 'Danh sách hoặc quyền đã thay đổi. Tải lại danh sách để chọn lại.',
+        });
+      } else this.#setEligibility({ phase: 'ready', result: ack.data.result });
+    } catch {
+      if (!this.signal.aborted && this.#read === read && key === this.#key())
+        this.#setEligibility({
+          phase: 'error',
+          message: 'Chưa tải được danh sách người đang tham gia. Hãy thử lại.',
+        });
+    } finally {
+      if (this.#read === read) this.#read = undefined;
+    }
+  };
   getSnapshot = () => this.#state;
   subscribe = (listener: () => void) => {
     this.#listeners.add(listener);
@@ -43,11 +196,19 @@ export class DiscussionRuntime {
     this.#state = state;
     for (const listener of this.#listeners) listener();
   }
-  async run(event: Event, payload: object) {
-    if (this.signal.aborted || this.#intent) return;
+  async run(event: Event, payload: object, expectedPolicyRevision?: number) {
+    if (this.#closed || this.signal.aborted || this.#intent) return;
     const snapshot = this.projection.getSnapshot();
     if (snapshot.status !== 'ready' || !snapshot.cursor) return;
     const cursor = snapshot.cursor;
+    if (expectedPolicyRevision !== undefined && cursor.policyRevision !== expectedPolicyRevision) {
+      this.#set({
+        phase: 'error',
+        message: 'Danh sách đã cũ. Tải lại và chọn lại người tham gia.',
+      });
+      this.projection.resync();
+      return;
+    }
     const input = {
       requestId: crypto.randomUUID(),
       sessionId: cursor.sessionId,
@@ -57,11 +218,13 @@ export class DiscussionRuntime {
       payload,
     };
     const parsed = (
-      event === 'discussion.create'
-        ? discussionCreateInputSchema
-        : event === 'discussion.closeAll'
-          ? discussionCloseAllInputSchema
-          : discussionGroupInputSchema
+      event === 'host.transfer'
+        ? hostTransferInputSchema
+        : event === 'discussion.create'
+          ? discussionCreateInputSchema
+          : event === 'discussion.closeAll'
+            ? discussionCloseAllInputSchema
+            : discussionGroupInputSchema
     ).safeParse(input);
     if (!parsed.success) {
       this.#set({ phase: 'error', message: 'Kiểm tra tên, mục đích và danh sách thành viên.' });
@@ -72,22 +235,34 @@ export class DiscussionRuntime {
   }
   retry = async () => {
     const intent = this.#intent;
-    if (!intent || this.signal.aborted || this.#state.phase === 'sending') return;
-    this.#set({ phase: 'sending' });
+    if (!intent || this.#closed || this.signal.aborted || this.#state.phase === 'sending') return;
+    this.#set({ phase: 'sending', event: intent.event });
+    if (this.#closed || this.signal.aborted || this.#intent !== intent) return;
     try {
-      const ack = discussionCommandAckSchema.parse(await this.command(intent.event, intent.input));
-      if (this.signal.aborted || this.#intent !== intent) return;
+      const raw = await this.command(intent.event, intent.input);
+      if (this.#closed || this.signal.aborted || this.#intent !== intent) return;
+      const ack = (
+        intent.event === 'host.transfer' ? hostTransferAckSchema : discussionCommandAckSchema
+      ).parse(boundedAck(raw));
       if (ack.requestId !== intent.input.requestId) throw new Error('Wrong discussion request');
       if ('error' in ack) {
         this.#intent = undefined;
+        this.#clearEligibility();
         this.#set({
           phase: 'error',
-          message: 'Trạng thái hoặc quyền nhóm đã thay đổi. Hãy kiểm tra lại nhóm.',
+          message:
+            ack.error.code === 'CONFLICT' || ack.error.code === 'FORBIDDEN'
+              ? 'Trạng thái, người được chọn hoặc quyền đã thay đổi. Tải lại và chọn lại trước khi gửi.'
+              : 'Không thể thực hiện yêu cầu lúc này. Hãy đồng bộ và thử lại.',
         });
       } else if (ack.data.status === 'pending') {
         this.#set({
           phase: 'pending',
-          message: 'Đang xử lý yêu cầu nhóm. Hãy kiểm tra lại trước khi thao tác tiếp.',
+          event: intent.event,
+          message:
+            intent.event === 'host.transfer'
+              ? 'Đang xác nhận chuyển host. Chưa cấp quyền mới; hãy kiểm tra lại yêu cầu.'
+              : 'Đang xử lý yêu cầu nhóm. Hãy kiểm tra lại trước khi thao tác tiếp.',
         });
       } else {
         this.#intent = undefined;
@@ -103,6 +278,7 @@ export class DiscussionRuntime {
       if (!this.signal.aborted && this.#intent === intent) {
         this.#set({
           phase: 'unknown',
+          event: intent.event,
           message: 'Chưa xác nhận kết quả. Kiểm tra lại cùng yêu cầu.',
         });
         this.projection.resync();

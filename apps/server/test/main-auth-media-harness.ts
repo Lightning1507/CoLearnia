@@ -1,3 +1,5 @@
+import { createPrivateAccessService } from '../src/workspaces/private-access-service.js';
+import { channelCollectionValidators } from '../src/workspaces/channel-models.js';
 import { createInvitationJoinService } from '../src/workspaces/invitation-join-service.js';
 import { createInvitationJoinRouter } from '../src/workspaces/invitation-join-routes.js';
 import { createInvitationService } from '../src/workspaces/invitation-service.js';
@@ -18,6 +20,7 @@ export {
 export { Types } from 'mongoose';
 export { activityDraftAckSchema } from '@colearnia/contracts';
 export { activityLifecycleAckSchema, sessionResyncAckSchema } from '@colearnia/contracts';
+export { hostControlsAckSchema } from '@colearnia/contracts';
 export { sessionProjectionSchema, sessionSnapshotPartSchema } from '@colearnia/contracts';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -180,6 +183,7 @@ export async function setup(
     >;
     text?: boolean;
     members?: boolean;
+    privateAccess?: boolean;
     heartbeatMs?: number;
     now?: () => number;
     invitations?: InvitationKeys;
@@ -245,6 +249,16 @@ export async function setup(
         cursorSecret: config.SESSION_SECRET!,
       })
     : undefined;
+  const privateAccess = options.privateAccess
+    ? createPrivateAccessService({
+        database,
+        coordinator,
+        access,
+        revocations,
+        indexesReady: () => true,
+        cursorSecret: config.SESSION_SECRET!,
+      })
+    : undefined;
   const invitations = options.invitations
     ? createInvitationService({
         database,
@@ -271,6 +285,7 @@ export async function setup(
         createChannelCreator(creation),
         members,
         invitations,
+        privateAccess,
       )
     : undefined;
   const textHandler = {
@@ -561,6 +576,15 @@ export async function setup(
     });
     await invitationJoins!.start();
   }
+  if (privateAccess) {
+    await database.connection.db!.command({
+      collMod: 'channelAccessGrants',
+      validator: channelCollectionValidators.channelAccessGrants,
+      validationLevel: 'strict',
+      validationAction: 'error',
+    });
+    await privateAccess.start();
+  }
   if (members) {
     await database.connection.db!.command({
       collMod: 'memberships',
@@ -575,6 +599,7 @@ export async function setup(
   const clients: ClientSocket[] = [];
   disposers.push(async () => {
     members?.stop();
+    privateAccess?.stop();
     release?.();
     for (const socket of clients) socket.disconnect();
     textService?.stop();
@@ -715,6 +740,7 @@ export async function setup(
   };
   return {
     members,
+    privateAccess,
     whenDisconnected(client: ClientSocket) {
       const socket = io.sockets.sockets.get(client.id!)!;
       return new Promise<string>((resolve) =>

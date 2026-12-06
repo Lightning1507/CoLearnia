@@ -1,5 +1,7 @@
 # Contracts
 
+**Host hỗ trợ/announcement (SCRUM-131):** [lệnh, audience, timeout và bàn giao M3](host-controls.md).
+
 **Host tạm/hoàn quyền (SCRUM-126):** [disconnect, chuỗi kế vị, authority và cleanup](host-succession.md); dùng lifecycle/CAS chung với chuyển host chính thức.
 
 Link mời Workspace: [quản trị link, preview/auth/accept và receipt rejoin](workspace-invitations.md) — SCRUM-100/101.
@@ -19,6 +21,8 @@ Link mời Workspace: [quản trị link, preview/auth/accept và receipt rejoin
 **Worker failure (SCRUM-91):** [đích Router, end lifecycle và restart](worker-failure.md); thông báo runtime nội bộ, readiness và binder registry.
 
 **Trạng thái participant (SCRUM-142):** [mic/camera và chỉ báo nói phía browser](participant-media-status.md); selector theo context, cùng audio graph và giới hạn nghiệm thu.
+
+**PRIVATE access (SCRUM-103):** [API/grant receipt, durable deny và consumer watermark](private-channel-access.md); [preflight/runbook](../runbooks/private-channel-access.md).
 
 ## Quy ước áp dụng chung
 
@@ -78,6 +82,8 @@ Nguồn nghiệp vụ: [messaging](../product/messaging.md); nguồn scope: CHAT
 ## Contracts group modes và countdown v2.3
 
 [DISCUSSION lifecycle (SCRUM-127)](discussion-lifecycle.md) mô tả command tạo/vào/rời/đóng nhóm, read model eligibility, replay và wiring cleanup tại entry LIVE.
+
+[RoomShell controls (SCRUM-120)](room-shell-controls.md) nối picker LIVE xuyên scope, UI DISCUSSION/host và slot Chat/HostInbox/Board theo context hiện hành.
 
 Nguồn: [group modes](../product/group-modes.md). Create cần tên/mục đích/member IDs và kiểm quyền/phase/roster rồi tạo ngay; không host approve/reject. Payload không tự cấp ACTIVITY, membership hoặc share. group.leave chỉ chuyển actor, không assign người khác.
 

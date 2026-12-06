@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
 import type { SessionProjection } from '@colearnia/contracts';
 import { participantMediaState } from '../runtime/participantMedia';
 import type { ParticipantMediaSnapshot, ParticipantMediaState } from '../runtime/participantMedia';
@@ -221,7 +222,7 @@ function MeetingTile({
       data-pinned={pinned}
       data-video={videoVisible}
       data-speaking={mediaState?.speaking === 'speaking'}
-      aria-label={mediaState?.speaking === 'speaking' ? name + ' · Đang nói' : undefined}
+      aria-label={mediaState?.speaking === 'speaking' ? name + ' · Đang nói' : name}
     >
       {track && (
         <CameraVideo track={track} onPlaying={reportPlaying} visible={videoVisible} local={local} />
@@ -232,8 +233,10 @@ function MeetingTile({
         </div>
       )}
       <div className="meeting-tile-label">
-        <strong>{name}</strong>
-        {local && <span>Bạn</span>}
+        <div className="meeting-tile-name">
+          <strong title={name}>{name}</strong>
+          {local && <span>Bạn</span>}
+        </div>
         {!videoVisible && <small>{cameraStatus(camera, synchronized, playing)}</small>}
       </div>
       {onPin && (
@@ -276,21 +279,23 @@ export function MeetingTiles({
     projection.viewer.scope.mode === 'DISCUSSION' &&
     snapshot.synchronized
   ) {
-    // Membership metadata deliberately excludes MAIN participants. Add only the
-    // current host whose MAIN camera is present in the accepted media snapshot.
-    const host = snapshot.cameras.find(
-      ({ source }) =>
-        source.scope.type === 'MAIN' && source.ownerParticipantId === projection.hostParticipantId,
-    );
+    // The DISCUSSION roster excludes MAIN participants. Add only the current
+    // host when their MAIN camera or microphone appears in accepted media.
     const hostId = projection.hostParticipantId;
+    const hostCamera = snapshot.cameras.some(
+      ({ source }) => source.scope.type === 'MAIN' && source.ownerParticipantId === hostId,
+    );
     const hostMic =
       hostId &&
       participantMedia &&
       participantMediaState(participantMedia, hostId, projection).microphone !== 'unknown';
-    if (hostId && (host || hostMic) && !names.has(hostId)) names.set(hostId, 'Host');
+    if (hostId && (hostCamera || hostMic) && !names.has(hostId)) names.set(hostId, 'Host');
   }
   const roster = [...names];
-  const hasPin = !shared && roster.some(([id]) => id === pinned);
+  const hasPin = pinned !== undefined && names.has(pinned);
+  if (pinned !== undefined && !hasPin) setPinned(undefined);
+  const secondaryCount = roster.length - 1;
+  const pinRows = secondaryCount < 4 ? secondaryCount : Math.ceil(secondaryCount / 2);
   return (
     <section
       aria-label="Hình ảnh người tham gia"
@@ -298,6 +303,7 @@ export function MeetingTiles({
       data-count={roster.length}
       data-share={shared}
       data-has-pin={hasPin}
+      style={hasPin ? ({ '--meeting-pin-rows': Math.max(1, pinRows) } as CSSProperties) : undefined}
     >
       {roster.length === 0 && <p role="status">Đang đồng bộ người tham gia…</p>}
       {roster.map(([id, name]) => {
@@ -319,11 +325,7 @@ export function MeetingTiles({
             synchronized={snapshot.synchronized}
             track={track}
             pinned={hasPin && id === pinned}
-            onPin={
-              !shared && roster.length > 1
-                ? () => setPinned(id === pinned ? undefined : id)
-                : undefined
-            }
+            onPin={roster.length > 1 ? () => setPinned(id === pinned ? undefined : id) : undefined}
           />
         );
       })}
