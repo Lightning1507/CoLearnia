@@ -44,6 +44,12 @@ Chưa kiểm: mic/loa người thật, trình duyệt khác Chrome, native autop
 
 ## Chạy lại và bàn giao
 
+### Review PR #205 — Consumer ready
+
+Trên nền `3e14f4c` + delta working tree: xác nhận lỗi P2 nối audio trước ready ACK và bổ sung gate `local.binding.ready && !local.binding.paused`. Regression mới đã đỏ trước sửa ở cả MAIN/GROUP, xanh sau sửa: chưa nối khi ACK pending, nối một lần khi ACK hợp lệ, không nối khi ACK sai Consumer, detach khi pause, callback ready cũ không ghi đè snapshot pause mới và resume không nhân output. Dùng request ID snapshot riêng trong ca hồi quy để mô phỏng đúng các lượt resync khác nhau.
+
+Sau sửa: 22 file audio/live/component đạt 290/290; web typecheck, ESLint gần thay đổi và native media smoke đạt. `pnpm test:browser:audio` chạy lại đạt với hai Chromium/ba tài khoản và PCM qua native media; không thay giới hạn mic/loa thật/TURN đã ghi ở trên. Integration DISCUSSION/ACTIVITY đạt 3/3; `pnpm build` đạt (còn cảnh báo chunk). `pnpm check` qua harness/format/lint/typecheck, 1559 test đạt và một test media-installer còn lỗi thiếu node-fetch trong fixture Windows như trước. Không sửa/skip gate hoặc test TEXT WriteConflict của CI trong delta này. Container Mongo test riêng đã dừng. Chưa commit/push delta này.
+
 ```powershell
 $env:COLEARNIA_DB_TEST_PORT = '<cổng Mongo replica set test riêng>'
 pnpm test:browser:audio

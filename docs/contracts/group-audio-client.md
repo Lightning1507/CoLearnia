@@ -18,6 +18,8 @@ Gain nghe là `0.7 × master × speaker × bus × announcementFactor` với limi
 
 ## Preference và UI
 
+Audio output chỉ nối khi binding Consumer hiện hành đã `ready: true` và `paused: false`, ngoài điều kiện Producer `PUBLISHING`. `receiveMainSource` giữ track ngoài graph trong khi chờ ready ACK hợp lệ; snapshot mới hơn vẫn có thể giữ Consumer paused và ACK cũ không được ghi đè trạng thái đó. Khi binding bị pause, tháo output ngay; khi resume hợp lệ, nối lại đúng một output với preference cũ. Quy tắc dùng chung cho MAIN và GROUP, không dựa vào việc server đang tạm ngừng RTP để thay gate playback phía client.
+
 `audioPreferences({userId, workspaceId})` lưu localStorage phiên bản v1; mỗi speaker dùng public `participantId`, không dùng Producer ID. Vì projection chưa công bố ánh xạ user của người nói, không hứa giữ lựa chọn qua một LiveSession tạo participant khác. Không thêm internal auth/media object vào roster hoặc storage.
 
 Chỉ nhận volume hữu hạn 0..1 và mute boolean; tối đa 128 speaker cùng bốn mức master/bus, dữ liệu đọc tối đa 32KiB. Lỗi/quota/storage bị chặn trở về mặc định hoặc giữ lựa chọn trong RAM, không khóa UI. Không lưu token, cookie, credential hay nội dung âm thanh.

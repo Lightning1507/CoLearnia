@@ -217,6 +217,8 @@ export class MediaSnapshotRuntime {
         !context ||
         !source ||
         !track ||
+        !local.binding.ready ||
+        local.binding.paused ||
         source.ownerParticipantId === this.identity.participantId ||
         (source.sourceKind !== 'MIC' && source.sourceKind !== 'SCREEN_AUDIO') ||
         source.publicationState !== 'PUBLISHING' ||

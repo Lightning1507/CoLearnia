@@ -85,10 +85,11 @@ async function apply(
   runtime: MediaSnapshotRuntime,
   payload: MediaSourcesSnapshot['payload'],
   options: Partial<typeof descriptor> = {},
+  id = requestId,
 ) {
-  const request = runtime.begin(requestId)!;
-  request.acceptAck(ack(options));
-  request.acceptPart(part(payload, options));
+  const request = runtime.begin(id)!;
+  request.acceptAck(ack(options, id));
+  request.acceptPart(part(payload, { ...options, requestId: id }));
   const result = await request.result;
   expect(result.status).toBe('applied');
   if (result.status !== 'applied') throw new Error('Missing snapshot');
@@ -96,6 +97,50 @@ async function apply(
 }
 
 describe('SCRUM-67 media snapshot runtime', () => {
+  it.each(['MAIN', 'GROUP'] as const)(
+    'waits for ready acknowledgement before audio output in %s and detaches a paused binding',
+    async (type) => {
+      const scope = type === 'MAIN' ? { type } : { type, groupId: uuid(95) };
+      const source = { ...mic, scope };
+      const detach = vi.fn();
+      const audio = { attach: vi.fn<AudioGraph['attach']>(() => detach), route: vi.fn() };
+      const lifetime = new AbortController();
+      const runtime = new MediaSnapshotRuntime(context, lifetime.signal, audio);
+      runtime.updateContext({ ...context, scope });
+      const snapshot = await apply(runtime, { ...empty, sources: [source] });
+      const waiting = { ...binding, ready: false, paused: true };
+      const handle = {
+        attach: vi.fn(),
+        close: vi.fn(),
+        audioTrack: { id: 'track' } as MediaStreamTrack,
+      };
+      expect(runtime.attachConsumer(snapshot, waiting, handle)).toBe(true);
+      expect(audio.attach).not.toHaveBeenCalled();
+      expect(runtime.confirmConsumerReady(snapshot, waiting, handle)).toBe(true);
+      expect(audio.attach).toHaveBeenCalledOnce();
+      runtime.refreshLocalMedia();
+      expect(audio.attach).toHaveBeenCalledOnce();
+      await apply(
+        runtime,
+        { ...empty, sources: [source], ownConsumers: [{ ...binding, paused: true }] },
+        { mediaSequence: 13 },
+        uuid(96),
+      );
+      expect(detach).toHaveBeenCalledOnce();
+      // A late ready callback must not overwrite a newer paused snapshot.
+      runtime.confirmConsumerReady(snapshot, waiting, handle);
+      expect(audio.attach).toHaveBeenCalledOnce();
+      await apply(
+        runtime,
+        { ...empty, sources: [source], ownConsumers: [binding] },
+        { mediaSequence: 14 },
+        uuid(97),
+      );
+      expect(audio.attach).toHaveBeenCalledTimes(2);
+      lifetime.abort();
+      expect(detach).toHaveBeenCalledTimes(2);
+    },
+  );
   it('clears announcement on disconnect, host/help change and ACTIVITY, ignoring old calls', () => {
     const audio = { attach: vi.fn<AudioGraph['attach']>(() => vi.fn()), setAnnouncement: vi.fn() };
     const runtime = new MediaSnapshotRuntime(context, new AbortController().signal, audio);
