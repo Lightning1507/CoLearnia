@@ -90,3 +90,15 @@ cho ref dùng chung. M3 cần review stage/resize và kiểm media thật. Số 
 chính xác và byte ở overlay là cấu hình local để đo. Wire format, quota FRAME
 và thời gian/fade của nét tạm chờ review; chưa đăng ký socket event, storage
 provider hoặc freeze runtime trong SCRUM-133.
+
+## Quyết định thu ref trong SCRUM-111
+
+`resolveBoardFrameRetirement` tại `apps/server/src/files/board-frame-retirement.ts`
+đối chiếu context, nguồn, owner, intent, frame và ref với trạng thái đã lưu.
+Invalidation cũ cho intent chưa công bố trả `CONFLICT` nếu publish đã thắng.
+Cold invalidation cho frame đã công bố cần xác nhận context đã hết hiệu lực.
+Kết quả chỉ rút đúng ref. Provider phải đối soát các ref còn lại trước khi dọn byte.
+
+Phần này chạy ở mức unit. Bước gọi helper phải dùng trạng thái đọc trong cùng
+transaction hoặc gate với publish. Nối upload/bind/download và adapter thu quyền
+cần resolver intent/source thật của SCRUM-135.
