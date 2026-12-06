@@ -1009,6 +1009,7 @@ it('PRIVATE revoke aborts an active object writer through the bound upload fence
         });
       },
       delete: remove,
+      matchesAttachment: async () => false,
     },
     'fixture-private-writer',
     false,

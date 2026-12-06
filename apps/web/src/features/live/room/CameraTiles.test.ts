@@ -47,7 +47,7 @@ it.each(['allowed', 'unsynchronized', 'activity', 'main', 'other host', 'private
       }),
     );
     expect(html.includes('<video')).toBe(scenario === 'allowed');
-    expect(html.includes('<strong>Host</strong>')).toBe(scenario === 'allowed');
+    expect(html.includes('>Host</strong>')).toBe(scenario === 'allowed');
   },
 );
 
@@ -81,7 +81,7 @@ it('keeps a speaking MAIN host tile in DISCUSSION when only the authorized mic i
       },
     }),
   );
-  expect(html).toContain('<strong>Host</strong>');
+  expect(html).toContain('>Host</strong>');
   expect(html).toContain('data-speaking="true"');
   expect(html).not.toContain('<video');
 });

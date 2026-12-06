@@ -1,0 +1,1045 @@
+{
+  "scope": "Two local clients; same physical camera and microphone; real MAIN SFU; silent RTP is not audible-speech acceptance",
+  "samples": [
+    {
+      "at": "2026-12-05T11:25:30.257Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469930255.105,
+              "bytes": 58958,
+              "packets": 872,
+              "totalSamplesReceived": 836640,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 72.349991,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 165.378014,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 164.140205,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:31.264Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469931262.612,
+              "bytes": 62266,
+              "packets": 922,
+              "totalSamplesReceived": 884640,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 73.35689,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 166.385008,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 165.147203,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:32.272Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469932270.619,
+              "bytes": 65761,
+              "packets": 973,
+              "totalSamplesReceived": 933120,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 74.364694,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 167.392754,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 166.154942,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:33.277Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469933276.636,
+              "bytes": 69132,
+              "packets": 1023,
+              "totalSamplesReceived": 981600,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 75.370482,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 168.398485,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 167.160668,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:34.284Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469934283.385,
+              "bytes": 72487,
+              "packets": 1073,
+              "totalSamplesReceived": 1030080,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 76.376789,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 169.404789,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 168.166973,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:35.291Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469935289.177,
+              "bytes": 76024,
+              "packets": 1123,
+              "totalSamplesReceived": 1078080,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 77.384169,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 170.412183,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 169.174372,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:36.299Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469936296.873,
+              "bytes": 79608,
+              "packets": 1174,
+              "totalSamplesReceived": 1126560,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 78.39164,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 171.419641,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 170.181824,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:37.304Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469937302.561,
+              "bytes": 83437,
+              "packets": 1224,
+              "totalSamplesReceived": 1175040,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 79.39651,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 172.424511,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 171.186694,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:38.312Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469938309.924,
+              "bytes": 87114,
+              "packets": 1274,
+              "totalSamplesReceived": 1223040,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 80.404587,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 173.432601,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 172.19479,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:39.317Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469939316.992,
+              "bytes": 90866,
+              "packets": 1325,
+              "totalSamplesReceived": 1271520,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 81.410406,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 174.438421,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 173.200608,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:40.321Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469940320.729,
+              "bytes": 94477,
+              "packets": 1375,
+              "totalSamplesReceived": 1319520,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 82.414279,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 175.442329,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 174.204512,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:41.327Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469941325.759,
+              "bytes": 98295,
+              "packets": 1425,
+              "totalSamplesReceived": 1368000,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 83.420035,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 176.448058,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 175.210247,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:42.335Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469942332.522,
+              "bytes": 102071,
+              "packets": 1476,
+              "totalSamplesReceived": 1416000,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 84.427492,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 177.455504,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 176.21769,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:43.341Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469943340.072,
+              "bytes": 105758,
+              "packets": 1526,
+              "totalSamplesReceived": 1464480,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 85.433907,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 178.461911,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 177.224094,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:44.350Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469944348.25,
+              "bytes": 109602,
+              "packets": 1576,
+              "totalSamplesReceived": 1512960,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 86.442763,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 179.47082,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 178.233003,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:45.359Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469945357.563,
+              "bytes": 113555,
+              "packets": 1627,
+              "totalSamplesReceived": 1561440,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 87.45204,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 180.480041,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 179.242223,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:46.363Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469946362.531,
+              "bytes": 117535,
+              "packets": 1677,
+              "totalSamplesReceived": 1609920,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 88.456177,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 181.484185,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 180.246371,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:47.369Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469947368.416,
+              "bytes": 121529,
+              "packets": 1727,
+              "totalSamplesReceived": 1657920,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 89.462348,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 182.490358,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 181.252543,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:48.373Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469948372.648,
+              "bytes": 125550,
+              "packets": 1778,
+              "totalSamplesReceived": 1706400,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 90.465913,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 183.493918,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 182.256105,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    },
+    {
+      "at": "2026-12-05T11:25:49.378Z",
+      "created": 12,
+      "stopped": 3,
+      "mediaRequests": 1,
+      "peers": [
+        {
+          "index": 10,
+          "connectionState": "connected",
+          "audio": []
+        },
+        {
+          "index": 11,
+          "connectionState": "connected",
+          "audio": [
+            {
+              "type": "inbound-rtp",
+              "kind": "audio",
+              "ssrc": 683374526,
+              "timestamp": 1796469949377.075,
+              "bytes": 129573,
+              "packets": 1828,
+              "totalSamplesReceived": 1754400,
+              "totalAudioEnergy": 0,
+              "concealedSamples": 0,
+              "silentConcealedSamples": 0
+            }
+          ]
+        }
+      ],
+      "videoBindings": [
+        {
+          "binding": 1,
+          "currentTime": 91.470676,
+          "width": 1044,
+          "height": 960
+        },
+        {
+          "binding": 2,
+          "currentTime": 184.498685,
+          "width": 640,
+          "height": 480
+        },
+        {
+          "binding": 3,
+          "currentTime": 183.260872,
+          "width": 640,
+          "height": 480
+        }
+      ],
+      "tileCount": 2
+    }
+  ]
+}
