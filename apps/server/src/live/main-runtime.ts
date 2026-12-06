@@ -22,7 +22,7 @@ import { createMainAuthority } from './session-manager/main-authority.js';
 import { MainJoinError } from './session-manager/main-join-registry.js';
 import { createSessionRepository } from './session-manager/session-repository.js';
 import { createMainTicketRouter } from './session-manager/main-ticket-routes.js';
-import { createMainArtifactGuard } from './session-manager/main-artifact-guard.js';
+import { createMainArtifactCloser } from './session-manager/main-artifact-guard.js';
 import { attachMainJoinSocket } from './session-manager/main-join-signaling.js';
 import { attachMainReconnectSocket } from './session-manager/main-reconnect-signaling.js';
 import { attachSessionEndSocket } from './session-manager/session-end-signaling.js';
@@ -113,7 +113,7 @@ export function createMainRuntime(options: {
     },
   });
   const sync = createMediaSourceSync({ withContext, transports, media: sources });
-  const verifyBoardArtifacts = createMainArtifactGuard(options.database, 'board');
+  const closeBoardArtifacts = createMainArtifactCloser(options.database, 'board');
   const cleanup = {
     media: {
       revoke(request: SessionCleanupRequest): SessionCleanupResult {
@@ -130,10 +130,10 @@ export function createMainRuntime(options: {
         };
       },
     },
-    messaging: createMainArtifactGuard(options.database, 'messaging'),
+    messaging: createMainArtifactCloser(options.database, 'messaging'),
     async board(request: SessionCleanupRequest) {
       const [verified] = await Promise.all([
-        verifyBoardArtifacts(request),
+        closeBoardArtifacts(request),
         options.closeRuntimeDownloads?.(request),
       ]);
       return verified;

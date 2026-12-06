@@ -7,6 +7,8 @@ import {
   createMeetingArtifactSweeper,
   meetingArtifactIndexes,
 } from '../src/files/meeting-artifact-sweeper.js';
+import { createMainArtifactCloser } from '../src/live/session-manager/main-artifact-guard.js';
+import { createStaleSessionArtifactReconciler } from '../src/files/stale-session-artifacts.js';
 import { testReplicaUri } from './replica-uri.js';
 
 const name = 'colearnia_test_artifact_sweep_' + randomUUID().replaceAll('-', '');
@@ -160,4 +162,93 @@ it('retains live frames, recording bytes, current history and files referenced o
   ).toBe(4);
   expect(await messages.findOne({ _id: external._id })).not.toBeNull();
   expect(f.reportFailure).toHaveBeenCalled();
+});
+
+it('closes one group and purges it after retention while the session and another group stay active', async () => {
+  const f = await fixture();
+  const files = f.db.collection('files');
+  const chats = f.db.collection('conversations');
+  const messages = f.db.collection('messages');
+  await f.db
+    .collection('liveSessions')
+    .updateOne({ _id: f.session._id }, { $set: { status: 'ACTIVE' } });
+  const groupId = randomUUID();
+  const frame = {
+    ...f.frame,
+    state: 'READY',
+    cleanupAfter: null,
+    scope: { ...f.frame.scope, groupId },
+  };
+  const other = {
+    ...frame,
+    _id: new Types.ObjectId(),
+    storageKey: randomUUID(),
+    scope: { ...frame.scope, groupId: randomUUID() },
+  };
+  const chat = {
+    ...f.chat,
+    kind: 'GROUP',
+    closedAt: null,
+    purgeAt: null,
+    scope: { ...f.chat.scope, groupId },
+  };
+  const privateChat = { ...f.chat, _id: new Types.ObjectId(), closedAt: null, purgeAt: null };
+  await files.insertMany([frame, other, f.image]);
+  await chats.insertMany([chat, privateChat]);
+  await messages.insertOne(f.message);
+  const request = {
+    operationId: randomUUID(),
+    transitionToken: randomUUID(),
+    sessionId: f.session._id.toHexString(),
+    epoch: f.session.epoch,
+    reason: 'SCOPE_CLOSED',
+    target: { type: 'SCOPE', scope: { type: 'GROUP', groupId } },
+  } as const;
+  const messaging = createMainArtifactCloser(database, 'messaging');
+  const board = createMainArtifactCloser(database, 'board');
+  for (const close of [messaging, board])
+    expect((await close(request)).outcome.permissionRevoked).toBe(true);
+  const closed = await chats.findOne({ _id: chat._id });
+  expect(closed?.purgeAt.getTime() - closed?.closedAt.getTime()).toBe(86400000);
+  await messaging(request);
+  expect((await chats.findOne({ _id: chat._id }))?.purgeAt).toEqual(closed?.purgeAt);
+  await f.sweeper.sweep(new Date(closed!.closedAt.getTime() + 1000));
+  expect(f.remove.mock.calls.map(([key]) => key)).toEqual([frame.storageKey]);
+  expect(await messages.findOne({ _id: f.message._id })).not.toBeNull();
+  for (let i = 0; i < 8; i++) await f.sweeper.sweep(closed!.purgeAt);
+  expect(f.remove.mock.calls.map(([key]) => key)).toEqual([frame.storageKey, f.image.storageKey]);
+  expect(await chats.findOne({ _id: chat._id })).toBeNull();
+  expect(await files.findOne({ _id: other._id })).toMatchObject({ state: 'READY' });
+  expect(await chats.findOne({ _id: privateChat._id })).toMatchObject({ closedAt: null });
+});
+
+it('picks up the original purge deadline repaired by the cold reconciler', async () => {
+  const f = await fixture();
+  const conversations = f.db.collection('conversations');
+  const id = f.chat._id;
+  const closedAt = new Date();
+  const purgeAt = new Date(closedAt.getTime() + 86_400_000);
+  await conversations.insertOne({ ...f.chat, closedAt, purgeAt: null });
+
+  const reconcile = createStaleSessionArtifactReconciler(database);
+  const input = {
+    sessionId: f.session._id.toHexString(),
+    workspaceId: f.session.workspaceId.toHexString(),
+    channelId: f.session.channelId.toHexString(),
+    epoch: f.session.epoch,
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await expect(reconcile(input, AbortSignal.timeout(5_000))).resolves.toMatchObject({
+      permissionRevoked: true,
+    });
+    expect(await conversations.findOne({ _id: id })).toMatchObject({ closedAt, purgeAt });
+  }
+
+  const before = new Date(purgeAt.getTime() - 1);
+  for (let attempt = 0; attempt < 8; attempt++) await f.sweeper.sweep(before);
+  expect(await conversations.findOne({ _id: id })).not.toBeNull();
+  for (let attempt = 0; attempt < 8 && (await conversations.findOne({ _id: id })); attempt++) {
+    await f.sweeper.sweep(purgeAt);
+  }
+  expect(await conversations.findOne({ _id: id })).toBeNull();
 });
