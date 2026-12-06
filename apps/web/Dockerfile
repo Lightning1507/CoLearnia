@@ -7,6 +7,7 @@ COPY apps/server/package.json apps/server/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 COPY scripts/prepare.mjs scripts/prepare.mjs
+COPY patches/ patches/
 RUN pnpm install --frozen-lockfile --ignore-scripts
 COPY . .
 RUN pnpm --filter @colearnia/contracts build && pnpm --filter @colearnia/web build

@@ -1,5 +1,7 @@
 # Contracts
 
+**Host hỗ trợ/announcement (SCRUM-131):** [lệnh, audience, timeout và bàn giao M3](host-controls.md).
+
 **Host tạm/hoàn quyền (SCRUM-126):** [disconnect, chuỗi kế vị, authority và cleanup](host-succession.md); dùng lifecycle/CAS chung với chuyển host chính thức.
 
 Link mời Workspace: [quản trị link, preview/auth/accept và receipt rejoin](workspace-invitations.md) — SCRUM-100/101.
@@ -19,6 +21,8 @@ Link mời Workspace: [quản trị link, preview/auth/accept và receipt rejoin
 **Worker failure (SCRUM-91):** [đích Router, end lifecycle và restart](worker-failure.md); thông báo runtime nội bộ, readiness và binder registry.
 
 **Trạng thái participant (SCRUM-142):** [mic/camera và chỉ báo nói phía browser](participant-media-status.md); selector theo context, cùng audio graph và giới hạn nghiệm thu.
+
+**PRIVATE access (SCRUM-103):** [API/grant receipt, durable deny và consumer watermark](private-channel-access.md); [preflight/runbook](../runbooks/private-channel-access.md).
 
 ## Quy ước áp dụng chung
 

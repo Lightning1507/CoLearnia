@@ -40,6 +40,7 @@ export type PolicyGroup = {
 );
 
 export type SessionPolicyState = {
+  announcement?: import('@colearnia/contracts').Announcement | null;
   sessionId: string;
   workspaceId: string;
   channelId: string;
@@ -309,6 +310,26 @@ export function projectSessionFor(input: SessionPolicyInput) {
       phase: input.session.phase,
       round: input.session.round ? { ...input.session.round } : null,
       serverTime: new Date(input.nowMs).toISOString(),
+      ...(input.projectionVersion === 2
+        ? {
+            hostControl: {
+              helpingGroupId: input.session.helpingGroupId,
+              announcement:
+                context.scope.type === 'GROUP' && context.scope.mode === 'ACTIVITY'
+                  ? null
+                  : input.session.announcement &&
+                      input.session.announcement.participantId === context.host?.participantId &&
+                      input.session.participants.get(input.session.announcement.participantId)
+                        ?.callGeneration === input.session.announcement.callGeneration &&
+                      input.session.participants.get(input.session.announcement.participantId)
+                        ?.scope.type === 'MAIN' &&
+                      input.session.helpingGroupId === null &&
+                      unexpired(input.session.announcement.deadline, input.nowMs)
+                    ? { ...input.session.announcement }
+                    : null,
+            },
+          }
+        : {}),
       policyRevision: context.policyRevision,
       hostParticipantId: context.host?.participantId ?? null,
       viewer: {

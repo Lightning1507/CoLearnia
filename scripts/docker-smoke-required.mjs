@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 export function affectsDeployment(path) {
   return (
@@ -17,7 +18,11 @@ export function affectsDeployment(path) {
   );
 }
 
-if (process.env.GITHUB_EVENT_PATH) {
+if (
+  process.env.GITHUB_EVENT_PATH &&
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
   let required = true;
   if (process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch') {
