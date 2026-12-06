@@ -14,7 +14,13 @@ import { authIndexRequirements } from './auth/models.js';
 import { createSessionReader } from './auth/read-session.js';
 import { createRegistration } from './auth/registration.js';
 import { loadConfig } from './config/env.js';
-import { createDatabase } from './lib/database.js';
+import { createDatabase, DatabaseDeadlineError } from './lib/database.js';
+import { createDirectAccess } from './messaging/direct-access.js';
+import {
+  createDirectChat,
+  createDirectChatRouter,
+  createDirectSocket,
+} from './messaging/direct-chat.js';
 import { directConversationIndex, directConversationListIndex } from './messaging/conversation.js';
 import {
   createDirectConversationRouter,
@@ -170,6 +176,9 @@ const textBudget = messagingBudget && {
     ...(sendLedger && messagingBudget.handlers.text && { text: messagingBudget.handlers.text }),
   },
 };
+let directConversationsReady = false;
+const directReady = () => canUseAuthIndexes() && workspaceIndexesReady && directConversationsReady;
+const directAccess = createDirectAccess(database, workspaceAccess, directReady);
 const attachmentUpload =
   httpAuth &&
   createUploadRuntime({
@@ -177,11 +186,12 @@ const attachmentUpload =
     database,
     coordinator: operationCoordinator,
     access: workspaceAccess,
+    direct: directAccess,
     authReady: () => authIndexesReady && workspaceIndexesReady && !stopping,
     poolSize: config.MONGO_MAX_POOL_SIZE,
     env: process.env,
   });
-if (attachmentUpload) accessRevocations.bindUploadFence(attachmentUpload.fence);
+
 const textService: ReturnType<typeof createTextService> | undefined = config.SESSION_SECRET
   ? createTextService(
       database,
@@ -276,7 +286,37 @@ const workspaceRouter = httpAuth
       privateAccess,
     )
   : undefined;
-let directConversationsReady = false;
+const directChat =
+  httpAuth &&
+  messagingBudget &&
+  createDirectChat({
+    database,
+    coordinator: operationCoordinator,
+    resolve: directAccess,
+    ready: () => directReady() && textIndexesReady && textSyncIndexesReady,
+    sendReady: () => Boolean(textSendReady && sendLedger),
+    budget: messagingBudget,
+    recovery: sendRecovery,
+    ledger: sendLedger,
+    syncLimits: config.TEXT_SYNC_LIMITS_JSON,
+    bind: attachmentUpload?.bindDirectAttachmentsHeld,
+  });
+accessRevocations.bindUploadFence(async (target) => {
+  directChat?.fence(target);
+  const deadline = performance.now() + (messagingBudget?.revocation.executionMs ?? 1000);
+  await Promise.all([
+    attachmentUpload?.fence(target),
+    sendLedger?.fenceDirect(target, () => {
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining <= 0) throw new DatabaseDeadlineError();
+      return remaining;
+    }),
+  ]);
+});
+if (workspaceRouter && httpAuth && directChat) {
+  workspaceRouter.use(createDirectChatRouter(httpAuth, directChat));
+  if (attachmentUpload) workspaceRouter.use(attachmentUpload.directRouter);
+}
 if (workspaceRouter && httpAuth && messagingBudget?.handlers.text) {
   workspaceRouter.use(
     createDirectConversationRouter(
@@ -285,7 +325,7 @@ if (workspaceRouter && httpAuth && messagingBudget?.handlers.text) {
         database,
         operationCoordinator,
         workspaceAccess,
-        () => canUseAuthIndexes() && workspaceIndexesReady && directConversationsReady,
+        directReady,
         messagingBudget,
       ),
     ),
@@ -312,6 +352,7 @@ const io = createRealtime(
   (auth) => !accessRevocations.isSessionDenied(auth),
   textService && createTextSocketSend(textService),
   textService && createTextSocketSync(textService),
+  directChat && createDirectSocket(directChat),
 );
 io.on('connection', (socket) => mainRuntime?.attach(socket));
 
@@ -519,6 +560,7 @@ async function shutdown() {
   members?.stop();
   privateAccess?.stop();
   textService?.stop();
+  directChat?.stop();
   const deadline = setTimeout(() => process.exit(1), 10_000).unref();
   connections.stop();
   mainRuntime?.close();

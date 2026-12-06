@@ -1,6 +1,8 @@
 import type { AuthenticatedContext } from '@colearnia/contracts';
 import {
   textMessageCreatedEventSchema,
+  directMessageCreatedEventSchema,
+  directInvalidatedEventSchema,
   textConversationInvalidatedEventSchema,
 } from '@colearnia/contracts';
 import type { Server as HttpServer } from 'node:http';
@@ -18,6 +20,7 @@ import type {
   createTextSocketSync,
   TextSocketEvents,
 } from '../messaging/text-transport.js';
+import type { createDirectSocket } from '../messaging/direct-chat.js';
 import type { createSessionConnections } from './session-connections.js';
 
 type SocketData = { auth: AuthenticatedContext };
@@ -35,14 +38,25 @@ export function createRealtime(
   checkCurrent?: (auth: AuthenticatedContext) => boolean,
   textSend?: ReturnType<typeof createTextSocketSend>,
   textSync?: ReturnType<typeof createTextSocketSync>,
+  direct?: ReturnType<typeof createDirectSocket>,
 ) {
+  type DirectSocket = ReturnType<ReturnType<typeof createDirectSocket>>;
+  type Incoming = TextSocketEvents & {
+    'dm.send': DirectSocket['send'];
+    'dm.subscribe': DirectSocket['subscribe'];
+    'dm.unsubscribe': DirectSocket['unsubscribe'];
+  };
   type Outgoing = {
+    'dm.message.created': (
+      payload: ReturnType<typeof directMessageCreatedEventSchema.parse>,
+    ) => void;
+    'dm.invalidated': (payload: ReturnType<typeof directInvalidatedEventSchema.parse>) => void;
     'message.created': (payload: ReturnType<typeof textMessageCreatedEventSchema.parse>) => void;
     'conversation.invalidated': (
       payload: ReturnType<typeof textConversationInvalidatedEventSchema.parse>,
     ) => void;
   };
-  const io = new Server<TextSocketEvents, Outgoing, never, SocketData>(httpServer, {
+  const io = new Server<Incoming, Outgoing, never, SocketData>(httpServer, {
     transports: ['websocket'],
     cors: { origin: config.APP_ORIGIN, credentials: true },
     allowRequest: (request, callback) =>
@@ -82,7 +96,7 @@ export function createRealtime(
     next();
   });
 
-  if (connections || textSend || textSync) {
+  if (connections || textSend || textSync || direct) {
     io.on('connection', (socket) => {
       const auth = socket.data.auth;
       if (Date.parse(auth.expiresAt) <= Date.now() || checkCurrent?.(auth) === false) {
@@ -93,6 +107,35 @@ export function createRealtime(
       if (untrack) socket.once('disconnect', untrack);
       const includeSenderNames = socket.handshake.auth?.textSenderNames === true;
       const includeAttachments = socket.handshake.auth?.textAttachments === true;
+      if (direct) {
+        const commands = direct(auth, socket.id, (event, payload) => {
+          if (!socket.connected || !socket.conn.transport.writable) {
+            socket.disconnect(true);
+            return false;
+          }
+          if (event === 'dm.message.created')
+            socket.volatile.emit(event, directMessageCreatedEventSchema.parse(payload));
+          else socket.volatile.emit(event, directInvalidatedEventSchema.parse(payload));
+          return true;
+        });
+        function boundedAck(reply?: (value: unknown) => void) {
+          if (typeof reply !== 'function') return undefined;
+          return (value: unknown) => {
+            if (!socket.connected) return;
+            if (!socket.conn.transport.writable) {
+              socket.disconnect(true);
+              return;
+            }
+            reply(value);
+          };
+        }
+        socket.on('dm.send', (input, reply) => commands.send(input, boundedAck(reply)));
+        socket.on('dm.subscribe', (input, reply) => commands.subscribe(input, boundedAck(reply)));
+        socket.on('dm.unsubscribe', (input, reply) =>
+          commands.unsubscribe(input, boundedAck(reply)),
+        );
+        socket.once('disconnect', commands.close);
+      }
       if (textSend)
         socket.on('message.send', textSend(auth, includeSenderNames, includeAttachments));
       if (textSync) {

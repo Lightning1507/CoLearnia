@@ -3,6 +3,7 @@ import { pipeline } from 'node:stream/promises';
 import {
   attachmentBytes,
   attachmentMimeSchema,
+  directMessageScopeSchema,
   workspaceDocumentIdSchema,
 } from '@colearnia/contracts';
 import type { Request } from 'express';
@@ -10,6 +11,7 @@ import { Types } from 'mongoose';
 import { authFailure, requireVerifiedSession, type AuthResponse } from '../auth/http-auth.js';
 import { CoordinationError } from '../lib/operation-coordinator.js';
 import { logger } from '../lib/logger.js';
+import type { ResolveDirectAccess } from '../messaging/direct-access.js';
 import { conversationModel } from '../messaging/conversation.js';
 import { WorkspaceAccessError } from '../workspaces/access-service.js';
 import { ObjectStorageError } from '../object-storage/r2-storage.js';
@@ -32,6 +34,7 @@ type Dependencies = Pick<
 export function createAttachmentDownload(
   input: Dependencies & {
     ready: () => boolean;
+    direct?: ResolveDirectAccess | undefined;
     bucket: string;
     storage: Pick<ReturnType<typeof createR2Storage>, 'readTo'>;
     processLimit: number;
@@ -69,10 +72,24 @@ export function createAttachmentDownload(
     let committed = false;
     try {
       deadline.throwIfAborted();
+      const direct =
+        req.params.conversationId === undefined
+          ? undefined
+          : directMessageScopeSchema.safeParse({
+              workspaceId: req.params.workspaceId,
+              conversationId: req.params.conversationId,
+            });
       const channel = workspaceDocumentIdSchema.safeParse(req.params.channelId);
       const file = workspaceDocumentIdSchema.safeParse(req.params.fileId);
-      if (!channel.success || !file.success) throw new UploadError('NOT_FOUND');
-      const channelId = channel.data.toLowerCase();
+      if (!file.success || (direct ? !direct.success : !channel.success))
+        throw new UploadError('NOT_FOUND');
+      const directScope = direct?.success
+        ? {
+            workspaceId: direct.data.workspaceId.toLowerCase(),
+            conversationId: direct.data.conversationId.toLowerCase(),
+          }
+        : undefined;
+      const channelId = channel.success ? channel.data.toLowerCase() : null;
       const db = database.connection.db;
       if (!db) throw new UploadError('DEPENDENCY_UNAVAILABLE');
       const fileId = new Types.ObjectId(file.data);
@@ -83,7 +100,14 @@ export function createAttachmentDownload(
         state: 'READY' as const,
         objectState: 'STORED' as const,
         storageBucket: input.bucket,
-        'scope.channelId': new Types.ObjectId(channelId),
+        ...(directScope
+          ? {
+              workspaceId: new Types.ObjectId(directScope.workspaceId),
+              'scope.conversationId': new Types.ObjectId(directScope.conversationId),
+              'scope.channelId': { $type: 'null' as const },
+              'authorization.channel': { $type: 'null' as const },
+            }
+          : { 'scope.channelId': new Types.ObjectId(channelId!) }),
         'binding.kind': 'MESSAGE',
       };
       const files = db.collection<AttachmentUploadDocument>('files');
@@ -94,13 +118,20 @@ export function createAttachmentDownload(
         { userId: actor.userId, workspaceId },
         async (held) => {
           deadline.throwIfAborted();
-          const current = await access.resolveChannelAccessHeld(
-            { identity: actor, workspaceId, channelId },
-            held,
-            () => input.queryMs,
-          );
-          if (current.channelType !== 'TEXT' || !current.canReadContent)
-            throw new UploadError('NOT_FOUND');
+          let recipientId: string | undefined;
+          if (directScope) {
+            if (!input.direct) throw new UploadError('DEPENDENCY_UNAVAILABLE');
+            const current = await input.direct(actor, directScope, held, () => input.queryMs);
+            recipientId = current.recipientId;
+          } else {
+            const current = await access.resolveChannelAccessHeld(
+              { identity: actor, workspaceId, channelId: channelId! },
+              held,
+              () => input.queryMs,
+            );
+            if (current.channelType !== 'TEXT' || !current.canReadContent)
+              throw new UploadError('NOT_FOUND');
+          }
           const row = await files.findOne({ ...filter, workspaceId: initial.workspaceId }, query);
           if (
             !row ||
@@ -114,13 +145,15 @@ export function createAttachmentDownload(
           const mime = attachmentMimeSchema.safeParse(row.mimeType);
           if (!mime.success) throw new UploadError('NOT_FOUND');
           const conversationId = row.scope.conversationId;
-          const conversation = await Conversation.exists({
-            _id: conversationId,
-            workspaceId,
-            kind: 'CHANNEL',
-            'scope.channelId': channelId,
-            closedAt: null,
-          }).setOptions(query);
+          const conversation =
+            directScope ||
+            (await Conversation.exists({
+              _id: conversationId,
+              workspaceId,
+              kind: 'CHANNEL',
+              'scope.channelId': channelId,
+              closedAt: null,
+            }).setOptions(query));
           if (
             !conversation ||
             !(await db.collection('messages').findOne(
@@ -140,7 +173,13 @@ export function createAttachmentDownload(
             row.byteSize,
           );
           if (!range) return { row, range, mime: mime.data };
-          slot = registry.register({ actor, workspaceId, channelId });
+          if (req.method !== 'HEAD')
+            slot = registry.register({
+              actor,
+              workspaceId,
+              channelId,
+              ...(recipientId && { recipientId }),
+            });
           return { row, range, mime: mime.data };
         },
         { noWait: true, signal: deadline },
@@ -155,7 +194,7 @@ export function createAttachmentDownload(
         return;
       }
       const { row, range, mime } = download;
-      const signal = AbortSignal.any([deadline, slot!.signal]);
+      const signal = slot ? AbortSignal.any([deadline, slot.signal]) : deadline;
       signal.throwIfAborted();
       const encodedName = encodeURIComponent(
         Buffer.from(row.originalName ?? 'download').toString('utf8'),

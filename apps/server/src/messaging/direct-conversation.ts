@@ -60,7 +60,7 @@ export function createDirectConversationService(
               identity: actor,
               workspaceId,
               action: 'read',
-              ...(recipientId && { targetUserId: recipientId }),
+              ...(recipientId && { targetUserId: recipientId, requireCurrentTarget: true }),
             },
             held,
           );
@@ -168,7 +168,19 @@ export function createDirectConversationService(
                   localField: 'recipientId',
                   foreignField: 'userId',
                   pipeline: [
-                    { $match: { workspaceId: workspaceKey, status: 'ACTIVE', removedAt: null } },
+                    {
+                      $match: {
+                        workspaceId: workspaceKey,
+                        status: 'ACTIVE',
+                        removedAt: null,
+                        $nor: [
+                          {
+                            'memberOperation.action': 'REMOVE',
+                            'memberOperation.state': 'PENDING',
+                          },
+                        ],
+                      },
+                    },
                     { $project: { _id: 1 } },
                     { $limit: 1 },
                   ],

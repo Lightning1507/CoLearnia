@@ -8,6 +8,20 @@ import { tmpdir } from 'node:os';
 import sharp from 'sharp';
 import request from 'supertest';
 import { Types } from 'mongoose';
+import { Router } from 'express';
+import { io as connectSocket } from 'socket.io-client';
+import type { AddressInfo } from 'node:net';
+import { createDirectAccess } from '../src/messaging/direct-access.js';
+import {
+  createDirectChat,
+  createDirectChatRouter,
+  createDirectSocket,
+} from '../src/messaging/direct-chat.js';
+import {
+  createDirectConversationRouter,
+  createDirectConversationService,
+} from '../src/messaging/direct-conversation.js';
+import { createRealtime } from '../src/realtime/server.js';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import {
   attachmentBytes,
@@ -45,6 +59,12 @@ import {
   Conversation,
 } from './main-auth-media-harness.js';
 
+function socketEvent(socket: ReturnType<typeof connectSocket>, event: string) {
+  return new Promise<unknown[]>((resolve) =>
+    socket.once(event, (...args: unknown[]) => resolve(args)),
+  );
+}
+
 function uploadId() {
   const timestamp = Date.now().toString(16).padStart(12, '0');
   return `${timestamp.slice(0, 8)}-${timestamp.slice(8)}-7${randomUUID().slice(15)}`;
@@ -74,15 +94,18 @@ async function fixture(
   {
     downloadStorage,
     privateAccess = false,
+    direct = false,
   }: {
     downloadStorage?: Parameters<typeof createAttachmentDownload>[0]['storage'];
     privateAccess?: boolean;
+    direct?: boolean;
   } = {},
 ) {
   const ledger = bind ? createTextSendLedger(database, 2) : undefined;
   if (ledger) await ledger.start(() => 2500);
   const f = await setup({
     text: true,
+    members: direct,
     privateAccess,
     ...(ledger && {
       textSendLedger: ledger,
@@ -104,15 +127,18 @@ async function fixture(
   );
   const remove = vi.fn(async () => {});
   const ready = vi.fn(() => true);
+  const access = createWorkspaceAccessService(
+    database,
+    f.coordinator,
+    () => true,
+    f.revocations.barrier,
+    config.SESSION_SECRET,
+  );
+  const directAccess = createDirectAccess(database, access, () => true);
   const serviceOptions: Parameters<typeof createUploadService>[0] = {
     coordinator: f.coordinator,
-    access: createWorkspaceAccessService(
-      database,
-      f.coordinator,
-      () => true,
-      f.revocations.barrier,
-      config.SESSION_SECRET,
-    ),
+    access,
+    direct: directAccess,
     database,
     storage: store ?? { put, delete: remove, matchesAttachment: async () => false },
     bucket,
@@ -139,7 +165,54 @@ async function fixture(
       workspaceLimit: 1,
       queryMs: 2500,
     });
+  const handler = {
+    processInFlight: 4,
+    processQueued: 4,
+    processBytes: 8_000_000,
+    perUserInFlight: 2,
+    perScopeInFlight: 4,
+    payloadBytes: 32768,
+    queueWaitMs: 1000,
+    executionMs: 5000,
+  };
+  const dmBudget = {
+    process: { inFlight: 8, queued: 8, bytes: 16_000_000 },
+    database: { maxPoolSize: 8, waitQueueTimeoutMs: 5000, queryTimeoutMs: 2000 },
+    revocation: { reservedInFlight: 1, cleanupBatchSize: 8, executionMs: 1000 },
+    handlers: { text: handler, history: handler, subscription: handler },
+  };
+  const chat =
+    direct &&
+    createDirectChat({
+      database,
+      coordinator: f.coordinator,
+      resolve: directAccess,
+      ready,
+      sendReady: ready,
+      ledger,
+      budget: dmBudget,
+      syncLimits: { subscriptions: 16, perUser: 4, leaseMs: 60_000, revocationRecords: 16 },
+      bind: service.bindDirectAttachmentsHeld,
+    });
+  const workspaceRouter = Router();
+  if (chat) {
+    workspaceRouter.use(
+      createDirectConversationRouter(
+        httpAuth,
+        createDirectConversationService(database, f.coordinator, access, ready, dmBudget),
+      ),
+    );
+    workspaceRouter.use(createDirectChatRouter(httpAuth, chat));
+    workspaceRouter.use(createUploadRouter(httpAuth, () => service, ready, true));
+    if (download)
+      workspaceRouter.get(
+        '/:workspaceId/direct-conversations/:conversationId/files/:fileId/content',
+        httpAuth.requireAuth,
+        download.handle,
+      );
+  }
   f.revocations.bindUploadFence(async (target) => {
+    if (chat) chat.fence(target);
     await Promise.all([service.fence(target), download?.fence(target)]);
   });
   const router = createUploadRouter(httpAuth, () => service, ready);
@@ -158,7 +231,7 @@ async function fixture(
       ready: true,
     }),
     undefined,
-    undefined,
+    workspaceRouter,
     undefined,
     undefined,
     undefined,
@@ -167,6 +240,37 @@ async function fixture(
       ready,
     },
   );
+  const dmServer = chat ? createServer(app) : undefined;
+  let dmConnect:
+    ((account: typeof f.host) => Promise<ReturnType<typeof connectSocket>>) | undefined;
+  if (chat && dmServer) {
+    const realtime = createRealtime(
+      dmServer,
+      config,
+      readSession,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      createDirectSocket(chat),
+    );
+    await new Promise<void>((resolve) => dmServer.listen(0, '127.0.0.1', resolve));
+    const { port } = dmServer.address() as AddressInfo;
+    dmConnect = async (account) => {
+      const socket = connectSocket('http://127.0.0.1:' + port, {
+        transports: ['websocket'],
+        reconnection: false,
+        extraHeaders: { Origin: origin, Cookie: account.cookie },
+        auth: { csrfToken: account.data.csrfToken },
+      });
+      await socketEvent(socket, 'connect');
+      return socket;
+    };
+    registerDisposer(async () => {
+      chat.stop();
+      await realtime.close();
+    });
+  }
   const api = request(app);
   const workspace = await f.http
     .post('/api/v1/workspaces')
@@ -225,6 +329,7 @@ async function fixture(
     service,
     send,
     messagesPath,
+    dmConnect,
     async restartSweeper() {
       await service.stop();
       const restarted = createUploadService(serviceOptions);
@@ -233,6 +338,187 @@ async function fixture(
     },
   };
 }
+
+it('sends DIRECT text and files, catches up after reconnect and revokes both sides on removal', async () => {
+  const bytes = Buffer.from('DM attachment');
+  const readTo = vi
+    .fn<Parameters<typeof createAttachmentDownload>[0]['storage']['readTo']>()
+    .mockImplementationOnce(async (_key, destination, _signal, range) => {
+      destination.end(bytes.subarray(range!.start, range!.end + 1));
+    })
+    .mockImplementationOnce(async (_key, _destination, signal) => {
+      if (!signal) throw new Error('Missing cancellation');
+      if (!signal.aborted) await once(signal, 'abort');
+      signal.throwIfAborted();
+    })
+    .mockImplementation(async (_key, destination) => {
+      destination.end(bytes);
+    });
+  const f = await fixture(undefined, 'fixture-direct-file', true, {
+    direct: true,
+    downloadStorage: { readTo },
+  });
+  const peer = await f.signUp('Peer');
+  const admin = await f.signUp('Unrelated admin');
+  const member = (userId: string, role: 'MEMBER' | 'ADMIN') =>
+    Membership.create({
+      workspaceId: f.workspaceId,
+      userId,
+      role,
+      status: 'ACTIVE',
+      incarnation: 1,
+      revision: 0,
+      joinedAt: new Date(),
+      removedAt: null,
+    });
+  const membership = await member(peer.auth.userId, 'MEMBER');
+  await member(admin.auth.userId, 'ADMIN');
+  const routes = '/api/v1/workspaces/' + f.workspaceId + '/direct-conversations';
+  const write = (url: string, account = f.host) =>
+    f.api
+      .post(url)
+      .set('Origin', origin)
+      .set('Cookie', account.cookie)
+      .set('X-CSRF-Token', account.data.csrfToken);
+  const opened = await write(routes).send({ recipientId: peer.auth.userId }).expect(200);
+  const conversationId = opened.body.data.id as string;
+  const conversation = routes + '/' + conversationId;
+  const messages = conversation + '/messages';
+  const payload = { workspaceId: f.workspaceId, conversationId };
+  const b = await f.dmConnect!(peer);
+  const c = await f.dmConnect!(admin);
+  const command = (socket: typeof b, event: string, body: object = payload) =>
+    socket.timeout(5000).emitWithAck(event, { requestId: randomUUID(), payload: body });
+  expect(await command(c, 'dm.subscribe')).toMatchObject({ error: { code: 'NOT_FOUND' } });
+  const sub = await command(b, 'dm.subscribe');
+  expect(sub).toMatchObject({ data: { through: 0 } });
+  const unexpected = vi.fn();
+  c.on('dm.message.created', unexpected);
+  const event = socketEvent(b, 'dm.message.created');
+  const body = { clientMessageId: randomUUID(), text: 'Tin riêng' };
+  const sent = await write(messages).send(body).expect(201);
+  const first = sent.body.data.message;
+  expect(await event).toMatchObject([{ subscriptionId: sub.data.subscriptionId, message: first }]);
+  expect(unexpected).not.toHaveBeenCalled();
+  expect((await write(messages).send(body).expect(200)).body.data.message).toEqual(first);
+  await write(messages)
+    .send({ ...body, text: 'Khác' })
+    .expect(409);
+  await write(messages, admin).send(body).expect(404);
+  const replyEvent = socketEvent(b, 'dm.message.created');
+  expect(
+    await command(b, 'dm.send', {
+      ...payload,
+      clientMessageId: randomUUID(),
+      text: 'Trả lời qua socket',
+    }),
+  ).toMatchObject({ data: { outcome: 'created' } });
+  await replyEvent;
+  b.disconnect();
+
+  const upload = await f.api
+    .put(conversation + '/uploads/' + uploadId())
+    .set('Origin', origin)
+    .set('Cookie', f.host.cookie)
+    .set('X-CSRF-Token', f.host.data.csrfToken)
+    .set('X-Upload-Bytes', String(bytes.length))
+    .set('X-Upload-Sha256', createHash('sha256').update(bytes).digest('hex'))
+    .attach('file', bytes, { filename: 'dm.txt', contentType: 'text/plain' })
+    .expect(200);
+  const fileId = upload.body.data.fileId as string;
+  await f
+    .send({ clientMessageId: randomUUID(), text: 'Sai đích', attachmentIds: [fileId] })
+    .expect(409);
+  await write(messages)
+    .send({ clientMessageId: randomUUID(), text: '', attachmentIds: [fileId] })
+    .expect(201);
+
+  const read = (account = peer) => f.api.get(messages).set('Cookie', account.cookie);
+  const latest = await read().query({ limit: 1 }).expect(200);
+  expect(latest.body.data.messages).toMatchObject([{ text: '', attachments: [{ fileId }] }]);
+  const older = await read().query({ before: latest.body.data.nextBefore, limit: 2 }).expect(200);
+  expect(older.body.data.messages.map((item: { text: string }) => item.text)).toEqual([
+    'Trả lời qua socket',
+    'Tin riêng',
+  ]);
+  await read(admin).expect(404);
+  const reconnected = await f.dmConnect!(peer);
+  const current = await command(reconnected, 'dm.subscribe');
+  expect(current).toMatchObject({ data: { through: 3 } });
+  const catchUp = await read()
+    .query({ mode: 'catch-up', after: 1, through: current.data.through, limit: 1 })
+    .expect(200);
+  expect(catchUp.body.data).toMatchObject({
+    messages: [{ commitSeq: 2 }],
+    through: 3,
+    nextAfter: 2,
+  });
+  const rest = await read().query({ mode: 'catch-up', after: 2, through: 3 }).expect(200);
+  expect(rest.body.data).toMatchObject({
+    messages: [{ commitSeq: 3, attachments: [{ fileId }] }],
+    nextAfter: null,
+  });
+
+  const content = conversation + '/files/' + fileId + '/content';
+  await f.api
+    .head(content)
+    .set('Cookie', peer.cookie)
+    .set('Range', 'bytes=0-1')
+    .expect(200)
+    .expect('Content-Length', String(bytes.length));
+  expect(readTo).not.toHaveBeenCalled();
+  await f.api.get(content).set('Cookie', admin.cookie).expect(404);
+  await f.api
+    .get('/api/v1/channels/' + f.general.id + '/files/' + fileId + '/content')
+    .set('Cookie', f.host.cookie)
+    .expect(404);
+  const range = await f.api
+    .get(content)
+    .set('Cookie', peer.cookie)
+    .set('Range', 'bytes=0-1')
+    .expect(206);
+  expect(range.text).toBe('DM');
+
+  const hostSocket = await f.dmConnect!(f.host);
+  expect(await command(hostSocket, 'dm.subscribe')).toMatchObject({ data: { through: 3 } });
+  const invalidHost = socketEvent(hostSocket, 'dm.invalidated');
+  const invalidPeer = socketEvent(reconnected, 'dm.invalidated');
+  const pending = f.api
+    .get(content)
+    .set('Cookie', f.host.cookie)
+    .then((response) => response);
+  await vi.waitFor(() => expect(readTo).toHaveBeenCalledTimes(2));
+  const removal = await f.http
+    .delete('/api/v1/workspaces/' + f.workspaceId + '/members/' + peer.auth.userId)
+    .set('Origin', origin)
+    .set('Cookie', f.host.cookie)
+    .set('X-CSRF-Token', f.host.data.csrfToken)
+    .send({
+      operationId: randomUUID(),
+      expectedMembershipId: membership.id,
+      expectedIncarnation: 1,
+      expectedRevision: 0,
+    })
+    .expect(200);
+  expect(removal.body.data).toMatchObject({ status: 'completed', permissionRevoked: true });
+  await expect(invalidHost).resolves.toMatchObject([{ reason: 'ACCESS_REVOKED' }]);
+  await expect(invalidPeer).resolves.toMatchObject([{ reason: 'ACCESS_REVOKED' }]);
+  expect(readTo.mock.calls[1]![2]?.aborted).toBe(true);
+  expect((await pending).status).toBe(404);
+  await read(f.host).expect(404);
+  await f.api.get(content).set('Cookie', f.host.cookie).expect(404);
+  await write(messages).send({ clientMessageId: randomUUID(), text: 'Đã mất quyền' }).expect(404);
+
+  await Membership.updateOne(
+    { _id: membership._id },
+    {
+      $set: { status: 'ACTIVE', removedAt: null },
+      $inc: { incarnation: 1 },
+    },
+  );
+  expect((await read().expect(200)).body.data.messages).toHaveLength(3);
+  await f.api.get(content).set('Cookie', peer.cookie).expect(200, bytes.toString());
+});
 
 it('reserves and verifies an image, reconciles replay and denies a user outside the Workspace', async () => {
   const f = await fixture();

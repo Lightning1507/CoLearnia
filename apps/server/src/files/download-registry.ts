@@ -15,12 +15,13 @@ type RuntimeDownload = Pick<Runtime, 'sessionId' | 'epoch' | 'scope'> &
 type Scope = {
   actor: AuthenticatedContext;
   workspaceId: string;
-  channelId: string;
+  channelId: string | null;
+  recipientId?: string;
   runtime?: RuntimeDownload;
 };
 
 function matches(
-  { actor, workspaceId, channelId, runtime }: Scope,
+  { actor, workspaceId, channelId, runtime, recipientId }: Scope,
   target: MessagingRevocationTarget,
 ): boolean {
   switch (target.kind) {
@@ -33,7 +34,9 @@ function matches(
       return (
         workspaceId === target.workspaceId &&
         (target.kind === 'WORKSPACE' || channelId === target.channelId) &&
-        (target.userId === null || actor.userId === target.userId)
+        (target.userId === null ||
+          actor.userId === target.userId ||
+          (target.kind === 'WORKSPACE' && recipientId === target.userId))
       );
     case 'RUNTIME':
       return (

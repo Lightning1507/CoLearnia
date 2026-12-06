@@ -44,7 +44,7 @@ const version = {
   multipleOf: 1,
 };
 
-export const attachmentUploadValidator = {
+const makeAttachmentUploadValidator = (direct: boolean) => ({
   $or: [
     { uploadId: { $exists: false } },
     {
@@ -75,19 +75,24 @@ export const attachmentUploadValidator = {
               ],
             },
             byteSize: { anyOf: [{ bsonType: 'null' }, { ...bytes, minimum: 1 }] },
-            scope: object({ conversationId: id, channelId: id }),
+            scope: object({
+              conversationId: id,
+              channelId: direct ? { bsonType: ['objectId', 'null'] } : id,
+            }),
             authorization: object({
               memberships: {
                 bsonType: 'array',
                 minItems: 1,
-                maxItems: 1,
+                maxItems: direct ? 2 : 1,
                 items: object({
                   membershipId: id,
                   incarnation: { ...version, minimum: 1 },
                   revision: version,
                 }),
               },
-              channel: object({ channelId: id, revision: version }),
+              channel: direct
+                ? { anyOf: [{ bsonType: 'null' }, object({ channelId: id, revision: version })] }
+                : object({ channelId: id, revision: version }),
             }),
             binding: {
               anyOf: [{ bsonType: 'null' }, object({ kind: { enum: ['MESSAGE'] }, messageId: id })],
@@ -97,6 +102,24 @@ export const attachmentUploadValidator = {
             createdAt: { bsonType: 'date' },
           }),
         },
+        ...(direct
+          ? [
+              {
+                $or: [
+                  {
+                    'scope.channelId': { $type: 'objectId' },
+                    'authorization.channel': { $type: 'object' },
+                    'authorization.memberships': { $size: 1 },
+                  },
+                  {
+                    'scope.channelId': { $type: 'null' },
+                    'authorization.channel': { $type: 'null' },
+                    'authorization.memberships': { $size: 2 },
+                  },
+                ],
+              },
+            ]
+          : []),
         {
           $or: [
             {
@@ -128,7 +151,10 @@ export const attachmentUploadValidator = {
       ],
     },
   ],
-};
+});
+
+export const attachmentUploadValidator = makeAttachmentUploadValidator(true);
+export const channelUploadValidator = makeAttachmentUploadValidator(false);
 
 export type AttachmentUploadDocument = {
   _id: Types.ObjectId;
@@ -149,10 +175,13 @@ export type AttachmentUploadDocument = {
   mimeType: StagedAttachment['mimeType'] | null;
   dimensions: StagedAttachment['dimensions'];
   byteSize: number | null;
-  scope: { conversationId: Types.ObjectId; channelId: Types.ObjectId };
+  scope: { conversationId: Types.ObjectId; channelId: Types.ObjectId | null };
   authorization: {
-    memberships: [{ membershipId: Types.ObjectId; incarnation: number; revision: number }];
-    channel: { channelId: Types.ObjectId; revision: number };
+    memberships: [
+      { membershipId: Types.ObjectId; incarnation: number; revision: number },
+      ...{ membershipId: Types.ObjectId; incarnation: number; revision: number }[],
+    ];
+    channel: { channelId: Types.ObjectId; revision: number } | null;
   };
   binding: { kind: 'MESSAGE'; messageId: Types.ObjectId } | null;
   expiresAt: Date | null;

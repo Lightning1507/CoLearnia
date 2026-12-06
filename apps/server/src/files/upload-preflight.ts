@@ -12,7 +12,11 @@ import { createR2Storage } from '../object-storage/r2-storage.js';
 import { workspaceAccessIndexRequirements } from '../workspaces/access-service.js';
 import { preflightWorkspaceCreation } from '../workspaces/create-workspace.js';
 import { readUploadBudget } from './upload-config.js';
-import { attachmentUploadIndexes, attachmentUploadValidator } from './upload-model.js';
+import {
+  attachmentUploadIndexes,
+  attachmentUploadValidator,
+  channelUploadValidator,
+} from './upload-model.js';
 import { verifyPrivateUploadBucket } from './upload-privacy.js';
 
 export function loadUploadConfig(input: NodeJS.ProcessEnv, poolSize: number) {
@@ -60,11 +64,12 @@ export async function preflightUpload(
       .next()
   )?.options;
   const validator = options?.validator as { $and?: unknown[] } | undefined;
-  const protectsUploads =
-    isDeepStrictEqual(validator, attachmentUploadValidator) ||
-    validator?.$and?.some((clause) => isDeepStrictEqual(clause, attachmentUploadValidator));
+  const matchesValidator = (required: typeof attachmentUploadValidator) =>
+    isDeepStrictEqual(validator, required) ||
+    (validator?.$and?.some((clause) => isDeepStrictEqual(clause, required)) ?? false);
+  const direct = matchesValidator(attachmentUploadValidator);
   if (
-    !protectsUploads ||
+    (!direct && !matchesValidator(channelUploadValidator)) ||
     (options?.validationAction ?? 'error') !== 'error' ||
     (options?.validationLevel ?? 'strict') !== 'strict'
   )
@@ -102,4 +107,5 @@ export async function preflightUpload(
   } finally {
     await storage.delete(key);
   }
+  return direct;
 }

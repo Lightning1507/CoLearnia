@@ -8,6 +8,7 @@ import { loadUploadConfig, preflightUpload, prepareUploadScratch } from './uploa
 import { verifyPrivateUploadBucket } from './upload-privacy.js';
 import { createUploadRouter } from './upload-router.js';
 import { createUploadService } from './upload-service.js';
+import { UploadError } from './upload-error.js';
 import { createMeetingArtifactSweeper } from './meeting-artifact-sweeper.js';
 
 export function createUploadRuntime(input: {
@@ -16,6 +17,7 @@ export function createUploadRuntime(input: {
   coordinator: Parameters<typeof createUploadService>[0]['coordinator'];
   access: Parameters<typeof createUploadService>[0]['access'];
   authReady: () => boolean;
+  direct?: Parameters<typeof createUploadService>[0]['direct'];
   poolSize: number;
   env: NodeJS.ProcessEnv;
 }) {
@@ -28,6 +30,7 @@ export function createUploadRuntime(input: {
   const storage = config && createR2Storage(config.r2);
   const lifetime = new AbortController();
   let validUntil = 0;
+  let directFilesReady = false;
   let scratchFailure = false;
   let tick: Promise<void> | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -37,11 +40,16 @@ export function createUploadRuntime(input: {
     input.authReady() &&
     input.database.isConnected() &&
     Date.now() < validUntil;
+  const direct: NonNullable<typeof input.direct> = (actor, scope, held, remaining) => {
+    if (!directFilesReady || !input.direct) throw new UploadError('DEPENDENCY_UNAVAILABLE');
+    return input.direct(actor, scope, held, remaining);
+  };
   const service =
     config &&
     storage &&
     createUploadService({
       ...input,
+      direct,
       storage,
       bucket: config.r2.bucket,
       budget: config.budget,
@@ -88,6 +96,7 @@ export function createUploadRuntime(input: {
     downloadBudget &&
     createAttachmentDownload({
       ...input,
+      direct,
       ready,
       bucket: config.r2.bucket,
       storage,
@@ -103,6 +112,14 @@ export function createUploadRuntime(input: {
       ((_req, res) => {
         authFailure(res, 'DEPENDENCY_UNAVAILABLE', 'Chưa thể tải tệp.');
       }),
+  );
+
+  const directRouter = createUploadRouter(input.httpAuth, () => service, ready, true);
+  directRouter.get(
+    '/:workspaceId/direct-conversations/:conversationId/files/:fileId/content',
+    input.httpAuth.requireAuth,
+    download?.handle ??
+      ((_req, res) => authFailure(res, 'DEPENDENCY_UNAVAILABLE', 'Chưa thể tải tệp.')),
   );
 
   async function refresh() {
@@ -132,6 +149,13 @@ export function createUploadRuntime(input: {
   return {
     ready,
     router,
+    directRouter,
+    bindDirectAttachmentsHeld:
+      service &&
+      ((...args: Parameters<typeof service.bindDirectAttachmentsHeld>) => {
+        if (!directFilesReady) throw new UploadError('DEPENDENCY_UNAVAILABLE');
+        return service.bindDirectAttachmentsHeld(...args);
+      }),
     bindStagedAttachmentsHeld: service?.bindStagedAttachmentsHeld,
     registerDownload: download?.register,
     closeRuntimeDownloads: download?.closeSessionResources,
@@ -142,7 +166,7 @@ export function createUploadRuntime(input: {
       if (!config || !storage || !input.authReady() || lifetime.signal.aborted) return;
       try {
         await prepareUploadScratch(config.budget.scratchRoot, true);
-        await preflightUpload(
+        directFilesReady = await preflightUpload(
           input.database,
           config,
           storage,

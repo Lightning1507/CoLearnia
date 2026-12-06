@@ -3,6 +3,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import type { ClientSession, Connection } from 'mongoose';
 import {
   textAttachmentSchema,
+  directMessageSendBodySchema,
   textHistoryMaxLimit,
   textMessageSendBodySchema,
 } from '@colearnia/contracts';
@@ -52,7 +53,12 @@ const schema = new Schema(
     conversationId: { type: Schema.Types.ObjectId, required: true },
     senderId: { type: Schema.Types.ObjectId, required: true },
     clientMessageId: { type: String, required: true },
-    text: { type: String, required: true },
+    text: {
+      type: String,
+      required(this: { attachmentIds?: Types.ObjectId[] }) {
+        return !this.attachmentIds?.length;
+      },
+    },
     rootMessageId: { type: Schema.Types.ObjectId, default: null, immutable: true },
     attachmentIds: { type: [Schema.Types.ObjectId], default: [] },
     attachments: { type: [attachmentSchema], default: undefined },
@@ -65,7 +71,7 @@ const schema = new Schema(
 
 schema.pre('validate', function () {
   const ids = this.attachmentIds?.map((id) => id.toHexString()) ?? [];
-  const result = bodySchema.safeParse({
+  const result = (this.text === '' ? directMessageSendBodySchema : bodySchema).safeParse({
     clientMessageId: this.clientMessageId,
     text: this.text,
     ...(ids.length > 0 && { attachmentIds: ids }),
@@ -175,6 +181,7 @@ export function createTextMessageRepository(
       input: {
         conversationId: Types.ObjectId;
         senderId: Types.ObjectId;
+        conversationKind?: 'DIRECT';
         clientMessageId: string;
         text: string;
         attachmentIds?: readonly string[] | undefined;
@@ -195,7 +202,7 @@ export function createTextMessageRepository(
         clientMessageId,
         text,
         attachmentIds = [],
-      } = bodySchema.parse({
+      } = (input.conversationKind === 'DIRECT' ? directMessageSendBodySchema : bodySchema).parse({
         clientMessageId: input.clientMessageId,
         text: input.text,
         attachmentIds: input.attachmentIds,
@@ -253,7 +260,11 @@ export function createTextMessageRepository(
           attachmentIds,
         );
       }
-      const scope = { _id: conversationId, kind: 'CHANNEL', closedAt: null };
+      const scope = {
+        _id: conversationId,
+        kind: input.conversationKind ?? 'CHANNEL',
+        closedAt: null,
+      };
       let inserted = false;
       const write = async (session: ClientSession, queryTime: DatabaseDeadline = () => 5000) => {
         inserted = false;
@@ -388,6 +399,18 @@ export function createTextMessageRepository(
           pending.delete(key);
         }
       }
+    },
+    async findRootCursor(
+      conversationId: Types.ObjectId,
+      id: Types.ObjectId,
+      remaining: DatabaseDeadline,
+    ) {
+      const row = await Message.findOne({ conversationId, _id: id, rootMessageId: null })
+        .select('createdAt')
+        .readConcern('majority')
+        .setOptions(databaseQueryOptions(remaining))
+        .lean();
+      return row ? { conversationId, id: row._id, createdAt: row.createdAt } : undefined;
     },
     async listRoots(
       conversationId: Types.ObjectId,
