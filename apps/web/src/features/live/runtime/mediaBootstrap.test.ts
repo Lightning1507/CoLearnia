@@ -136,6 +136,64 @@ it('aborts initial bootstrap HTTP before the refresh manager has started', async
   expect(f.listeners.size).toBe(0);
 });
 
+it('refreshes every ACTIVITY/help audience and drops expired HTTP, old timers and socket proofs', async () => {
+  vi.useFakeTimers();
+  const f = fixture(Date.now, true);
+  try {
+    f.api.mockResolvedValue({
+      ...response,
+      data: { ...response.data, expiresAt: '2026-11-15T11:01:00.000Z' },
+    });
+    let transport = { closed: false, updateIceServers: vi.fn(async () => {}) };
+    const error = vi.fn();
+    const stop = f.runtime.maintainIceServers(() => [transport], error);
+    await vi.advanceTimersByTimeAsync(0);
+    const previous = [];
+    const a = crypto.randomUUID(),
+      b = crypto.randomUUID();
+    for (const groupId of [a, b, undefined, a, undefined]) {
+      previous.push(transport);
+      transport.closed = true;
+      transport = { closed: false, updateIceServers: vi.fn(async () => {}) };
+      f.context.scope = groupId ? { type: 'GROUP', groupId } : { type: 'MAIN' };
+      f.context.audienceEpoch++;
+      f.context.policyRevision++;
+      f.changed();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transport.updateIceServers).toHaveBeenCalledOnce();
+      expect(f.issue.mock.lastCall?.[0].expectedPolicyRevision).toBe(f.context.policyRevision);
+    }
+    // Force the refresh; never wait 30 real minutes for a credential to expire.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(transport.updateIceServers).toHaveBeenCalledTimes(2);
+    expect(previous.every((old) => old.updateIceServers.mock.calls.length === 1)).toBe(true);
+    let resolve!: (value: unknown) => void;
+    f.api.mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    const oldSignal = f.api.mock.lastCall![3];
+    f.context.audienceEpoch++; // server returns MAIN after expiry / new socket ownership
+    f.context.socketId = 'reconnected';
+    f.changed();
+    expect(oldSignal.aborted).toBe(true);
+    resolve(response);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(transport.updateIceServers).toHaveBeenCalledTimes(3);
+    expect(error).not.toHaveBeenCalled();
+    stop();
+    f.abort.abort();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(transport.updateIceServers).toHaveBeenCalledTimes(3);
+  } finally {
+    f.abort.abort();
+    vi.useRealTimers();
+  }
+});
+
 it('aborts old HTTP credentials on scope change and ignores a late successful response', async () => {
   vi.useFakeTimers();
   try {

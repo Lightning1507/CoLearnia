@@ -40,6 +40,10 @@ function setup(
   endCleanup?: Parameters<typeof createMainJoinRegistry>[0]['endCleanup'] | null,
   reconnectCleanup?: Parameters<typeof createMainJoinRegistry>[0]['reconnectCleanup'],
   leaveParticipant?: Parameters<typeof createMainJoinRegistry>[0]['leaveParticipant'],
+  projectionPorts: Pick<
+    Parameters<typeof createMainJoinRegistry>[0],
+    'publishProjection' | 'projectionFailed'
+  > = {},
 ) {
   let time = Date.UTC(2026, 10, 10);
   const target = { workspaceId: id(), channelId: id() };
@@ -110,6 +114,7 @@ function setup(
   const publishTransferred = vi.fn();
   const elapsedNow = vi.fn(() => time);
   const registry = createMainJoinRegistry({
+    ...projectionPorts,
     projectionVersion: () => 2,
     publishTransferred,
     coordinator,
@@ -169,6 +174,76 @@ function setup(
     },
   };
 }
+
+it.each(['SERVER_BUSY', 'DEPENDENCY_UNAVAILABLE'] as const)(
+  'retries a transient %s projection read without disconnecting an authorized peer',
+  async (code) => {
+    const publishProjection = vi.fn(),
+      projectionFailed = vi.fn();
+    const f = setup({}, undefined, undefined, undefined, undefined, undefined, {
+      publishProjection,
+      projectionFailed,
+    });
+    const host = f.binding();
+    await f.registry.join(host, { requestId: randomUUID(), ticket: (await f.issue()).ticket });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    publishProjection.mockClear();
+    const read = vi.spyOn(f.registry, 'withContext').mockRejectedValueOnce(new MainJoinError(code));
+    const peer = f.binding(f.principal());
+    await f.registry.join(peer, {
+      requestId: randomUUID(),
+      ticket: (await f.issue(peer.auth)).ticket,
+    });
+    await vi.waitFor(() => expect(publishProjection).toHaveBeenCalled(), { timeout: 3000 });
+    expect(read.mock.calls.length).toBeGreaterThan(1);
+    expect(projectionFailed).not.toHaveBeenCalled();
+  },
+);
+
+it('cancels a delayed projection retry on shutdown', async () => {
+  const publishProjection = vi.fn(),
+    projectionFailed = vi.fn();
+  const f = setup({}, undefined, undefined, undefined, undefined, undefined, {
+    publishProjection,
+    projectionFailed,
+  });
+  const host = f.binding();
+  await f.registry.join(host, { requestId: randomUUID(), ticket: (await f.issue()).ticket });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const read = vi
+    .spyOn(f.registry, 'withContext')
+    .mockRejectedValue(new MainJoinError('SERVER_BUSY'));
+  const peer = f.binding(f.principal());
+  await f.registry.join(peer, {
+    requestId: randomUUID(),
+    ticket: (await f.issue(peer.auth)).ticket,
+  });
+  await vi.waitFor(() => expect(read).toHaveBeenCalled());
+  f.registry.close();
+  const count = read.mock.calls.length;
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  expect(read).toHaveBeenCalledTimes(count);
+  expect(projectionFailed).not.toHaveBeenCalled();
+});
+
+it('does not retry an authorization failure as a transient projection error', async () => {
+  const publishProjection = vi.fn(),
+    projectionFailed = vi.fn();
+  const f = setup({}, undefined, undefined, undefined, undefined, undefined, {
+    publishProjection,
+    projectionFailed,
+  });
+  const host = f.binding();
+  await f.registry.join(host, { requestId: randomUUID(), ticket: (await f.issue()).ticket });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  vi.spyOn(f.registry, 'withContext').mockRejectedValueOnce(new MainJoinError('FORBIDDEN'));
+  const peer = f.binding(f.principal());
+  await f.registry.join(peer, {
+    requestId: randomUUID(),
+    ticket: (await f.issue(peer.auth)).ticket,
+  });
+  await vi.waitFor(() => expect(projectionFailed).toHaveBeenCalledOnce());
+});
 function projection(
   result: Awaited<ReturnType<ReturnType<typeof createMainJoinRegistry>['join']>>,
 ) {

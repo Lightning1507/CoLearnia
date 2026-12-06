@@ -255,6 +255,8 @@ export function createMainJoinRegistry(options: {
   const elapsedNow = options.elapsedNow ?? (() => performance.now());
   const rooms = new Map<string, Room>();
   const projectionJobs = new Set<Room>();
+  const projectionRetryTimers = new Map<Room, ReturnType<typeof setTimeout>>();
+  const projectionRetries = new WeakMap<Room, { revision: number; attempts: number }>();
   const ownerships = new Map<string, Ownership>();
   const intents = new Map<string, Intent>();
   const tickets = new Map<string, Intent>();
@@ -759,7 +761,13 @@ export function createMainJoinRegistry(options: {
   }
 
   function scheduleProjection(room: Room) {
-    if (closed || !options.publishProjection || projectionJobs.has(room)) return;
+    if (
+      closed ||
+      !options.publishProjection ||
+      projectionJobs.has(room) ||
+      projectionRetryTimers.has(room)
+    )
+      return;
     projectionJobs.add(room);
     outsideCoordination(() => {
       setImmediate(() => {
@@ -768,8 +776,26 @@ export function createMainJoinRegistry(options: {
     });
   }
 
+  function retryProjection(room: Room) {
+    let retry = projectionRetries.get(room);
+    if (!retry || retry.revision !== room.state.policyRevision) {
+      retry = { revision: room.state.policyRevision, attempts: 0 };
+      projectionRetries.set(room, retry);
+    }
+    const delay = [100, 500, 1500][retry.attempts++];
+    if (delay === undefined) return; // leave dirty for resync / a later policy change
+    const timer = setTimeout(() => {
+      projectionRetryTimers.delete(room);
+      if (!closed && rooms.get(room.state.channelId) === room && room.state.state === 'ACTIVE')
+        scheduleProjection(room);
+    }, delay);
+    timer.unref();
+    projectionRetryTimers.set(room, timer);
+  }
+
   async function fanoutProjection(room: Room) {
     const revision = room.state.policyRevision;
+    let retry = false;
     try {
       for (const owner of [...ownerships.values()]) {
         const { binding, participant } = owner;
@@ -790,7 +816,6 @@ export function createMainJoinRegistry(options: {
           owner.binding === binding &&
           participant.callGeneration === callGeneration &&
           binding.isConnected();
-        const projectedRound = room.state.round;
         try {
           await registry.withContext(
             binding.socketId,
@@ -823,16 +848,15 @@ export function createMainJoinRegistry(options: {
             },
           );
         } catch (error) {
-          // Expiry can overtake a projection's bounded authority read. Leave the
-          // cursor dirty for the closing/closed projection; never turn that
-          // transient read failure into loss of an otherwise valid MAIN call.
+          // Admission/dependency failure is not an auth/access denial. Keep
+          // the cursor dirty and retry with a bounded backoff; disconnecting
+          // here would revoke unrelated groups during host/scope fanout.
           if (
-            ((error instanceof MainJoinError &&
+            (error instanceof MainJoinError &&
               ['DEPENDENCY_UNAVAILABLE', 'SERVER_BUSY'].includes(error.code)) ||
-              error instanceof CoordinationError) &&
-            ((projectedRound && Date.parse(projectedRound.deadline) <= clock()) ||
-              (room.state.round && Date.parse(room.state.round.deadline) <= clock()))
+            error instanceof CoordinationError
           ) {
+            retry = true;
             options.reportMaintenanceFailure?.('DEPENDENCY_UNAVAILABLE');
             continue;
           }
@@ -842,8 +866,13 @@ export function createMainJoinRegistry(options: {
       }
     } finally {
       projectionJobs.delete(room);
-      if (room.state.state === 'ACTIVE' && room.state.policyRevision !== revision)
-        scheduleProjection(room);
+      if (!closed && room.state.state === 'ACTIVE') {
+        if (retry) retryProjection(room);
+        else {
+          projectionRetries.delete(room);
+          if (room.state.policyRevision !== revision) scheduleProjection(room);
+        }
+      }
     }
   }
 
@@ -3319,6 +3348,8 @@ export function createMainJoinRegistry(options: {
 
     // Shutdown only: do not reuse this as leave, revoke, takeover or metadata recovery.
     close() {
+      for (const timer of projectionRetryTimers.values()) clearTimeout(timer);
+      projectionRetryTimers.clear();
       hostTransfers.close();
       hostControls.close();
       activities.close();
