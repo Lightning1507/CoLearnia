@@ -25,6 +25,7 @@ import type { createMainJoinRegistry } from '../live/session-manager/main-join-r
 import type { createMeetingChatAdmission } from './meeting-chat-admission.js';
 import {
   meetingPrivatePair,
+  meetingIncomingMessage,
   privateMeetingFilter,
   meetingHistoryScopeIndex,
 } from './meeting-history.js';
@@ -93,14 +94,10 @@ export async function prepareMeetingTarget(
     if (!privateUsers) throw new SendDenied('NOT_FOUND');
     const partner = privateUsers[0] === context.auth.userId ? privateUsers[1] : privateUsers[0];
     if (
-      !(await db.collection('messages').findOne(
-        {
-          conversationId,
-          senderId: new Types.ObjectId(partner),
-          rootMessageId: null,
-        },
-        { ...query, projection: { _id: 1 } },
-      ))
+      !(await db.collection('messages').findOne(meetingIncomingMessage(conversationId, partner), {
+        ...query,
+        projection: { _id: 1 },
+      }))
     )
       throw new SendDenied('FORBIDDEN');
   }

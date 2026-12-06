@@ -1308,6 +1308,32 @@ it('uploads, binds and serves an image only to the original Host pair, then supp
       });
     expect(await history(peer)).toMatchObject({ error: { code: 'NOT_FOUND' } });
     expect(await history(host)).toMatchObject({ data: { messages: [{ image: { fileId } }] } });
+    const transferTo = async (from: typeof host, to: typeof host) => {
+      const ack = hostTransferAckSchema.parse(
+        await from.socket.timeout(5000).emitWithAck('host.transfer', {
+          ...from.context,
+          expectedPolicyRevision: revision,
+          requestId: randomUUID(),
+          payload: { targetParticipantId: to.result.participantId },
+        }),
+      );
+      expect(ack).toMatchObject({ data: { status: 'completed' } });
+      revision = await f.registry.withContext(to.socket.id!, to.context, (resolved) => {
+        if (!resolved.ok) throw new Error(resolved.errorCode);
+        return resolved.context.policyRevision;
+      });
+    };
+    await transferTo(host, sender);
+    expect(await inbox(sender)).toMatchObject({
+      data: { conversations: [{ id: conversationId, canReply: false }] },
+    });
+    expect(
+      await send(sender, {
+        text: 'Chưa có tin từ người còn lại',
+        destination: { type: 'HOST_REPLY', conversationId },
+      }),
+    ).toMatchObject({ error: { code: 'FORBIDDEN' } });
+    await transferTo(sender, host);
     expect(
       await send(host, {
         text: 'Đã nhận ảnh',
@@ -1332,19 +1358,7 @@ it('uploads, binds and serves an image only to the original Host pair, then supp
       .expect(200)
       .expect('Content-Type', /image\/png/);
     expect(body.body).toEqual(image);
-    const transfer = hostTransferAckSchema.parse(
-      await host.socket.timeout(5000).emitWithAck('host.transfer', {
-        ...host.context,
-        expectedPolicyRevision: revision,
-        requestId: randomUUID(),
-        payload: { targetParticipantId: peer.result.participantId },
-      }),
-    );
-    expect(transfer).toMatchObject({ data: { status: 'completed' } });
-    revision = await f.registry.withContext(peer.socket.id!, peer.context, (current) => {
-      if (!current.ok) throw new Error(current.errorCode);
-      return current.context.policyRevision;
-    });
+    await transferTo(host, peer);
     expect(await inbox(peer)).toMatchObject({ data: { conversations: [] } });
     expect(await history(peer)).toMatchObject({ error: { code: 'NOT_FOUND' } });
     expect(await inbox(host)).toMatchObject({

@@ -80,6 +80,10 @@ export function meetingPrivatePair(participants: unknown, currentUserId: string)
   if (first === currentUserId || second === currentUserId) return [first, second] as const;
 }
 
+export function meetingIncomingMessage(conversationId: Types.ObjectId, partnerId: string) {
+  return { conversationId, senderId: new Types.ObjectId(partnerId), rootMessageId: null };
+}
+
 class HistoryDenied extends Error {
   constructor(readonly code: string) {
     super('Meeting history unavailable');
@@ -240,10 +244,23 @@ export function createMeetingHistory(
         {
           id: row._id.toHexString(),
           partnerId: pair[0] === context.auth.userId ? pair[1] : pair[0],
-          canReply: context.role === 'HOST',
+          canReply: false,
         },
       ];
     });
+    if (context.role === 'HOST') {
+      // At most one indexed existence probe per displayed pair, under one page deadline.
+      const signal = AbortSignal.timeout(query.timeoutMS);
+      const messages = db.collection('messages');
+      for (const entry of entries) {
+        entry.canReply = Boolean(
+          await messages.findOne(
+            meetingIncomingMessage(new Types.ObjectId(entry.id), entry.partnerId),
+            { ...query, signal, projection: { _id: 1 } },
+          ),
+        );
+      }
+    }
     const users = entries.length
       ? await db
           .collection('users')
