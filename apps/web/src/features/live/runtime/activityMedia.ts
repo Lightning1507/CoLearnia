@@ -76,7 +76,6 @@ export function bindActivityMediaTransitions(
   };
   const prepare: RoomMediaTransitionPort = (event, input) => {
     if (event !== 'host.help.enter' && event !== 'host.help.leave') return;
-    cancel();
     const binding = projection.getMediaBinding();
     const deadline = projection.getActivityDeadline();
     if (signal.aborted || !binding || deadline === null || deadline <= performance.now()) return;
@@ -103,6 +102,10 @@ export function bindActivityMediaTransitions(
         return;
       target = { type: 'MAIN' };
     }
+    // Selecting the current scope cannot revoke a valid publication, even if
+    // the server rejects the duplicate command. Leave any pending resume intact.
+    if (sameSessionScope(cursor.scope, target)) return;
+    cancel();
     const token = devices.holdMicrophone(cursor, target, deadline);
     if (!token) return;
     const hold: Hold = {

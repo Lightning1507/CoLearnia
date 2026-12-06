@@ -21,3 +21,9 @@ Lượt integration cuối: **7 file, 20/20 ca đạt**, qua `pnpm exec vitest r
 Chưa nghiệm thu browser thật hai tài khoản/hai mạng, mic/camera/share/RTP, TURN/refresh thực hoặc gate năm người SCRUM-132. Mock/fake clock chứng minh fencing/order và không thay các bằng chứng này. UI start/help/countdown thuộc SCRUM-121; người nhận cần ghép facade `resources.activity` theo [contract](../contracts/activity-media-client.md).
 
 Ca browser/gate cần chạy tại SHA/image tích hợp: MAIN→ACTIVITY A/B (không nghe MAIN/nhóm khác), share độc lập và tranh nguồn cùng nhóm, self-return/rejoin, help A→B→MAIN giữ đúng lựa chọn mic, expiry/cancel lúc publish/picker/create đang chờ, promotion/restore chỉ target về MAIN, host cũ mất help, ngắt mạng/reconnect và forced proof/ICE refresh. Xác nhận mic automatic-return tắt, camera đang bật tiếp tục cùng capture khi về MAIN; không capture camera vốn tắt. Ghi steps/kết quả từng ca/OS/browser/network đã lọc credential. Chưa có xác nhận consumer M4/M5 hoặc gate nên chưa đánh Done.
+
+## Review PR #201 — delta trên 453377b
+
+Hai regression bổ sung đều fail trên code trước sửa: enterHelp trùng nhóm làm mic on→off; leaveHelp đã nhận MAIN nhưng publication chờ qua deadline vẫn giữ capture và có thể bật lại. Đã chặn cùng scope trước khi cancel/hold; truyền deadline/token continuation vào publish attempt và thu publication trả trễ. Regression generation mới xác nhận timer/cleanup cũ không dừng mic mới.
+
+Sau sửa: runtime web + MAIN registry **19 file, 441/441 test đạt**; typecheck toàn repo, lint, format, harness và native media smoke đạt. `pnpm check` vẫn chưa đạt: **1.506 unit đạt / một lỗi installer node-fetch như trên**; không bypass hoặc sửa test đó. Build web chạy riêng đạt, còn cảnh báo chunk >500 kB. Lượt review này chưa chạy lại Mongo/native integration hoặc browser/TURN; 20 ca integration ở phần trước là bằng chứng của lượt triển khai trước, không ghi là đã chạy lại trên delta review. Chưa commit/push delta này.

@@ -21,12 +21,15 @@ type DevicePhase = 'off' | 'starting' | 'on' | 'stopping';
 type DeviceState = { phase: DevicePhase; error?: string; cleanupUnconfirmed?: true };
 type Snapshot = Record<DeviceKind, DeviceState> & { available: boolean };
 type Publication = { close(): Promise<void> };
+type MicrophoneContinuation = { token: object; deadline: number };
 type Attempt = {
   context: DeviceMediaContext;
   abort: AbortController;
   track?: MediaStreamTrack;
   publication?: Publication;
   detachEnded?: () => void;
+  continuation?: MicrophoneContinuation;
+  timer?: ReturnType<typeof setTimeout>;
 };
 type CameraCarry = {
   context: DeviceMediaContext;
@@ -36,7 +39,8 @@ type CameraCarry = {
   resuming: boolean;
   detachEnded: () => void;
 };
-type MicrophoneCarry = CameraCarry & { token: object; target: DeviceMediaContext['scope'] };
+type MicrophoneCarry = CameraCarry &
+  MicrophoneContinuation & { target: DeviceMediaContext['scope'] };
 
 const kinds = ['microphone', 'camera'] as const;
 const unconfirmedClose = 'Thiết bị đã tắt. Chưa xác nhận được việc đóng nguồn trên máy chủ.';
@@ -163,7 +167,11 @@ export class DeviceMedia {
     return this.#start(kind);
   }
 
-  async #start(kind: DeviceKind, retained?: MediaStreamTrack) {
+  async #start(
+    kind: DeviceKind,
+    retained?: MediaStreamTrack,
+    continuation?: MicrophoneContinuation,
+  ) {
     const context = this.#context;
     if (
       !context ||
@@ -176,8 +184,20 @@ export class DeviceMedia {
       return;
     }
     const unresolved = this.#snapshot[kind].cleanupUnconfirmed ? cleanupUnconfirmed : {};
-    const attempt: Attempt = { context, abort: new AbortController() };
+    const attempt: Attempt = {
+      context,
+      abort: new AbortController(),
+      ...(continuation && { continuation }),
+    };
     this.#attempts[kind] = attempt;
+    if (continuation) {
+      attempt.timer = setTimeout(
+        () => {
+          if (this.#attempts[kind] === attempt) void this.stop(kind);
+        },
+        Math.max(0, continuation.deadline - performance.now()),
+      );
+    }
     this.#set(kind, { phase: 'starting', ...unresolved });
     let stopped: DeviceState = { phase: 'off', ...unresolved };
     try {
@@ -210,7 +230,11 @@ export class DeviceMedia {
       const current = this.#context;
       if (!current) throw new DOMException('Call unavailable', 'AbortError');
       const publication = await this.publish(track, current, attempt.abort.signal);
-      if (attempt.abort.signal.aborted) {
+      if (
+        attempt.abort.signal.aborted ||
+        (continuation && performance.now() >= continuation.deadline)
+      ) {
+        attempt.abort.abort();
         try {
           await publication.close();
         } catch (error) {
@@ -236,6 +260,7 @@ export class DeviceMedia {
         stopped = { phase: 'off', error: message };
       }
     } finally {
+      clearTimeout(attempt.timer);
       if (!attempt.publication) {
         attempt.detachEnded?.();
         attempt.track?.stop();
@@ -277,8 +302,13 @@ export class DeviceMedia {
     attempt.abort.abort();
     attempt.detachEnded?.();
     delete this.#attempts.microphone;
+    const until = Math.min(
+      deadline,
+      performance.now() + sessionControlBudget.foregroundTransitionTimeoutMs,
+    );
     const carry: MicrophoneCarry = {
       token: {},
+      deadline: until,
       context,
       target: { ...target },
       track,
@@ -288,10 +318,7 @@ export class DeviceMedia {
         .catch(() => {}),
       timer: setTimeout(
         () => this.discardMicrophone(carry.token),
-        Math.min(
-          sessionControlBudget.foregroundTransitionTimeoutMs,
-          Math.max(0, deadline - performance.now()),
-        ),
+        Math.max(0, until - performance.now()),
       ),
       detachEnded: () => track.removeEventListener('ended', ended),
     };
@@ -303,7 +330,11 @@ export class DeviceMedia {
   }
 
   discardMicrophone(token: object) {
-    if (this.#microphoneCarry?.token === token) void this.stop('microphone');
+    if (
+      this.#microphoneCarry?.token === token ||
+      this.#attempts.microphone?.continuation?.token === token
+    )
+      void this.stop('microphone');
   }
 
   async resumeMicrophone(token: object, target: DeviceMediaContext) {
@@ -316,6 +347,7 @@ export class DeviceMedia {
       !this.#context ||
       !sameDeviceBinding(this.#context, target) ||
       !this.#allowed.microphone ||
+      performance.now() >= carry.deadline ||
       target.sessionId !== carry.context.sessionId ||
       target.epoch !== carry.context.epoch ||
       target.callGeneration !== carry.context.callGeneration ||
@@ -329,7 +361,7 @@ export class DeviceMedia {
     clearTimeout(carry.timer);
     carry.detachEnded();
     this.#set('microphone', { phase: 'off' });
-    await this.#start('microphone', carry.track);
+    await this.#start('microphone', carry.track, { token, deadline: carry.deadline });
   }
 
   #retire(kind: DeviceKind) {
@@ -419,6 +451,7 @@ export class DeviceMedia {
     }
     const attempt = this.#attempts[kind];
     if (!attempt || attempt.abort.signal.aborted) return;
+    clearTimeout(attempt.timer);
     attempt.abort.abort();
     attempt.detachEnded?.();
     if (attempt.track) {

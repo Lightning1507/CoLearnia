@@ -6,7 +6,7 @@ import { activityMediaControls, bindActivityMediaTransitions } from './activityM
 import type { SessionProjectionState } from './sessionProjectionRuntime';
 
 const id = () => crypto.randomUUID();
-function fixture() {
+function fixture(duration = 60_000) {
   const roundId = id(),
     a = id(),
     b = id();
@@ -26,7 +26,7 @@ function fixture() {
     policyRevision: 0,
     phase: 'ACTIVITY',
     hostParticipantId: cursor.participantId,
-    round: { roundId, deadline: new Date(Date.now() + 60_000).toISOString() },
+    round: { roundId, deadline: new Date(Date.now() + duration).toISOString() },
     hostControl: { helpingGroupId: null, announcement: null },
     viewer: { ...cursor, role: 'HOST', scope: { type: 'MAIN' } },
     participants: [],
@@ -52,7 +52,7 @@ function fixture() {
     cursor,
     projection: view,
   };
-  let deadline = performance.now() + 60_000;
+  let deadline = performance.now() + duration;
   const projection = {
     getMediaBinding: () => binding,
     getSnapshot: (): SessionProjectionState =>
@@ -292,6 +292,62 @@ it('does not preserve a host mic when the completed ACK requires pause', async (
     await f.controls.enterHelp(f.a);
     expect(f.track.stop).toHaveBeenCalledOnce();
     expect(f.publish).toHaveBeenCalledOnce();
+  } finally {
+    f.dispose();
+  }
+});
+
+it('keeps the current publication when enterHelp selects the group already being helped', async () => {
+  const f = fixture();
+  try {
+    f.move({ type: 'GROUP', groupId: f.a });
+    await f.devices.start('microphone');
+    f.command.mockImplementationOnce(async (_, input) => ({
+      requestId: input.requestId,
+      error: { code: 'CONFLICT', message: 'Already in this group' },
+    }));
+    await f.controls.enterHelp(f.a);
+    expect(f.devices.getSnapshot().microphone.phase).toBe('on');
+    expect(f.track.enabled).toBe(true);
+    expect(f.close).not.toHaveBeenCalled();
+    expect(f.track.stop).not.toHaveBeenCalled();
+    expect(f.publish).toHaveBeenCalledOnce();
+    expect(f.capture).toHaveBeenCalledOnce();
+  } finally {
+    f.dispose();
+  }
+});
+
+it('does not enable a late leaveHelp publication after the round deadline, even with accepted MAIN', async () => {
+  vi.useFakeTimers();
+  const f = fixture(1000);
+  let complete!: (publication: { close(): Promise<void> }) => void;
+  const lateClose = vi.fn(async () => {});
+  try {
+    f.move({ type: 'GROUP', groupId: f.a });
+    await f.devices.start('microphone');
+    f.publish.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+    );
+    f.command.mockImplementationOnce(async (_, input) => {
+      f.move({ type: 'MAIN' });
+      return f.ack(input.requestId);
+    });
+    await f.controls.leaveHelp();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.publish).toHaveBeenCalledTimes(2);
+    expect(f.track.enabled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(f.track.stop).toHaveBeenCalled();
+    complete({ close: lateClose });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lateClose).toHaveBeenCalledOnce();
+    expect(f.track.enabled).toBe(false);
+    expect(f.devices.getSnapshot().microphone.phase).toBe('off');
+    expect(f.capture).toHaveBeenCalledOnce();
   } finally {
     f.dispose();
   }
