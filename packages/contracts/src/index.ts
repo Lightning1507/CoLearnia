@@ -24,3 +24,4 @@ export * from './workspace-invitations.js';
 export * from './activity-lifecycle.js';
 export * from './private-channel-access.js';
 export * from './host-controls.js';
+export * from './board.js';
