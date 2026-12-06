@@ -21,11 +21,12 @@ import { createHttpAuth } from '../src/auth/http-auth.js';
 import { createSessionReader } from '../src/auth/read-session.js';
 import { attachmentUploadIndexes, attachmentUploadValidator } from '../src/files/upload-model.js';
 import type { AttachmentUploadDocument } from '../src/files/upload-model.js';
+import { createAttachmentDownload } from '../src/files/download-router.js';
 import { createUploadRouter } from '../src/files/upload-router.js';
 import { createUploadService } from '../src/files/upload-service.js';
 import { preflightIndexes } from '../src/lib/database-preflight.js';
 import { loadR2Config } from '../src/object-storage/r2-config.js';
-import { createR2Storage } from '../src/object-storage/r2-storage.js';
+import { createR2Storage, ObjectStorageError } from '../src/object-storage/r2-storage.js';
 import { verifyPrivateUploadBucket } from '../src/files/upload-privacy.js';
 import { createWorkspaceAccessService } from '../src/workspaces/access-service.js';
 import { channelModels } from '../src/workspaces/channel-models.js';
@@ -70,7 +71,13 @@ async function fixture(
   store?: Parameters<typeof createUploadService>[0]['storage'],
   bucket = 'fixture-private-bucket',
   bind = false,
-  privateAccess = false,
+  {
+    downloadStorage,
+    privateAccess = false,
+  }: {
+    downloadStorage?: Parameters<typeof createAttachmentDownload>[0]['storage'];
+    privateAccess?: boolean;
+  } = {},
 ) {
   const ledger = bind ? createTextSendLedger(database, 2) : undefined;
   if (ledger) await ledger.start(() => 2500);
@@ -107,7 +114,7 @@ async function fixture(
       config.SESSION_SECRET,
     ),
     database,
-    storage: store ?? { put, delete: remove },
+    storage: store ?? { put, delete: remove, matchesAttachment: async () => false },
     bucket,
     budget: {
       scratchRoot,
@@ -123,9 +130,23 @@ async function fixture(
     reportScratchFailure: vi.fn(),
   };
   const service = createUploadService(serviceOptions);
-  f.revocations.bindUploadFence(service.fence);
+  const download =
+    downloadStorage &&
+    createAttachmentDownload({
+      ...serviceOptions,
+      storage: downloadStorage,
+      processLimit: 2,
+      workspaceLimit: 1,
+      queryMs: 2500,
+    });
+  f.revocations.bindUploadFence(async (target) => {
+    await Promise.all([service.fence(target), download?.fence(target)]);
+  });
+  const router = createUploadRouter(httpAuth, () => service, ready);
+  if (download)
+    router.get('/:channelId/files/:fileId/content', httpAuth.requireAuth, download.handle);
   registerDisposer(async () => {
-    await service.stop();
+    await Promise.all([service.stop(), download?.stop()]);
     await rm(scratchRoot, { recursive: true, force: true });
   });
   const app = createApp(
@@ -142,7 +163,7 @@ async function fixture(
     undefined,
     undefined,
     {
-      router: createUploadRouter(httpAuth, () => service, ready),
+      router,
       ready,
     },
   );
@@ -328,6 +349,96 @@ it('binds verified image and file with the message and replays the same receipt 
   expect((await latest().expect(200)).body.data.items[0]).not.toHaveProperty('attachments');
 });
 
+it('requires a live TEXT binding and current Workspace access before returning private attachment ranges', async () => {
+  const body = Buffer.from('test download');
+  const readTo = vi.fn<Parameters<typeof createAttachmentDownload>[0]['storage']['readTo']>(
+    async (_key, destination, _signal, range) => {
+      destination.end(body.subarray(range!.start, range!.end + 1));
+    },
+  );
+  const f = await fixture(undefined, 'fixture-text-download', true, {
+    downloadStorage: { readTo },
+  });
+  const upload = await f.upload(uploadId(), body, 'notes.txt', 'text/plain').expect(200);
+  const fileId = upload.body.data.fileId as string;
+  const url = '/api/v1/channels/' + f.general.id + '/files/' + fileId + '/content';
+  await f.api.get(url).set('Cookie', f.host.cookie).expect(404);
+  await f.api.head(url).expect(401);
+  await f.api.head(url).set('Cookie', f.host.cookie).expect(404);
+  await f
+    .send({ clientMessageId: randomUUID(), text: 'Tài liệu', attachmentIds: [fileId] })
+    .expect(201);
+  const outsider = await f.signUp();
+  await f.api.get(url).set('Cookie', outsider.cookie).set('Range', 'bytes=2-5').expect(404);
+  await f.api.head(url).set('Cookie', outsider.cookie).set('Range', 'bytes=2-5').expect(404);
+  const head = await f.api
+    .head(url)
+    .set('Cookie', f.host.cookie)
+    .set('Range', 'bytes=2-5')
+    .expect(200)
+    .expect('Content-Length', String(body.length));
+  expect(head.headers['content-range']).toBeUndefined();
+  expect(head.text).toBeUndefined();
+  expect(readTo).not.toHaveBeenCalled();
+  const partial = await f.api
+    .get(url)
+    .set('Cookie', f.host.cookie)
+    .set('Range', 'bytes=2-5')
+    .expect(206);
+  expect(partial.headers['content-range']).toBe('bytes 2-5/' + body.length);
+  expect(partial.text).toBe('st d');
+  await f.api.get(url).set('Cookie', f.host.cookie).set('Range', 'bytes=999-').expect(416);
+});
+
+it('cancels an attachment read on HTTP logout and gives the download slot back', async () => {
+  const body = Buffer.from('logout download fixture');
+  const readTo = vi
+    .fn<Parameters<typeof createAttachmentDownload>[0]['storage']['readTo']>()
+    .mockImplementationOnce(async (_key, _destination, signal) => {
+      if (!signal) throw new Error('Missing download cancellation signal');
+      if (!signal.aborted) await once(signal, 'abort');
+      signal.throwIfAborted();
+    })
+    .mockImplementation(async (_key, destination) => {
+      destination.end(body);
+    });
+  const f = await fixture(undefined, 'fixture-logout-download', true, {
+    downloadStorage: { readTo },
+  });
+  const otherSession = await f.loginStandalone(f.host);
+  const upload = await f.upload(uploadId(), body, 'logout.txt', 'text/plain').expect(200);
+  const fileId = upload.body.data.fileId as string;
+  const url = '/api/v1/channels/' + f.general.id + '/files/' + fileId + '/content';
+  await f
+    .send({ clientMessageId: randomUUID(), text: 'Tài liệu', attachmentIds: [fileId] })
+    .expect(201);
+
+  const pending = f.api
+    .get(url)
+    .set('Cookie', f.host.cookie)
+    .then((response) => response);
+  try {
+    await vi.waitFor(() => expect(readTo).toHaveBeenCalledTimes(1));
+    await f.api.get(url).set('Cookie', otherSession.cookie).expect(503);
+
+    await f.http
+      .post('/api/v1/auth/logout')
+      .set('Origin', origin)
+      .set('Cookie', f.host.cookie)
+      .set('X-CSRF-Token', f.host.data.csrfToken)
+      .send({})
+      .expect(200);
+
+    expect(readTo.mock.calls[0]![2]?.aborted).toBe(true);
+    expect((await pending).status).toBe(404);
+    await f.api.get(url).set('Cookie', f.host.cookie).expect(401);
+    const downloaded = await f.api.get(url).set('Cookie', otherSession.cookie).expect(200);
+    expect(downloaded.text).toBe(body.toString());
+  } finally {
+    await pending;
+  }
+});
+
 it('rolls back a partial batch, rejects a changed authorization stamp and lets a file bind only once', async () => {
   const f = await fixture(undefined, 'fixture-text-atomicity', true);
   const staged = async () => {
@@ -433,7 +544,7 @@ it.each([
         signal?.throwIfAborted();
       },
     );
-    const f = await fixture({ put, delete: async () => {} });
+    const f = await fixture({ put, delete: async () => {}, matchesAttachment: async () => false });
     const id = uploadId();
     const data = Buffer.from('quota retained after a possibly committed put');
     const channelId = formatId(f.general.id);
@@ -526,6 +637,62 @@ it('releases quota only after confirmed R2 deletion and retains retryable cleanu
   expect(await f.files.findOne({ uploadId: id })).toBeNull();
 });
 
+it('reconciles an abandoned WRITING row only after the object identity is confirmed', async () => {
+  const put = vi.fn<Parameters<typeof createUploadService>[0]['storage']['put']>(
+    async (_key, stream, size) => {
+      let consumed = 0;
+      for await (const chunk of stream) consumed += (chunk as Buffer).length;
+      expect(consumed).toBe(size);
+      throw new ObjectStorageError('UNAVAILABLE');
+    },
+  );
+  const matchesAttachment = vi.fn(async () => false);
+  const remove = vi.fn(async () => {});
+  const f = await fixture(
+    { put, matchesAttachment, delete: remove },
+    'fixture-ambiguous-write-cleanup',
+  );
+  const id = uploadId();
+  const body = Buffer.from('fixture upload');
+  await f.upload(id, body, 'file.txt', 'text/plain').expect(503);
+  const pending = await f.files.findOne({ uploadId: id });
+  expect(pending).toMatchObject({
+    state: 'DELETE_PENDING',
+    objectState: 'WRITING',
+    reservedBytes: body.length,
+  });
+  const fileId = pending!._id.toHexString();
+  expect(put.mock.calls[0]?.[4]).toBe(fileId);
+  await f.files.updateOne(
+    { uploadId: id },
+    { $set: { expiresAt: new Date(0), cleanupAfter: new Date(0) } },
+  );
+  const restarted = await f.restartSweeper();
+
+  matchesAttachment.mockRejectedValueOnce(new ObjectStorageError('NOT_FOUND'));
+  await restarted.sweep();
+  await restarted.sweep();
+  expect(remove).not.toHaveBeenCalled();
+  expect(matchesAttachment).toHaveBeenLastCalledWith(pending!.storageKey, fileId, body.length);
+  expect(await f.files.findOne({ uploadId: id })).toMatchObject({
+    objectState: 'WRITING',
+    reservedBytes: body.length,
+  });
+
+  matchesAttachment.mockResolvedValueOnce(true);
+  remove.mockRejectedValueOnce(new ObjectStorageError('UNAVAILABLE'));
+  await restarted.sweep();
+  expect(await f.files.findOne({ uploadId: id })).toMatchObject({
+    objectState: 'STORED',
+    reservedBytes: body.length,
+  });
+  matchesAttachment.mockClear();
+  await restarted.sweep();
+  expect(matchesAttachment).not.toHaveBeenCalled();
+  expect(remove).toHaveBeenCalledTimes(2);
+  expect(await f.files.findOne({ uploadId: id })).toBeNull();
+});
+
 it('visits later expired uploads across Workspaces and retries earlier failures after restart', async () => {
   const blockedKeys = new Set<string>();
   const remove = vi.fn(async (key: string) => {
@@ -538,6 +705,7 @@ it('visits later expired uploads across Workspaces and retries earlier failures 
       expect(consumed).toBe(size);
     },
     delete: remove,
+    matchesAttachment: async () => false,
   };
   const bucket = 'fixture-cleanup-rotation';
   const f = await fixture(storage, bucket);
@@ -687,13 +855,16 @@ it.runIf(process.env.COLEARNIA_UPLOAD_TEST_BUCKET !== undefined)(
     if (!account || !token) throw new Error('The private R2 test needs its privacy token');
     await verifyPrivateUploadBucket(account, r2.bucket, token, AbortSignal.timeout(5000));
     const storage = createR2Storage(r2);
-    const f = await fixture(storage, r2.bucket, true);
+    const f = await fixture(storage, r2.bucket, true, { downloadStorage: storage });
     const id = uploadId();
     const body = Buffer.from('Synthetic upload through the authenticated product route.');
     try {
       await f.upload(id, body, 'test.txt', 'text/plain').expect(200);
       const row = await f.files.findOne({ uploadId: id });
       expect(row?.byteSize).toBe(body.length);
+      await expect(
+        storage.matchesAttachment(row!.storageKey, row!._id.toHexString(), body.length),
+      ).resolves.toBe(true);
       const read: Buffer[] = [];
       await storage.readTo(
         row!.storageKey,
@@ -716,6 +887,15 @@ it.runIf(process.env.COLEARNIA_UPLOAD_TEST_BUCKET !== undefined)(
         textMessageSendResponseSchema.parse(result.body).data.message.attachments,
       ).toHaveLength(1);
       expect(await f.files.findOne({ uploadId: id })).toMatchObject({ state: 'READY' });
+      const url = '/api/v1/channels/' + f.general.id + '/files/' + row!._id + '/content';
+      const ranged = await f.api
+        .get(url)
+        .set('Cookie', f.host.cookie)
+        .set('Range', 'bytes=0-8')
+        .expect(206);
+      expect(ranged.text).toBe(body.subarray(0, 9).toString());
+      const outsider = await f.signUp();
+      await f.api.get(url).set('Cookie', outsider.cookie).expect(404);
     } finally {
       try {
         await f.files.updateOne(
@@ -739,7 +919,7 @@ it.runIf(process.env.COLEARNIA_UPLOAD_TEST_BUCKET !== undefined)(
 );
 
 it('PRIVATE grant changes preserve peer uploads but revoke/re-add cannot bind older staged files or restore old media', async () => {
-  const f = await fixture(undefined, 'fixture-private-revisions', true, true);
+  const f = await fixture(undefined, 'fixture-private-revisions', true, { privateAccess: true });
   const { Channel } = channelModels(database.connection);
   await Channel.collection.updateOne({ _id: f.general._id }, { $set: { accessMode: 'PRIVATE' } });
   const peer = await f.signUp('Other member');
@@ -829,10 +1009,11 @@ it('PRIVATE revoke aborts an active object writer through the bound upload fence
         });
       },
       delete: remove,
+      matchesAttachment: async () => false,
     },
     'fixture-private-writer',
     false,
-    true,
+    { privateAccess: true },
   );
   const { Channel } = channelModels(database.connection);
   await Channel.collection.updateOne({ _id: f.general._id }, { $set: { accessMode: 'PRIVATE' } });

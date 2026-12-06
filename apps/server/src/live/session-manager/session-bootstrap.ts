@@ -42,9 +42,15 @@ export function createColdSessionArtifactGuard(database: Database): PrepareStale
       {
         kind: { $in: ['SESSION', 'GROUP', 'HOST_PRIVATE'] },
         'scope.sessionId': sessionId,
-        $expr: { $ne: [{ $type: '$closedAt' }, 'date'] },
+        $expr: {
+          $or: [
+            { $ne: [{ $type: '$closedAt' }, 'date'] },
+            { $ne: [{ $type: '$purgeAt' }, 'date'] },
+            { $lt: ['$purgeAt', '$closedAt'] },
+          ],
+        },
       },
-      { projection: { _id: 1 }, maxTimeMS: 5000 },
+      { projection: { _id: 1 }, timeoutMS: 1500, signal, readConcern: { level: 'majority' } },
     );
     const frame = await db.collection('files').findOne(
       {
@@ -57,7 +63,7 @@ export function createColdSessionArtifactGuard(database: Database): PrepareStale
           ],
         },
       },
-      { projection: { _id: 1 }, maxTimeMS: 5000 },
+      { projection: { _id: 1 }, timeoutMS: 1500, signal, readConcern: { level: 'majority' } },
     );
     if (signal.aborted) throw new SessionBootstrapError();
     const confirmed = !conversation && !frame;
