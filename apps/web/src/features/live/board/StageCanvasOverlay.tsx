@@ -12,28 +12,33 @@ export function StageCanvasOverlay({
   board,
 }: {
   video: RefObject<HTMLVideoElement | null>;
-  stream: MediaStream;
+  stream: MediaStream | undefined;
   board?: MainBoardView | undefined;
 }) {
   const [rect, setRect] = useState<StageVideoContentRect | null>(null);
-  const [ready, setReady] = useState(false);
+  const [readyStream, setReadyStream] = useState<MediaStream>();
 
+  const hasBoard = Boolean(board);
   useLayoutEffect(() => {
     const element = video.current;
-    const track = stream.getVideoTracks()[0];
-    if (!element || !track) return;
+    const track = stream?.getVideoTracks()[0];
+    if (!element || !stream || !track) return;
     const update = () => {
-      setReady(
+      setReadyStream(
         element.srcObject === stream &&
           element.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
           element.videoWidth > 0 &&
           element.videoHeight > 0 &&
           !track.muted &&
-          track.readyState === 'live',
+          track.readyState === 'live'
+          ? stream
+          : undefined,
       );
     };
-    const reset = () => setReady(false);
-    const unobserve = observeStageVideoContentRect(element, setRect);
+    const reset = () => setReadyStream(undefined);
+    const unobserve = observeStageVideoContentRect(element, (next) => {
+      if (next || !hasBoard) setRect(next);
+    });
     const videoEvents = ['loadeddata', 'playing', 'resize'];
     for (const event of videoEvents) element.addEventListener(event, update);
     element.addEventListener('emptied', reset);
@@ -49,9 +54,10 @@ export function StageCanvasOverlay({
       track.removeEventListener('unmute', update);
       track.removeEventListener('ended', reset);
     };
-  }, [video, stream]);
+  }, [video, stream, hasBoard]);
 
-  if (ready && board) return <MainBoardDrawingLayer rect={rect} {...board} />;
+  const ready = Boolean(stream && readyStream === stream);
+  if (board) return <MainBoardDrawingLayer rect={rect} ready={ready} {...board} />;
 
   return ready ? (
     <LocalDrawingLayer rect={rect} />

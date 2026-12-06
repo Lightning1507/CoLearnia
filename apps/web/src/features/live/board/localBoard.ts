@@ -196,9 +196,9 @@ export function attachLocalBoard(
       preview = transient;
       schedule();
     },
-    enable(next: boolean) {
+    enable(next: boolean, preserveDraft = false) {
       enabled = next;
-      if (!next) finish(false);
+      if (!next && !preserveDraft) finish(false);
     },
     clear() {
       finish(false);

@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, it } from 'vitest';
+import { afterAll, beforeAll, it, vi } from 'vitest';
 import {
   closeDatabase,
   disposeFixtures,
   initializeDatabase,
+  sessionJoinAckSchema,
   setup,
 } from '../../apps/server/test/main-auth-media-harness.js';
 
@@ -80,6 +82,7 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
   });
   let id = 0;
   let dialogOpen = false;
+  let policyRevision = -1;
   const pending = new Map<
     number,
     (result: { result?: unknown; error?: { message: string } }) => void
@@ -88,10 +91,22 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
     const result = JSON.parse(String(data)) as {
       id?: number;
       method?: string;
+      params?: { response?: { payloadData?: string } };
       result?: unknown;
       error?: { message: string };
     };
     if (result.method === 'Page.javascriptDialogOpening') dialogOpen = true;
+    if (result.method === 'Network.webSocketFrameReceived') {
+      const frame = result.params?.response?.payloadData;
+      if (frame?.startsWith('42[')) {
+        const [event, packet] = JSON.parse(frame.slice(2)) as [string, { policyRevision?: number }];
+        if (
+          (event === 'session.changed' || event === 'session.snapshot') &&
+          typeof packet?.policyRevision === 'number'
+        )
+          policyRevision = Math.max(policyRevision, packet.policyRevision);
+      }
+    }
     if (result.id !== undefined) pending.get(result.id)?.(result);
   });
   async function cdp<T = unknown>(method: string, params: Record<string, unknown> = {}) {
@@ -116,6 +131,7 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
     return result.result.value;
   }
   await cdp('Page.enable');
+  await cdp('Network.enable');
   for (const pair of cookie.split('; ')) {
     const equals = pair.indexOf('=');
     const result = await cdp<{ success: boolean }>('Network.setCookie', {
@@ -163,6 +179,7 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
     evaluate,
     cdp,
     click,
+    policyRevision: () => policyRevision,
     async confirmClear(accept: boolean) {
       dialogOpen = false;
       await evaluate(
@@ -248,12 +265,38 @@ it.skipIf(!chrome)(
         browser.evaluate<number>(
           'document.querySelector(\'video[aria-label="Hình ảnh sân khấu"]\')?.currentTime ?? 0',
         );
+      const observerAccount = await fixture.signUp('Thành viên kết nối lại');
+      await fixture.member(observerAccount);
+      const observer = await fixture.connect(observerAccount);
+      const joined = await fixture.join(observerAccount, observer);
+      const call = {
+        sessionId: joined.ticket.sessionId,
+        epoch: joined.ticket.epoch,
+        callGeneration: joined.result.callGeneration,
+      };
+      const revisionOf = (socketId: string, callGeneration: number) =>
+        fixture.registry.withContext(socketId, { ...call, callGeneration }, (resolved) => {
+          assert(resolved.ok);
+          return resolved.context.policyRevision;
+        });
+      const joinedRevision = await revisionOf(observer.id!, call.callGeneration);
+      await until(
+        async () => host.policyRevision() >= joinedRevision,
+        'Host missed observer join projection',
+      );
       const before = await stageTime(host);
       await host.click('Vẽ trên màn hình');
       const point = await host.evaluate<{ x: number; y: number; end: number }>(`(() => {
       const r = document.querySelector('${canvas}').getBoundingClientRect();
       return { x:r.x+r.width*.25, y:r.y+r.height*.5, end:r.x+r.width*.65 };
     })()`);
+      await host.evaluate(`(() => {
+        window.boardPointerEvents = [];
+        const board = document.querySelector('${canvas}');
+        for (const kind of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture'])
+          board.addEventListener(kind, () => window.boardPointerEvents.push(kind));
+        return true;
+      })()`);
       await host.cdp('Input.dispatchMouseEvent', {
         type: 'mousePressed',
         button: 'left',
@@ -267,6 +310,54 @@ it.skipIf(!chrome)(
         x: point.end,
         y: point.y,
       });
+      await host.evaluate(`window.boardUnderPointer = document.querySelector('${canvas}'); true`);
+      const observerId = observer.id!;
+      const disconnect = vi.spyOn(fixture.registry, 'disconnect');
+      try {
+        observer.disconnect();
+        const completion = await until(async () => {
+          const index = disconnect.mock.calls.findIndex(([socketId]) => socketId === observerId);
+          return index < 0 ? undefined : { task: disconnect.mock.results[index]!.value };
+        }, 'Observer did not disconnect');
+        await completion.task;
+      } finally {
+        disconnect.mockRestore();
+      }
+      const resumed = await fixture.connect(observerAccount);
+      const ack = sessionJoinAckSchema.parse(
+        await resumed.timeout(5000).emitWithAck('session.resume', {
+          ...call,
+          requestId: randomUUID(),
+          resumeTicket: joined.result.resumeTicket,
+        }),
+      );
+      assert('data' in ack, 'Observer did not resume');
+      const resumedRevision = await revisionOf(resumed.id!, ack.data.result.callGeneration);
+      assert(
+        resumedRevision > joinedRevision,
+        'Observer reconnect did not advance policy revision',
+      );
+      await until(
+        async () =>
+          host.policyRevision() >= resumedRevision && member.policyRevision() >= resumedRevision,
+        'A browser missed the observer resume projection',
+      );
+      await host.evaluate(
+        'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))',
+      );
+      assert(
+        await host.evaluate<boolean>(
+          `window.boardUnderPointer === document.querySelector('${canvas}')`,
+        ),
+        'Host canvas was replaced during a draft stroke',
+      );
+      await until(
+        () =>
+          host.evaluate<boolean>(
+            `document.querySelector('${canvas}').classList.contains('pointer-events-auto')`,
+          ),
+        'Host drawing surface did not return after media resync',
+      );
       await host.cdp('Input.dispatchMouseEvent', {
         type: 'mouseReleased',
         button: 'left',
@@ -282,7 +373,10 @@ it.skipIf(!chrome)(
         until(
           () => host.evaluate<boolean>(`${hasSequence(1)} && ${hasInk}`),
           'Host did not paint its committed stroke',
-        ),
+        ).catch(async (error: unknown) => {
+          const events = await host.evaluate<string[]>('window.boardPointerEvents');
+          throw new Error(`Host stroke pointer events: ${events.join(', ')}`, { cause: error });
+        }),
         until(
           () => member.evaluate<boolean>(`${hasSequence(1)} && ${hasInk}`),
           'Member did not paint the same stroke',
@@ -332,7 +426,7 @@ it.skipIf(!chrome)(
         () => host.evaluate<boolean>(`${hasSequence(0)} && !${hasInk}`),
         'New source did not start with an empty board',
       );
-      assert.equal(fixture.registry.stats().ownerships, 2);
+      assert.equal(fixture.registry.stats().ownerships, 3);
     } finally {
       for (const close of closers.reverse()) await close();
     }

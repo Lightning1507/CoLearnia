@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { mainBoardAckSchema, mainBoardDeliverySchema } from '@colearnia/contracts';
 import type {
   MainBoardAck,
@@ -45,11 +45,16 @@ export function useMainBoard(
   const { sourceId, sourceGeneration, sourceRevision } = source;
   const [state, setState] = useState<State>({});
   const actions = useRef<Operations | undefined>(undefined);
+  const refreshSnapshot = useRef<(() => void) | undefined>(undefined);
+  const revision = useRef(policyRevision);
+  useLayoutEffect(() => {
+    revision.current = policyRevision;
+  }, [policyRevision]);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     let view: State = {};
-    let reading = false;
+    let snapshotTask: Promise<void> | undefined;
     let previewTask: Promise<unknown> | undefined;
     let previewTimer: ReturnType<typeof setTimeout> | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -60,7 +65,7 @@ export function useMainBoard(
       epoch,
       callGeneration,
       audienceEpoch,
-      expectedPolicyRevision: policyRevision,
+      expectedPolicyRevision: revision.current,
     });
     const source: MainBoardSource = {
       sourceId,
@@ -78,19 +83,21 @@ export function useMainBoard(
       context.source.sourceId === sourceId &&
       context.source.sourceGeneration === sourceGeneration &&
       context.source.sourceRevision === sourceRevision;
-    async function resync() {
-      if (reading || signal.aborted) return;
-      reading = true;
+    async function readSnapshot() {
       let timedOut = false;
       try {
         const input = { ...stamp(), kind: 'SNAPSHOT' as const, payload: { source } };
         const ack = mainBoardAckSchema.parse(await transport.requestBoard(input, signal));
         signal.throwIfAborted();
+        if (input.expectedPolicyRevision !== revision.current) {
+          timedOut = true;
+          return;
+        }
         if (ack.requestId !== input.requestId) return;
         if ('error' in ack) {
-          if (ack.error.code !== 'SERVER_BUSY') {
+          if (ack.error.code !== 'SERVER_BUSY' && ack.error.code !== 'CONFLICT') {
             wanted = 0;
-            view = { status: 'Bảng vẽ chưa sẵn sàng.' };
+            view = { busy: view.busy ?? false, status: 'Bảng vẽ chưa sẵn sàng.' };
             setState(view);
           } else timedOut = true;
           return;
@@ -106,12 +113,17 @@ export function useMainBoard(
       } catch {
         timedOut = !signal.aborted;
       } finally {
-        reading = false;
         if (!signal.aborted && (timedOut || wanted > (view.snapshot?.sequence ?? 0))) {
           clearTimeout(retry);
           retry = setTimeout(() => void resync(), 1000);
         }
       }
+    }
+    function resync() {
+      if (snapshotTask || previewTask || view.busy || signal.aborted) return;
+      snapshotTask = readSnapshot().finally(() => {
+        snapshotTask = undefined;
+      });
     }
     const receive = (raw: unknown) => {
       const decoded = mainBoardDeliverySchema.safeParse(raw);
@@ -121,7 +133,7 @@ export function useMainBoard(
       if (
         packet.callGeneration !== callGeneration ||
         packet.audienceEpoch !== audienceEpoch ||
-        packet.policyRevision !== policyRevision ||
+        packet.policyRevision !== revision.current ||
         !belongs(event.context)
       )
         return;
@@ -159,36 +171,42 @@ export function useMainBoard(
     async function mutate(kind: 'COMMIT' | 'UNDO' | 'CLEAR', stroke?: Brush) {
       const snapshot = view.snapshot;
       if (!canDraw || !snapshot || signal.aborted || view.busy) return;
-      const base = {
-        ...stamp(),
-        payload: { board: snapshot.context, baseVersion: snapshot.version },
-      };
-      const command: MainBoardCommand | undefined =
-        kind === 'COMMIT'
-          ? stroke && { ...base, kind, payload: { ...base.payload, stroke } }
-          : { ...base, kind };
-      if (!command) return;
+      const payload = { board: snapshot.context, baseVersion: snapshot.version };
+      const operation =
+        kind === 'COMMIT' ? stroke && { kind, payload: { ...payload, stroke } } : { kind, payload };
+      if (!operation) return;
       apply({ busy: true });
+      let recover = false;
       try {
-        await previewTask;
+        // Claim the write slot before draining the current reader or preview.
+        await (snapshotTask ?? previewTask);
         signal.throwIfAborted();
+        if (view.snapshot?.context.boardId !== snapshot.context.boardId) return;
+        const command: MainBoardCommand = { ...stamp(), ...operation };
         const ack = mainBoardAckSchema.parse(await transport.requestBoard(command, signal));
         signal.throwIfAborted();
         if (ack.requestId !== command.requestId || 'error' in ack) {
           apply({ status: 'Thao tác chưa được áp dụng. Đang đồng bộ bảng vẽ.' });
-          void resync();
+          recover = true;
           return;
         }
         if (ack.data.kind === 'MUTATION') {
           if (ack.data.event)
-            receive({ callGeneration, policyRevision, audienceEpoch, board: ack.data.event });
+            receive({
+              callGeneration,
+              policyRevision: command.expectedPolicyRevision,
+              audienceEpoch,
+              board: ack.data.event,
+            });
           wanted = Math.max(wanted, ack.data.sequence);
-          if ((view.snapshot?.sequence ?? 0) < wanted) void resync();
         }
       } catch {
-        if (!signal.aborted) void resync();
+        recover = true;
       } finally {
-        if (!signal.aborted) apply({ busy: false });
+        if (!signal.aborted) {
+          apply({ busy: false });
+          if (recover || (view.snapshot?.sequence ?? 0) < wanted) resync();
+        }
       }
     }
     actions.current = {
@@ -196,7 +214,14 @@ export function useMainBoard(
       undo: () => void mutate('UNDO'),
       clear: () => void mutate('CLEAR'),
       preview(stroke) {
-        if (!canDraw || !view.snapshot || signal.aborted || previewTask || view.busy || reading)
+        if (
+          !canDraw ||
+          !view.snapshot ||
+          signal.aborted ||
+          previewTask ||
+          view.busy ||
+          snapshotTask
+        )
           return;
         previewTask = transport
           .requestBoard(
@@ -213,14 +238,14 @@ export function useMainBoard(
           });
       },
     };
+    refreshSnapshot.current = resync;
     void resync();
     // Repair a dropped terminal event even if no further sequence is published.
-    const refresh = setInterval(() => {
-      if (!view.busy && !previewTask) void resync();
-    }, 15000);
+    const refresh = setInterval(resync, 15000);
     return () => {
       controller.abort();
       actions.current = undefined;
+      refreshSnapshot.current = undefined;
       unsubscribe();
       clearInterval(refresh);
       clearTimeout(retry);
@@ -232,11 +257,11 @@ export function useMainBoard(
     epoch,
     callGeneration,
     audienceEpoch,
-    policyRevision,
     sourceId,
     sourceGeneration,
     sourceRevision,
     canDraw,
   ]);
+  useEffect(() => refreshSnapshot.current?.(), [policyRevision]);
   return { state, actions };
 }

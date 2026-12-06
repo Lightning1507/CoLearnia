@@ -33,7 +33,7 @@ type RoomShellProps = {
   stageMedia?:
     | {
         call: CallHandle;
-        stream: MediaStream;
+        stream: MediaStream | undefined;
         boardSource?: MediaSourceDescriptor | undefined;
       }
     | undefined;
@@ -67,7 +67,7 @@ function StageVideo({
   boardKey,
   board,
 }: {
-  stream: MediaStream;
+  stream: MediaStream | undefined;
   onContentRect: RoomShellProps['onStageVideoContentRect'];
   boardKey: string | undefined;
   board: MainBoardView | undefined;
@@ -78,7 +78,7 @@ function StageVideo({
     const element = video.current;
     if (!element) return;
 
-    element.srcObject = stream;
+    element.srcObject = stream ?? null;
     return () => {
       element.srcObject = null;
     };
@@ -201,17 +201,16 @@ export function RoomShell({
     }
   }, [showAudioRecovery]);
   // The handle and snapshot share the identity of the same call generation.
-  const stream =
+  const currentStage =
     roomCall?.status === 'active' && stageMedia?.call.identity === roomCall.identity
-      ? stageMedia.stream
+      ? stageMedia
       : undefined;
-  const sharedStage = !error && roomCall?.status === 'active' && Boolean(stage || stream);
+  const stream = currentStage?.stream;
   const identity = roomCall?.identity;
-  const source = stageMedia?.boardSource;
+  const source = currentStage?.boardSource;
   const projection = participantProjection;
   const board: MainBoardView | undefined =
     boardTransport &&
-    stream &&
     identity &&
     source?.sourceKind === 'SCREEN' &&
     source.scope.type === 'MAIN' &&
@@ -244,13 +243,13 @@ export function RoomShell({
       identity?.sessionId,
       identity?.epoch,
       identity?.callGeneration,
-      projection?.policyRevision,
       projection?.viewer.audienceEpoch,
+      board.canDraw,
       source?.sourceId,
       source?.sourceGeneration,
       source?.sourceRevision,
-      stream?.id,
     ]);
+  const sharedStage = !error && roomCall?.status === 'active' && Boolean(stage || stream || board);
   const meetingTiles = meetingLayout && roomCall?.status === 'active' && (
     <MeetingTiles
       snapshot={cameras}
@@ -306,7 +305,7 @@ export function RoomShell({
                     <p role="alert">{error}</p>
                   ) : (
                     (stage ??
-                    (stream ? (
+                    (stream || board ? (
                       <StageVideo
                         stream={stream}
                         onContentRect={onStageVideoContentRect}

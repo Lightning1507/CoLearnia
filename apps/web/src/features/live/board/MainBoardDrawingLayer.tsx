@@ -15,11 +15,12 @@ export type MainBoardView = {
 
 export function MainBoardDrawingLayer({
   rect,
+  ready,
   transport,
   source,
   projection,
   canDraw,
-}: MainBoardView & { rect: StageVideoContentRect | null }) {
+}: MainBoardView & { rect: StageVideoContentRect | null; ready: boolean }) {
   const { state, actions } = useMainBoard(transport, source, projection, canDraw);
   const canvas = useRef<HTMLCanvasElement>(null);
   const control = useRef<HTMLButtonElement>(null);
@@ -63,7 +64,10 @@ export function MainBoardDrawingLayer({
   useLayoutEffect(() => {
     renderer.current?.project(state.snapshot?.strokes ?? [], state.preview);
   }, [state.snapshot, state.preview]);
-  useLayoutEffect(() => renderer.current?.enable(enabled), [enabled]);
+  useLayoutEffect(
+    () => renderer.current?.enable(enabled && ready, enabled && !ready),
+    [enabled, ready],
+  );
 
   return (
     <div
@@ -80,14 +84,14 @@ export function MainBoardDrawingLayer({
         ref={canvas}
         aria-hidden="true"
         data-main-board-sequence={state.snapshot?.sequence}
-        className={`absolute z-10 ${enabled ? 'pointer-events-auto touch-none cursor-crosshair' : 'pointer-events-none'}`}
+        className={`absolute z-10 ${ready && enabled ? 'pointer-events-auto touch-none cursor-crosshair' : 'pointer-events-none'} ${ready ? '' : 'opacity-0'}`}
         style={
           rect
             ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height }
             : { width: 0, height: 0 }
         }
       />
-      {canDraw && (
+      {ready && canDraw && (
         <div className="pointer-events-auto absolute right-2 top-2 z-20 flex flex-wrap gap-1 rounded-lg bg-slate-950/90 p-1 text-xs text-white">
           <button
             ref={control}
