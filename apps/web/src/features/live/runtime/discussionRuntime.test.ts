@@ -63,6 +63,64 @@ it('keeps the original command identity across uncertain delivery and pending cl
   expect(f.projection.resync).toHaveBeenCalledTimes(3);
 });
 
+it('retries an announcement with the same identity and releases completed cleanupPending', async () => {
+  const f = fixture();
+  let calls = 0;
+  f.command.mockImplementation(async (_, input) => {
+    if (++calls === 1) throw new Error('ACK lost');
+    return {
+      requestId: input.requestId,
+      data: {
+        status: calls === 2 ? 'pending' : 'completed',
+        result: {
+          policyRevision: 2,
+          callGeneration: context.callGeneration,
+          audienceEpoch: context.audienceEpoch,
+          scope: calls === 2 ? null : { type: 'MAIN' },
+          cleanupPending: true,
+          microphone: 'preserve',
+          announcement: null,
+        },
+      },
+    };
+  });
+  const announcementId = crypto.randomUUID();
+  await f.runtime.run('announcement.stop', { announcementId });
+  expect(f.runtime.getSnapshot()).toMatchObject({ phase: 'unknown', event: 'announcement.stop' });
+  await f.runtime.run('announcement.start', {});
+  expect(f.command).toHaveBeenCalledTimes(1);
+  await f.runtime.retry();
+  expect(f.runtime.getSnapshot().phase).toBe('pending');
+  await f.runtime.retry();
+  expect(f.runtime.getSnapshot().phase).toBe('idle');
+  expect(f.command.mock.calls[0]).toEqual(f.command.mock.calls[2]);
+  expect(f.command.mock.calls[2]?.[1].payload).toEqual({ announcementId });
+  f.abort.abort();
+});
+
+it('resyncs after completed announcement without applying ACK as a media grant', async () => {
+  const f = fixture();
+  f.command.mockImplementation(async (_, input) => ({
+    requestId: input.requestId,
+    data: {
+      status: 'completed',
+      result: {
+        policyRevision: context.policyRevision,
+        callGeneration: context.callGeneration,
+        audienceEpoch: context.audienceEpoch,
+        scope: { type: 'MAIN' },
+        cleanupPending: false,
+        microphone: 'preserve',
+        announcement: null,
+      },
+    },
+  }));
+  await f.runtime.run('announcement.stop', { announcementId: crypto.randomUUID() });
+  expect(f.runtime.getSnapshot().phase).toBe('idle');
+  expect(f.projection.resync).toHaveBeenCalledOnce();
+  f.abort.abort();
+});
+
 it('does not publish a late command outcome or resync a replaced call', async () => {
   const f = fixture();
   let resolve!: (value: unknown) => void;

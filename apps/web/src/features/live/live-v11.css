@@ -858,3 +858,45 @@
   padding: 0;
   margin: 0;
 }
+/* Local playback controls use the existing room slot, independent of panel lifecycle. */
+.room-audio-controls {
+  padding: 0.75rem;
+  max-width: 36rem;
+}
+.live-room-volume {
+  position: relative;
+}
+.room-audio-controls[open] {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  width: min(90vw, 30rem);
+  max-height: min(65vh, 32rem);
+  overflow: auto;
+  background: var(--meeting-surface);
+  box-shadow: 0 0.5rem 2rem #0003;
+  border-radius: 0.75rem;
+  z-index: 10;
+}
+.room-audio-controls summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.room-audio-level {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-block: 0.75rem;
+}
+.room-audio-level label {
+  display: flex;
+  flex: 1;
+  gap: 0.5rem;
+  align-items: center;
+  min-width: 12rem;
+}
+.room-audio-level input {
+  min-width: 5rem;
+  width: 100%;
+}

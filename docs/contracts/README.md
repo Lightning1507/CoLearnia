@@ -1,5 +1,7 @@
 # Contracts
 
+**Audio nhóm/volume/announcement (SCRUM-119):** [graph dùng chung, preference, routing và vòng đời client](group-audio-client.md).
+
 **Host hỗ trợ/announcement (SCRUM-131):** [lệnh, audience, timeout và bàn giao M3](host-controls.md).
 
 **Host tạm/hoàn quyền (SCRUM-126):** [disconnect, chuỗi kế vị, authority và cleanup](host-succession.md); dùng lifecycle/CAS chung với chuyển host chính thức.

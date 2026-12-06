@@ -1,3 +1,16 @@
+import { audioPreferences, boundLevels, defaultLevel, validLevelKey } from './audioPreferences';
+import type { AudioBus, AudioLevel, AudioLevels, AudioPreferenceScope } from './audioPreferences';
+export type AudioRoute = Readonly<{ participantId: string; bus: AudioBus }>;
+export type AudioSettings = Readonly<{
+  levels: AudioLevels;
+  speakers: readonly AudioRoute[];
+  announcement: boolean;
+}>;
+export const emptyAudioSettings: AudioSettings = Object.freeze({
+  levels: {},
+  speakers: [],
+  announcement: false,
+});
 export type SpeakingState = 'speaking' | 'silent' | 'unavailable';
 type MicMeter = {
   track: MediaStreamTrack;
@@ -18,6 +31,8 @@ type AudioOutput = {
   onEnded: () => void;
   references: number;
   playback: HTMLAudioElement;
+  gain: GainNode;
+  route: AudioRoute;
 };
 
 // The call owns this graph. Consumers own their tracks and the graph borrows them.
@@ -31,6 +46,12 @@ export class AudioGraph {
   #blocked = false;
   #closed = false;
   #resumeError: string | null = null;
+  #preferences = audioPreferences();
+  #levels: AudioLevels = {};
+  #settings: AudioSettings = emptyAudioSettings;
+  #announcement: { key: string; participantId: string; deadline: number } | undefined;
+  #announcing = false;
+  #announcementTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly notify: () => void,
@@ -40,6 +61,125 @@ export class AudioGraph {
 
   get blocked() {
     return this.#blocked;
+  }
+
+  configurePreferences(scope: AudioPreferenceScope) {
+    this.#preferences = audioPreferences(scope);
+    this.#levels = this.#preferences.read();
+    this.#applyLevels();
+    this.#publishSettings();
+  }
+
+  getSettings = () => this.#settings;
+  setLevel(key: string, patch: Partial<AudioLevel>) {
+    if (
+      this.#closed ||
+      !validLevelKey(key) ||
+      (patch.volume !== undefined &&
+        (!Number.isFinite(patch.volume) || patch.volume < 0 || patch.volume > 1)) ||
+      (patch.muted !== undefined && typeof patch.muted !== 'boolean')
+    )
+      return;
+    const previous = this.#levels[key] ?? defaultLevel;
+    const next: AudioLevel = {
+      volume: patch.volume ?? previous.volume,
+      muted: patch.muted ?? previous.muted,
+    };
+    if (next.volume === previous.volume && next.muted === previous.muted) return;
+    const entries = Object.entries(this.#levels).filter(([name]) => name !== key);
+    this.#levels = boundLevels(Object.fromEntries([...entries, [key, next]]));
+    this.#preferences.write(this.#levels);
+    this.#applyLevels();
+    this.#publishSettings();
+  }
+
+  setAnnouncement(next: { key: string; participantId: string; deadline: number } | null) {
+    if (this.#closed) return;
+    clearTimeout(this.#announcementTimer);
+    const previous = this.#announcement;
+    if (next) {
+      this.#announcement = {
+        ...next,
+        deadline: Math.min(
+          next.deadline,
+          performance.now() + 30_000,
+          previous?.key === next.key ? previous.deadline : Infinity,
+        ),
+      };
+      const announcement = this.#announcement;
+      this.#announcing =
+        Number.isFinite(announcement.deadline) && announcement.deadline > performance.now();
+      if (this.#announcing)
+        this.#announcementTimer = setTimeout(
+          () => {
+            if (this.#announcement !== announcement) return;
+            this.#announcing = false;
+            this.#applyLevels();
+            this.#publishSettings();
+          },
+          Math.max(0, announcement.deadline - performance.now()),
+        );
+    } else this.#announcing = false;
+    this.#applyLevels();
+    if (this.#settings.announcement !== this.#announcing) this.#publishSettings();
+  }
+
+  route(track: MediaStreamTrack, route: AudioRoute) {
+    const output = this.#outputs.get(track.id);
+    if (
+      !output ||
+      output.track !== track ||
+      (output.route.participantId === route.participantId && output.route.bus === route.bus)
+    )
+      return;
+    output.route = { ...route };
+    this.#applyLevels();
+    this.#publishSettings();
+  }
+
+  #level(key: string) {
+    const level = this.#levels[key] ?? defaultLevel;
+    return level.muted ? 0 : level.volume;
+  }
+  #ramp(parameter: AudioParam, value: number) {
+    const time = this.#context?.currentTime ?? 0;
+    if (typeof parameter.linearRampToValueAtTime !== 'function') {
+      parameter.value = value;
+      return;
+    }
+    if (typeof parameter.cancelAndHoldAtTime === 'function') parameter.cancelAndHoldAtTime(time);
+    else {
+      parameter.cancelScheduledValues(time);
+      parameter.setValueAtTime(parameter.value, time);
+    }
+    parameter.linearRampToValueAtTime(value, time + 0.04);
+  }
+  #routeGain({ participantId, bus }: AudioRoute) {
+    const factor =
+      this.#announcing &&
+      bus === 'discussion' &&
+      participantId !== this.#announcement?.participantId
+        ? 0.2
+        : 1;
+    return this.#level(`speaker:${participantId}`) * this.#level(bus) * factor;
+  }
+  #applyLevels() {
+    if (this.#outputGain) this.#ramp(this.#outputGain.gain, 0.7 * this.#level('master'));
+    for (const output of this.#outputs.values()) {
+      this.#ramp(output.gain.gain, this.#routeGain(output.route));
+    }
+  }
+  #publishSettings() {
+    this.#settings = {
+      levels: this.#levels,
+      speakers: [
+        ...new Map(
+          [...this.#outputs.values()].map((o) => [o.route.participantId, o.route]),
+        ).values(),
+      ],
+      announcement: this.#announcing,
+    };
+    this.notify();
   }
 
   getDiagnostics() {
@@ -64,10 +204,19 @@ export class AudioGraph {
     };
   }
 
-  attach(track: MediaStreamTrack): () => void {
+  attach(
+    track: MediaStreamTrack,
+    route: AudioRoute = { participantId: track.id, bus: 'discussion' },
+  ): () => void {
     if (this.#closed || track.kind !== 'audio' || track.readyState === 'ended') return () => {};
 
     let output = this.#outputs.get(track.id);
+    if (output && output.track !== track) {
+      this.#remove(track.id);
+      output = undefined;
+    }
+    const meter = this.#meters.get(track.id);
+    if (meter && meter.track !== track) this.#removeMeter(track.id);
     if (!output) {
       const context = this.#getContext();
       const stream = new MediaStream([track]);
@@ -86,9 +235,15 @@ export class AudioGraph {
       }
       const onEnded = () => this.#remove(track.id);
       track.addEventListener('ended', onEnded, { once: true });
-      output = { track, node, playback, onEnded, references: 0 };
+      const gain = context.createGain();
+      // Saved mute/volume must apply before the new Producer becomes audible.
+      gain.gain.value = this.#routeGain(route);
+      output = { track, node, playback, onEnded, references: 0, gain, route: { ...route } };
       this.#outputs.set(track.id, output);
-      node.connect(this.#limiter!);
+      node.connect(gain);
+      gain.connect(this.#limiter!);
+      this.#applyLevels();
+      this.#publishSettings();
       this.#startPlayback(output);
     }
 
@@ -184,6 +339,7 @@ export class AudioGraph {
 
   dispose() {
     this.#closed = true;
+    clearTimeout(this.#announcementTimer);
     const context = this.#context;
     this.#context = undefined;
     for (const id of this.#outputs.keys()) this.#remove(id);
@@ -210,7 +366,7 @@ export class AudioGraph {
       limiter.release.value = 0.12;
       const outputGain = context.createGain();
       // Offset the browser compressor's makeup gain and leave peak margin.
-      outputGain.gain.value = 0.7;
+      outputGain.gain.value = 0.7 * this.#level('master');
       limiter.connect(outputGain).connect(context.destination);
       this.#limiter = limiter;
       this.#outputGain = outputGain;
@@ -225,10 +381,12 @@ export class AudioGraph {
     if (!output) return;
     this.#outputs.delete(id);
     output.track.removeEventListener('ended', output.onEnded);
-    if (this.#meters.get(id)?.node === output.node) output.node.disconnect(this.#limiter!);
+    if (this.#meters.get(id)?.node === output.node) output.node.disconnect(output.gain);
     else output.node.disconnect();
+    output.gain.disconnect();
     output.playback.pause();
     output.playback.srcObject = null;
+    this.#publishSettings();
     if (this.#outputs.size === 0) this.#resumeError = null;
     this.#updateBlocked();
   }
