@@ -17,6 +17,27 @@ import type { MainCall } from '../runtime/mainCall';
 
 type Inbox = Extract<ReturnType<typeof meetingChatInboxAckSchema.parse>, { data: unknown }>['data'];
 type Pair = Inbox['conversations'][number];
+const historyLimit = 240;
+const emptyHistory = {
+  messages: [] as MeetingChatMessage[],
+  cursor: null as string | null,
+  browsingOlder: false,
+};
+
+function recentHistory(
+  history: typeof emptyHistory,
+  messages: MeetingChatMessage[],
+  cursor: string | null,
+  reset = false,
+) {
+  const merged = merge(reset ? [] : history.messages, messages);
+  const retained = merged.slice(-historyLimit);
+  return {
+    messages: retained,
+    cursor: merged.length > historyLimit ? retained[0]!.id : cursor,
+    browsingOlder: false,
+  };
+}
 
 export function MeetingChatPanel({
   call,
@@ -27,10 +48,11 @@ export function MeetingChatPanel({
 }) {
   const [tab, setTab] = useState<'EVERYONE' | 'HOST'>('EVERYONE');
   const [pairs, setPairs] = useState<Pair[]>([]);
-  const [pair, setPair] = useState<Pair>();
+  const [pairId, setPairId] = useState<string>();
+  const pair = pairs.find(({ id }) => id === pairId);
   const [pairCursor, setPairCursor] = useState<string | null>(null);
-  const [messages, setMessages] = useState<MeetingChatMessage[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
+  const [history, setHistory] = useState(emptyHistory);
+  const { messages, cursor, browsingOlder } = history;
   const [text, setText] = useState('');
   const [file, setFile] = useState<File>();
   const filePicker = useRef<HTMLInputElement>(null);
@@ -74,13 +96,13 @@ export function MeetingChatPanel({
   const hostName = projection.participants.find(
     (person) => person.participantId === hostId,
   )?.displayName;
-  const tabHasHistory = tab === 'EVERYONE' || Boolean(pair);
+  const tabHasHistory = tab === 'EVERYONE' || pairId !== undefined;
   const destination: MeetingChatSendInput['destination'] | undefined =
     tab === 'EVERYONE'
       ? { type: 'EVERYONE' }
       : pair && currentHost && pair.canReply
         ? { type: 'HOST_REPLY', conversationId: pair.id }
-        : !pair && !currentHost && hostId
+        : !pairId && !currentHost && hostId
           ? { type: 'HOST', participantId: hostId }
           : undefined;
 
@@ -99,23 +121,23 @@ export function MeetingChatPanel({
           );
           if ('error' in reply) throw new Error(reply.error.message);
           if (!abort.signal.aborted) {
-            setPairs((existing) =>
-              [
-                ...new Map(
-                  [...reply.data.conversations, ...existing].map((item) => [item.id, item]),
-                ).values(),
-              ].slice(0, 100),
-            );
+            setPairs((existing) => {
+              const incoming = new Set(reply.data.conversations.map(({ id }) => id));
+              return [
+                ...reply.data.conversations,
+                ...existing.filter(({ id }) => !incoming.has(id)),
+              ].slice(0, 100);
+            });
             if (!loaded) setPairCursor(reply.data.nextBefore);
           }
         }
-        if (tabHasHistory) {
+        if (tabHasHistory && !browsingOlder) {
           const read = async (before?: string) => {
             const reply = meetingChatHistoryAckSchema.parse(
               await call.meetingChatCommand(
                 context,
                 'meeting.chat.history',
-                { ...(pair && { conversationId: pair.id }), ...(before && { before }) },
+                { ...(pairId && { conversationId: pairId }), ...(before && { before }) },
                 abort.signal,
               ),
             );
@@ -133,14 +155,11 @@ export function MeetingChatPanel({
             found = older.messages.some((message) => message.id === head);
           }
           if (!abort.signal.aborted) {
-            if (before && !found) {
-              setMessages(merge([], catchUp));
-              setCursor(before);
-              setNotice('Có thêm tin cũ. Chọn Xem tin cũ hơn để tải tiếp.');
-            } else {
-              setMessages((existing) => merge(existing, catchUp));
-              if (!loaded) setCursor(page.nextBefore);
-            }
+            const reset = !loaded || !found;
+            setHistory((existing) =>
+              recentHistory(existing, catchUp, reset ? before : existing.cursor, reset),
+            );
+            if (!found && before) setNotice('Có thêm tin cũ. Chọn Xem tin cũ hơn để tải tiếp.');
             head = page.messages[0]?.id;
           }
         }
@@ -161,15 +180,14 @@ export function MeetingChatPanel({
       clearInterval(timer);
       unsubscribe();
     };
-  }, [call, pair, tab, tabHasHistory]);
+  }, [browsingOlder, call, pairId, tab, tabHasHistory]);
 
-  function select(nextTab: typeof tab, nextPair?: Pair) {
-    if (sending) return;
+  function select(nextTab: typeof tab, nextPairId?: string) {
+    if (sending || (nextTab === tab && nextPairId === pairId)) return;
     selection.current++;
     setTab(nextTab);
-    setPair(nextPair);
-    setMessages([]);
-    setCursor(null);
+    setPairId(nextPairId);
+    setHistory(emptyHistory);
     setText('');
     setFile(undefined);
     setConfirmImage(false);
@@ -211,14 +229,20 @@ export function MeetingChatPanel({
           await call.meetingChatCommand(
             projection,
             'meeting.chat.history',
-            { before: cursor, ...(pair && { conversationId: pair.id }) },
+            { before: cursor, ...(pairId && { conversationId: pairId }) },
             signal,
           ),
         );
         if ('error' in reply) throw new Error(reply.error.message);
         if (view !== selection.current) return;
-        setMessages((existing) => merge(reply.data.messages, existing, 'older'));
-        setCursor(reply.data.nextBefore);
+        setHistory((existing) => {
+          const merged = merge(existing.messages, reply.data.messages);
+          return {
+            messages: merged.slice(0, historyLimit),
+            cursor: reply.data.nextBefore,
+            browsingOlder: existing.browsingOlder || merged.length > historyLimit,
+          };
+        });
       }
     } catch {
       setNotice('Chưa tải được tin trước đó. Vui lòng thử lại.');
@@ -280,8 +304,13 @@ export function MeetingChatPanel({
         ),
       );
       if ('error' in reply) throw new Error(reply.error.message);
-      if (tabHasHistory) setMessages((existing) => merge(existing, [reply.data.message]));
-      else setNotice('Đã gửi riêng cho Host. Tin sẽ xuất hiện trong Hộp thư Host.');
+      if (!tabHasHistory) setNotice('Đã gửi riêng cho Host. Tin sẽ xuất hiện trong Hộp thư Host.');
+      if (tabHasHistory)
+        setHistory((existing) =>
+          existing.browsingOlder
+            ? existing
+            : recentHistory(existing, [reply.data.message], existing.cursor),
+        );
       intent.current = undefined;
       upload.current = undefined;
       setFile(undefined);
@@ -350,14 +379,9 @@ export function MeetingChatPanel({
           <label className="grid gap-1">
             Cặp trao đổi riêng
             <select
-              value={pair?.id ?? ''}
+              value={pairId ?? ''}
               disabled={sending}
-              onChange={(event) =>
-                select(
-                  'HOST',
-                  pairs.find((item) => item.id === event.target.value),
-                )
-              }
+              onChange={(event) => select('HOST', event.target.value || undefined)}
             >
               <option value="">Chọn cuộc trò chuyện</option>
               {pairs.map((item) => (
@@ -377,6 +401,20 @@ export function MeetingChatPanel({
       {loading && <p role="status">Đang tải chat…</p>}
       {tabHasHistory && (
         <div className="max-h-80 overflow-auto" aria-label="Lịch sử chat" tabIndex={0}>
+          {browsingOlder && (
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => {
+                selection.current++;
+                setHistory(emptyHistory);
+                setNotice('');
+                setLoading(true);
+              }}
+            >
+              Về tin mới nhất
+            </button>
+          )}
           {cursor && (
             <button type="button" onClick={() => void older(false)}>
               Xem tin cũ hơn
@@ -498,13 +536,8 @@ export function MeetingChatPanel({
   );
 }
 
-function merge(
-  previous: MeetingChatMessage[],
-  next: MeetingChatMessage[],
-  page: 'recent' | 'older' = 'recent',
-) {
-  const sorted = [
-    ...new Map([...previous, ...next].map((message) => [message.id, message])).values(),
-  ].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-  return page === 'recent' ? sorted.slice(-240) : sorted.slice(0, 240);
+function merge(previous: MeetingChatMessage[], next: MeetingChatMessage[]) {
+  return [...new Map([...previous, ...next].map((message) => [message.id, message])).values()].sort(
+    (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+  );
 }
