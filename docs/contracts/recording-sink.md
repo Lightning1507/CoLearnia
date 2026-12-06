@@ -55,3 +55,17 @@ M4 chiếu trạng thái cho audience hiện hành. M2 kiểm membership và quy
 [PR #121](https://github.com/Lightning1507/CoLearnia/pull/121) bàn giao PoC từng phần của M2-T9.1. [Evidence SCRUM-51](../test-evidence/2026-11-16-scrum-51-recording-sink.md) ghi ca hủy trong capture và finalize lặp sau khi caller mất receipt local. Kết quả local chưa xác nhận receipt bền, READY, quota, CAS hoặc điều phối quyền.
 
 M2 giữ các tiêu chí tích hợp trong SCRUM-51 đến khi các bên xác nhận task tiếp nhận. M2 kiểm mất ACK với port lưu trữ/DB khi có: đối soát cùng attempt và operation trả đúng receipt đã commit, không nhân artifact hay xóa byte còn cần đối soát; khi chưa biết kết quả vẫn pending. M3/M4 phối hợp kiểm thứ tự input/writer, callback muộn, end-call và chuyển host; M1/M2 phối hợp kiểm deny và transaction READY theo bảng. Bàn giao PoC chưa đóng các tiêu chí đó.
+
+## Bàn giao reservation và writer nội bộ (SCRUM-114)
+
+M3 cung cấp context đã xác minh và mã yêu cầu ổn định. M2 cấp reservation và đích ghi nội bộ theo đúng attempt. M4 đối chiếu điểm chốt khi hủy, chuyển host hoặc kết thúc phiên. Phần xác minh byte đích, stored receipt và chuyển READY thuộc [SCRUM-115](https://faker1652005.atlassian.net/browse/SCRUM-115).
+
+| Kịch bản kiểm                                              | Kết quả cần quan sát                                                                                                                                                                                   |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Hai yêu cầu Start đồng thời hoặc retry sau mất ACK         | Cùng khóa và cùng nội dung trả một reservation, chỉ một writer được mở. Cùng khóa khác nội dung trả CONFLICT. Hai khóa cạnh tranh trong cùng phiên chỉ giữ một attempt mở.                             |
+| Hết budget trước khi capture hoặc khi cần tăng reservation | Từ chối trước khi mở capture nếu reserve thất bại. Khi đang ghi, chỉ nhận thêm byte sau khi đủ reservation. Thu/giữ quota theo tình trạng writer và byte còn lại.                                      |
+| Writer chậm hoặc mất tiến độ                               | Hàng đợi giữ trong ngân sách đã duyệt. Đầu ghi nhận backpressure. Timeout hoặc cancel dừng đúng attempt và không kết thúc cuộc gọi. Đo byte đang chờ, byte giữ trong quota và thời gian xác nhận dừng. |
+| Hủy trong STARTING rồi callback ready đến trễ              | Attempt cũ không mở lại input hoặc writer. Nếu writer chưa xác nhận đóng, giữ reservation và artifact tạm để đối soát. Ghi kết quả hủy theo đúng operation.                                            |
+| Writer đã đóng và chuyển giao cho finalizer                | M3 chuyển đúng recordingId, attemptId, generation và artifactRef. Kết quả đóng writer chỉ cho phép bắt đầu bước finalize. SCRUM-115 xác minh và lưu đích trước khi phát READY.                         |
+
+Bằng chứng đầu vào lấy từ [SCRUM-122](../test-evidence/2026-12-01-scrum-122-recording-poc.md). Trước khi triển khai, M2/M3/M4 cần xác nhận profile writer, giới hạn queue/disk theo số đo và cách đối soát lỗi hoặc mất ACK. PM xác nhận phạm vi và công sức nhận vào Sprint. Khi cung cấp kết quả test, ghi build, profile, số byte đã giữ/đã ghi và outcome của writer kèm ca chưa chạy. Bảng trên là kế hoạch kiểm, các ca sẽ chạy trên provider và MongoDB tích hợp sau khi mở gate.
