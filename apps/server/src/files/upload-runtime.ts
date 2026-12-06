@@ -8,6 +8,8 @@ import { loadUploadConfig, preflightUpload, prepareUploadScratch } from './uploa
 import { verifyPrivateUploadBucket } from './upload-privacy.js';
 import { createUploadRouter } from './upload-router.js';
 import { createUploadService } from './upload-service.js';
+import type { ResolveMeetingFile } from './meeting-file-context.js';
+import type { SessionCleanupRequest } from '@colearnia/contracts';
 import { createMeetingArtifactSweeper } from './meeting-artifact-sweeper.js';
 
 export function createUploadRuntime(input: {
@@ -18,6 +20,7 @@ export function createUploadRuntime(input: {
   authReady: () => boolean;
   poolSize: number;
   env: NodeJS.ProcessEnv;
+  resolveMeetingFile?: ResolveMeetingFile;
 }) {
   let config: ReturnType<typeof loadUploadConfig>;
   try {
@@ -95,7 +98,7 @@ export function createUploadRuntime(input: {
       processLimit: downloadBudget.processInFlight,
       workspaceLimit: downloadBudget.perWorkspaceInFlight,
     });
-  const router = createUploadRouter(input.httpAuth, () => service, ready);
+  const router = createUploadRouter(input.httpAuth, () => service, ready, input.resolveMeetingFile);
   router.get(
     '/:channelId/files/:fileId/content',
     input.httpAuth.requireAuth,
@@ -134,7 +137,11 @@ export function createUploadRuntime(input: {
     router,
     bindStagedAttachmentsHeld: service?.bindStagedAttachmentsHeld,
     registerDownload: download?.register,
-    closeRuntimeDownloads: download?.closeSessionResources,
+    bindMeetingImage: service?.bindMeetingImage,
+    async closeRuntimeDownloads(request: SessionCleanupRequest) {
+      service?.closeMeetingUploads(request);
+      await download?.closeSessionResources(request);
+    },
     async fence(target: Parameters<NonNullable<typeof service>['fence']>[0]) {
       await Promise.all([service?.fence(target), download?.fence(target)]);
     },
