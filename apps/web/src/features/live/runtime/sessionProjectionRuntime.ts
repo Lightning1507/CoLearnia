@@ -102,6 +102,9 @@ export class SessionProjectionRuntime {
     projection: SessionProjection;
   }> | null = null;
   #mediaTransition: SessionProjectionCursor | null = null;
+  #activityClock: { roundId: string; until: number } | undefined;
+  #expiredRound: string | undefined;
+  #activityTimer: ReturnType<typeof setTimeout> | undefined;
   #requiredSequence = 0;
   #requiredRevision = 0;
   #attempt: Attempt | undefined;
@@ -137,6 +140,7 @@ export class SessionProjectionRuntime {
   // and clear it synchronously at the audience/terminal deny boundary.
   getMediaBinding = () => this.#mediaBinding;
   getMediaTransition = () => this.#mediaTransition;
+  getActivityDeadline = () => this.#activityClock?.until ?? null;
   subscribe = (listener: () => void) => this.#state.subscribe(listener);
 
   bindResync(port: SessionResyncPort) {
@@ -223,8 +227,7 @@ export class SessionProjectionRuntime {
       };
       this.#mediaTransition =
         current &&
-        this.#mediaBinding?.projection.viewer.scope.type === 'GROUP' &&
-        this.#mediaBinding.projection.viewer.scope.mode === 'DISCUSSION' &&
+        (this.#mediaBinding?.projection.viewer.scope.type === 'GROUP' || this.#mediaTransition) &&
         value.scope.type === 'MAIN'
           ? cursorOf(value)
           : null;
@@ -357,13 +360,23 @@ export class SessionProjectionRuntime {
     )
       return this.#fail(attempt);
     this.#cancelAttempt();
-    this.#failures = 0;
     this.#publish(cursor, projection);
   }
 
   #publish(cursor: SessionProjectionCursor, projection: SessionProjection) {
     const previous = this.getSnapshot().cursor;
     this.#minimum = cursorOf(cursor);
+    if (!this.#activityGrantCurrent(projection)) {
+      // ENDING may arrive before the local timer/native close callback. Keep
+      // only a bounded disabled-camera continuation for the eventual MAIN grant.
+      if (this.#mediaBinding?.projection.viewer.scope.type === 'GROUP')
+        this.#mediaTransition = this.#mediaBinding.cursor;
+      this.#mediaBinding = null;
+      this.media.updateContext(null);
+      this.#fail();
+      return;
+    }
+    this.#failures = 0;
     if (
       !previous ||
       previous.audienceEpoch !== cursor.audienceEpoch ||
@@ -375,6 +388,58 @@ export class SessionProjectionRuntime {
     this.#mediaTransition = null;
     this.media.updateContext(cursorOf(cursor));
     this.#state.setState({ status: 'ready', projection, cursor: cursorOf(cursor) }, true);
+  }
+
+  #activityGrantCurrent(projection: SessionProjection) {
+    clearTimeout(this.#activityTimer);
+    this.#activityTimer = undefined;
+    const { round, serverTime } = projection;
+    if (round && serverTime) {
+      const remaining = Date.parse(round.deadline) - Date.parse(serverTime);
+      const until = performance.now() + remaining;
+      this.#activityClock = {
+        roundId: round.roundId,
+        // Metadata refresh must not extend a round already observed locally.
+        until:
+          this.#activityClock?.roundId === round.roundId
+            ? Math.min(this.#activityClock.until, until)
+            : until,
+      };
+    } else if (projection.phase === 'GUIDANCE') this.#activityClock = undefined;
+    const scope = projection.viewer.scope;
+    if (scope.type !== 'GROUP' || scope.mode !== 'ACTIVITY') return true;
+    const clock = this.#activityClock;
+    if (
+      projection.phase !== 'ACTIVITY' ||
+      !round ||
+      !clock ||
+      clock.roundId !== round.roundId ||
+      this.#expiredRound === round.roundId ||
+      clock.until <= performance.now()
+    )
+      return false;
+    this.#activityTimer = setTimeout(
+      () => {
+        const binding = this.#mediaBinding;
+        if (
+          this.#closed ||
+          !binding ||
+          binding.projection.round?.roundId !== clock.roundId ||
+          binding.projection.viewer.scope.type !== 'GROUP' ||
+          binding.projection.viewer.scope.mode !== 'ACTIVITY'
+        )
+          return;
+        this.#expiredRound = clock.roundId;
+        // Local expiry only fences the old group. A camera may be held disabled
+        // briefly for policy continuity, but only a server MAIN grant can resume.
+        this.#mediaTransition = binding.cursor;
+        this.#mediaBinding = null;
+        this.media.updateContext(null);
+        this.resync();
+      },
+      Math.max(0, clock.until - performance.now()),
+    );
+    return true;
   }
 
   #fail(attempt?: Attempt) {
@@ -417,6 +482,9 @@ export class SessionProjectionRuntime {
     // metadata resync must not revoke/regrant an unchanged accepted media cursor.
     // Audience changes revoke immediately in #observe; teardown always revokes.
     if (status === 'closed') {
+      clearTimeout(this.#activityTimer);
+      this.#activityTimer = undefined;
+      this.#activityClock = undefined;
       this.#mediaBinding = null;
       this.#mediaTransition = null;
       this.media.updateContext(null);

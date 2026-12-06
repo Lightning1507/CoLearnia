@@ -339,7 +339,16 @@ export function createMainRuntime(options: {
         try {
           return await registry.withContext(rawSocket.id, context, (resolved) => {
             if (registry.isContextRetired(rawSocket.id, context)) return 'discard';
-            if (!resolved.ok) return isMeetingPacket ? 'discard' : false;
+            if (!resolved.ok) {
+              // Host/scope handoff can temporarily withhold context. Drop a
+              // queued old media packet; do not disconnect another valid group.
+              if (
+                isMeetingPacket ||
+                (resolved.errorCode === 'CONFLICT' && event.startsWith('media.'))
+              )
+                return 'discard';
+              return false;
+            }
             if (
               ((candidate.policyRevision ?? candidate.expectedPolicyRevision) !== undefined &&
                 (candidate.policyRevision ?? candidate.expectedPolicyRevision) !==
@@ -360,7 +369,8 @@ export function createMainRuntime(options: {
               return isMeetingPacket ||
                 event === 'session.changed' ||
                 event === 'host.changed' ||
-                event === 'session.snapshot'
+                event === 'session.snapshot' ||
+                event.startsWith('media.')
                 ? 'discard'
                 : false;
             send();
@@ -370,6 +380,12 @@ export function createMainRuntime(options: {
           // End/leave can retire this generation while authority awaits its gate.
           // Drop its queued grant, preserving the socket for the terminal ACK.
           if (isMeetingPacket || registry.isContextRetired(rawSocket.id, context)) return 'discard';
+          if (
+            event.startsWith('media.') &&
+            error instanceof MainJoinError &&
+            error.code === 'CONFLICT'
+          )
+            return 'discard';
           throw error;
         }
       });

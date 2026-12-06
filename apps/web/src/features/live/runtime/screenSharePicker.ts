@@ -117,7 +117,17 @@ export class ScreenSharePicker {
         'Lượt chia sẻ đã hủy vì phòng hoặc quyền chia sẻ thay đổi.',
         status,
       );
-    } else if (!this.#attempt) {
+    }
+    // #finish can create a stop intent during this very transition. Release
+    // it with its captured binding, but do not gate the newly accepted scope.
+    if (
+      this.#pendingStop &&
+      this.#context &&
+      (this.#pendingStop.context.audienceEpoch !== this.#context.audienceEpoch ||
+        !sameSessionScope(this.#pendingStop.context.scope, this.#context.scope))
+    )
+      this.#pendingStop = undefined;
+    if (!this.#attempt) {
       if (this.#pendingStop) this.#showStop(this.#pendingStop);
       else if (this.#snapshot.status !== status) this.#publish({ status });
     }
@@ -245,7 +255,7 @@ export class ScreenSharePicker {
   }
 
   #showStop(stop: PendingStop) {
-    if (this.#disposed) return;
+    if (this.#disposed || this.#pendingStop !== stop) return;
     if (this.#availability !== 'idle') {
       this.#publish({
         status: this.#availability,
@@ -273,6 +283,7 @@ export class ScreenSharePicker {
       this.#showStop(stop);
       return;
     }
+    if (this.#pendingStop !== stop) return;
     this.#pendingStop = undefined;
     if (!this.#disposed)
       this.#publish({

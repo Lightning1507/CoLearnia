@@ -19,6 +19,7 @@ import { summarizeAudioStats } from './audioDiagnostics';
 import { sameDeviceBinding } from './deviceMedia';
 import type { DeviceMediaContext } from './deviceMedia';
 import { DiscussionRuntime } from './discussionRuntime';
+import { activityMediaControls, bindActivityMediaTransitions } from './activityMedia';
 
 export type MainMediaView = {
   projection: SessionProjection | null;
@@ -51,11 +52,6 @@ export async function initializeMainMedia({
   const lifetime = new AbortController();
   signal = AbortSignal.any([signal, lifetime.signal]);
   const device = new Device();
-  const discussion = new DiscussionRuntime(
-    projection,
-    (event, input) => mainCommand(socket, event, input, signal),
-    signal,
-  );
   const bootstrap = bindMediaBootstrapSocket(
     socket,
     () => projection.getMediaBinding()?.cursor ?? null,
@@ -214,9 +210,22 @@ export async function initializeMainMedia({
     async produce<T extends MediaTypes.AppData = MediaTypes.AppData>(
       options: MediaTypes.ProducerOptions<T>,
     ): Promise<MediaTypes.Producer<T>> {
+      current();
+      const binding = projection.getMediaBinding()?.cursor;
+      if (!binding) throw new DOMException('Publish binding unavailable', 'AbortError');
       const transport = await ensureTransport('SEND');
       assertTransport('SEND', transport);
-      return transport.produce(options);
+      const cursor = projection.getMediaBinding()?.cursor;
+      if (!cursor || !sameDeviceBinding(binding, cursor))
+        throw new DOMException('Publish scope changed', 'AbortError');
+      const producer = await transport.produce(options);
+      try {
+        assertTransport('SEND', transport);
+      } catch (error) {
+        producer.close();
+        throw error;
+      }
+      return producer;
     },
     on(_event: 'produce', listener: ProduceListener) {
       produceListeners.add(listener);
@@ -229,6 +238,13 @@ export async function initializeMainMedia({
   };
   const { devices, produce } = createDeviceMediaSocket(socket, send, signal, preferences, media);
   const picker = bindScreenShareSocket(identity, socket, signal, send, produce);
+  const transitions = bindActivityMediaTransitions(projection, devices, signal);
+  const discussion = new DiscussionRuntime(
+    projection,
+    (event, input) => mainCommand(socket, event, input, signal),
+    signal,
+    transitions.prepare,
+  );
   let stream: MediaStream | undefined;
   let stageTrack: MediaStreamTrack | undefined;
   const receivers = new Map<string, MediaTypes.Consumer | null>();
@@ -284,12 +300,14 @@ export async function initializeMainMedia({
         microphone: !!accepted?.permissions.publishMic,
         camera: !!accepted?.permissions.publishCamera,
       });
-    devices.updateContext(cursor, !!projection.getMediaTransition());
+    devices.updateContext(
+      cursor,
+      !!projection.getMediaTransition(),
+      transitions.getMicrophoneToken(),
+    );
     if (accepted)
       devices.setDiscussionGroup(
-        accepted.viewer.scope.type === 'GROUP' && accepted.viewer.scope.mode === 'DISCUSSION'
-          ? accepted.viewer.scope.groupId
-          : undefined,
+        accepted.viewer.scope.type === 'GROUP' ? accepted.viewer.scope.groupId : undefined,
       );
     picker.updateContext(cursor && accepted ? { ...cursor, projection: accepted } : null);
     renderView();
@@ -320,6 +338,8 @@ export async function initializeMainMedia({
         );
         for (const source of sources) {
           current();
+          const receiveBinding = projection.getMediaBinding()?.cursor;
+          if (!receiveBinding) break;
           const key = `${source.sourceId}:${source.sourceGeneration}:${source.producerId}`;
           if (receivers.has(key) || receivers.size >= 64) continue;
           receivers.set(key, null);
@@ -365,6 +385,8 @@ export async function initializeMainMedia({
             if (
               !signal.aborted &&
               !disposed &&
+              !!projection.getMediaBinding()?.cursor &&
+              sameDeviceBinding(receiveBinding, projection.getMediaBinding()!.cursor) &&
               !(error instanceof DOMException && error.name === 'AbortError')
             )
               onError(error);
@@ -441,6 +463,7 @@ export async function initializeMainMedia({
     changed();
     return {
       discussion,
+      activity: activityMediaControls(discussion),
       devices,
       picker,
       dispose,
