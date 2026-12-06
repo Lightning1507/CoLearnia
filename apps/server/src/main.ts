@@ -39,10 +39,8 @@ import { createMemberService } from './workspaces/member-service.js';
 import { createSessionRevocation } from './auth/session-revocation.js';
 import { createSessionConnections } from './realtime/session-connections.js';
 import { createRealtime } from './realtime/server.js';
-import {
-  createColdSessionArtifactGuard,
-  createSessionBootstrap,
-} from './live/session-manager/session-bootstrap.js';
+import { createSessionBootstrap } from './live/session-manager/session-bootstrap.js';
+import { createStaleSessionArtifactReconciler } from './files/stale-session-artifacts.js';
 import type { createMediaRuntime } from './live/media/runtime.js';
 import { createMainRuntime } from './live/main-runtime.js';
 import { createApplicationMainRegistry } from './lib/shared-main-registry.js';
@@ -94,7 +92,7 @@ mediaRouter.use((_req, res, next) => {
 });
 const sessionBootstrap = createSessionBootstrap(database, {
   isOffline: () => !acceptingLiveRuntime && !stopping,
-  prepareStaleSession: createColdSessionArtifactGuard(database),
+  prepareStaleSession: createStaleSessionArtifactReconciler(database),
 });
 
 const status = (): SystemStatus => ({
@@ -433,6 +431,9 @@ async function start() {
                   access: workspaceAccess,
                   barrier: accessRevocations.barrier,
                   media: runtime,
+                  ...(attachmentUpload?.closeRuntimeDownloads && {
+                    closeRuntimeDownloads: attachmentUpload.closeRuntimeDownloads,
+                  }),
                   createRegistry: (input) =>
                     createApplicationMainRegistry(input, textService.syncRevocation!),
                   isReady: () =>

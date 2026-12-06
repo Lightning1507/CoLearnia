@@ -12,6 +12,7 @@ import { createOperationCoordinator } from '../src/lib/operation-coordinator.js'
 import type { CoordinationContext } from '../src/lib/operation-coordinator.js';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config/env.js';
+import { createStaleSessionArtifactReconciler } from '../src/files/stale-session-artifacts.js';
 import {
   createColdSessionArtifactGuard,
   createSessionBootstrap,
@@ -262,18 +263,22 @@ describe('SCRUM-80 cold session bootstrap', () => {
     }
     await bootstrap().run();
   });
-  it.each(['conversation', 'frame'] as const)(
-    'keeps malformed date arrays in %s pending rather than accepting them as scalar dates',
-    async (kind) => {
+  it.each(['closedAt', 'purgeAt', 'cleanupAfter'] as const)(
+    'keeps an array in %s pending rather than accepting it as a scalar date',
+    async (field) => {
       const input = await seed();
       const db = database.connection.db!;
-      const collection = db.collection(kind === 'conversation' ? 'conversations' : 'files');
+      const conversation = field !== 'cleanupAfter';
+      const collection = db.collection(conversation ? 'conversations' : 'files');
       const artifactId = id();
-      const field = kind === 'conversation' ? 'closedAt' : 'cleanupAfter';
+      const closedAt = new Date();
+      const purgeAt = new Date(closedAt.getTime() + 86_400_000);
       await collection.insertOne({
         _id: artifactId,
         scope: { sessionId: input.sessionId },
-        ...(kind === 'conversation' ? { kind: 'GROUP' } : { purpose: 'FRAME', state: 'READY' }),
+        ...(conversation
+          ? { kind: 'GROUP', closedAt, purgeAt }
+          : { purpose: 'FRAME', state: 'READY' }),
         [field]: [new Date()],
       });
       const boot = bootstrap({ prepareStaleSession: createColdSessionArtifactGuard(database) });
@@ -284,7 +289,10 @@ describe('SCRUM-80 cold session bootstrap', () => {
         (await models.SessionParticipant.findById(input.participantId).lean())?.leftAt,
       ).toBeNull();
       expect(Array.isArray((await collection.findOne({ _id: artifactId }))?.[field])).toBe(true);
-      await collection.updateOne({ _id: artifactId }, { $set: { [field]: new Date() } });
+      await collection.updateOne(
+        { _id: artifactId },
+        { $set: { [field]: field === 'purgeAt' ? purgeAt : closedAt } },
+      );
       await bootstrap({ prepareStaleSession: createColdSessionArtifactGuard(database) }).run();
     },
   );
@@ -622,7 +630,10 @@ describe('SCRUM-80 cold session bootstrap', () => {
     expect((await db.collection('files').findOne({ _id: frame._id }))?.state).toBe('READY');
     await db
       .collection('conversations')
-      .updateOne({ _id: conversation._id }, { $set: { closedAt: new Date() } });
+      .updateOne(
+        { _id: conversation._id },
+        { $set: { closedAt: new Date(), purgeAt: new Date(Date.now() + 86_400_000) } },
+      );
     const second = bootstrap({ prepareStaleSession: guard });
     await expect(second.run()).rejects.toThrow();
     await db
@@ -630,6 +641,141 @@ describe('SCRUM-80 cold session bootstrap', () => {
       .updateOne({ _id: frame._id }, { $set: { cleanupAfter: new Date() } });
     await bootstrap({ prepareStaleSession: guard }).run();
     expect((await models.LiveSession.findById(input.sessionId).lean())?.status).toBe('ENDED');
+  });
+
+  it('resumes reconciliation after losing a batch acknowledgement and preserves committed markers', async () => {
+    const input = await seed();
+    const db = database.connection.db!;
+    const conversations = db.collection('conversations');
+    const files = db.collection('files');
+    const scope = { sessionId: input.sessionId, channelId: input.channelId };
+    const meeting = Array.from({ length: 33 }, (_, index) => ({
+      _id: id(),
+      workspaceId: input.workspaceId,
+      kind: ['SESSION', 'GROUP', 'HOST_PRIVATE'][index % 3],
+      scope,
+      closedAt: null,
+    }));
+    const direct = { ...meeting[0]!, _id: id(), kind: 'DIRECT', scope: { pairKey: 'fixture' } };
+    const alreadyClosed = new Date(Date.now() - 60_000);
+    const existing = { ...meeting[0]!, _id: id(), closedAt: alreadyClosed };
+    const withoutSchedule = { ...existing, _id: id(), kind: 'GROUP', purgeAt: null };
+    const scheduled = {
+      ...existing,
+      _id: id(),
+      purgeAt: new Date(alreadyClosed.getTime() + 42_000),
+    };
+    await conversations.insertMany([...meeting, direct, existing, withoutSchedule, scheduled]);
+    const frame = {
+      _id: id(),
+      workspaceId: input.workspaceId,
+      scope: { sessionId: input.sessionId, epoch: input.epoch },
+      purpose: 'FRAME',
+      state: 'READY',
+      cleanupAfter: null,
+    };
+    const recording = { ...frame, _id: id(), purpose: 'RECORDING' };
+    await files.insertMany([frame, recording]);
+
+    const reconcile = createStaleSessionArtifactReconciler(database);
+    const ids = meeting.map(({ _id }) => _id);
+    const interrupted = bootstrap({ prepareStaleSession: reconcile });
+    const updateMany = mongo.Collection.prototype.updateMany;
+    const fault = vi
+      .spyOn(mongo.Collection.prototype, 'updateMany')
+      .mockImplementationOnce(async function (this: mongo.Collection, filter, update, options) {
+        await updateMany.call(this, filter, update, options);
+        throw new mongo.MongoNetworkError('Synthetic lost acknowledgement for a closed batch');
+      });
+    try {
+      await expect(interrupted.run()).rejects.toThrow();
+      expect(interrupted.isReady()).toBe(false);
+    } finally {
+      fault.mockRestore();
+    }
+    const firstBatch = await conversations
+      .find({ _id: { $in: ids }, closedAt: { $ne: null } })
+      .toArray();
+    expect(firstBatch).toHaveLength(32);
+    expect(await files.findOne({ _id: frame._id })).toMatchObject({ state: 'READY' });
+
+    const startup = bootstrap({
+      prepareStaleSession: createStaleSessionArtifactReconciler(database),
+    });
+    expect(startup.isReady()).toBe(false);
+    await startup.run();
+    expect(startup.isReady()).toBe(true);
+    expect((await models.LiveSession.findById(input.sessionId).lean())?.status).toBe('ENDED');
+    const closed = await conversations.find({ _id: { $in: ids } }).toArray();
+    expect(closed).toHaveLength(33);
+    for (const row of closed) {
+      expect(row.closedAt).toBeInstanceOf(Date);
+      expect(row.purgeAt.getTime() - row.closedAt.getTime()).toBe(24 * 60 * 60 * 1000);
+    }
+    for (const row of firstBatch)
+      expect(closed.find((current) => current._id.equals(row._id))?.closedAt).toEqual(row.closedAt);
+    expect(await conversations.findOne({ _id: direct._id })).toMatchObject({ closedAt: null });
+    const repaired = {
+      closedAt: alreadyClosed,
+      purgeAt: new Date(alreadyClosed.getTime() + 86_400_000),
+    };
+    for (const row of [existing, withoutSchedule])
+      expect(await conversations.findOne({ _id: row._id })).toMatchObject(repaired);
+    expect(await conversations.findOne({ _id: scheduled._id })).toMatchObject({
+      closedAt: alreadyClosed,
+      purgeAt: scheduled.purgeAt,
+    });
+    const marked = await files.findOne({ _id: frame._id });
+    expect(marked).toMatchObject({ state: 'DELETE_PENDING', cleanupAfter: expect.any(Date) });
+    expect(await files.findOne({ _id: recording._id })).toMatchObject({
+      state: 'READY',
+      cleanupAfter: null,
+    });
+    await expect(
+      reconcile(
+        {
+          sessionId: input.sessionId.toHexString(),
+          workspaceId: input.workspaceId.toHexString(),
+          channelId: input.channelId.toHexString(),
+          epoch: input.epoch,
+        },
+        new AbortController().signal,
+      ),
+    ).resolves.toMatchObject({
+      permissionRevoked: true,
+      pendingInvalidated: true,
+      cleanupPending: true,
+    });
+    expect(await files.findOne({ _id: frame._id })).toEqual(marked);
+    for (const row of [existing, withoutSchedule])
+      expect(await conversations.findOne({ _id: row._id })).toMatchObject(repaired);
+  });
+
+  it('fails closed without modifying a frame from a different epoch', async () => {
+    const input = await seed();
+    const files = database.connection.db!.collection('files');
+    const wrongEpoch = {
+      _id: id(),
+      workspaceId: input.workspaceId,
+      scope: { sessionId: input.sessionId, epoch: randomUUID() },
+      purpose: 'FRAME',
+      state: 'READY',
+      cleanupAfter: null,
+    };
+    await files.insertOne(wrongEpoch);
+    try {
+      const startup = bootstrap({
+        prepareStaleSession: createStaleSessionArtifactReconciler(database),
+      });
+      await expect(startup.run()).rejects.toThrow();
+      expect(startup.isReady()).toBe(false);
+      expect(await files.findOne({ _id: wrongEpoch._id })).toEqual(wrongEpoch);
+      expect((await models.LiveSession.findById(input.sessionId).lean())?.status).toBe('ENDING');
+    } finally {
+      // The suite shares a database. Remove only this test's synthetic artifact.
+      await files.deleteOne({ _id: wrongEpoch._id });
+      await bootstrap().run();
+    }
   });
 });
 

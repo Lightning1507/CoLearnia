@@ -12,6 +12,7 @@ import {
   type OutgoingText,
 } from './text-intent';
 import type { createTextAttachmentApi } from './text-attachment-api';
+import { TextAttachmentDownload } from './TextAttachmentDownload';
 import { useTextAttachments } from './useTextAttachments';
 import { createTextFixture, type FixtureSendMode, type TextPort } from './text-fixture';
 import { useStore } from 'zustand';
@@ -330,6 +331,14 @@ export function TextTimeline({
                               <small>
                                 · {Math.ceil(file.byteSize / 1024).toLocaleString('vi-VN')} KB
                               </small>
+                              {attachmentApi && (
+                                <TextAttachmentDownload
+                                  api={attachmentApi}
+                                  fileId={file.fileId}
+                                  name={file.originalName}
+                                  enabled={visible && connected && state === 'ready'}
+                                />
+                              )}
                             </li>
                           ))}
                         </ul>

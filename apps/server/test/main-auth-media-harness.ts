@@ -165,6 +165,9 @@ async function isolatedDomainCleanup(value: SessionCleanupRequest): Promise<Sess
 export async function setup(
   options: {
     productionRuntime?: boolean;
+    closeRuntimeDownloads?: NonNullable<
+      Parameters<typeof createMainRuntime>[0]['closeRuntimeDownloads']
+    >;
     text?: boolean;
     members?: boolean;
     privateAccess?: boolean;
@@ -375,6 +378,9 @@ export async function setup(
           httpAuth,
           access,
           barrier: revocations.barrier,
+          ...(options.closeRuntimeDownloads && {
+            closeRuntimeDownloads: options.closeRuntimeDownloads,
+          }),
           media: {
             ...runtime,
             createTransport: async (router) => {

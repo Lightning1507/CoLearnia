@@ -41,7 +41,7 @@ type Slot = {
   fileId?: Types.ObjectId;
 };
 type Document = AttachmentUploadDocument;
-type Storage = Pick<ReturnType<typeof createR2Storage>, 'put' | 'delete'>;
+type Storage = Pick<ReturnType<typeof createR2Storage>, 'put' | 'delete' | 'matchesAttachment'>;
 const uploadLifetimeMs = 15 * 60_000;
 const workspaceQuota = 500 * 1024 * 1024;
 const cleanupBatchSize = 8;
@@ -369,7 +369,13 @@ export function createUploadService(options: {
         signal.throwIfAborted();
         if (!options.ready()) throw new UploadError('DEPENDENCY_UNAVAILABLE');
         dispatched = true;
-        await storage.put(row.storageKey, createReadStream(path), input.byteSize, signal);
+        await storage.put(
+          row.storageKey,
+          createReadStream(path),
+          input.byteSize,
+          signal,
+          row._id.toHexString(),
+        );
         const stored = await files().updateOne(
           { ...unfinished, objectState: 'WRITING' },
           { $set: { objectState: 'STORED' } },
@@ -422,7 +428,7 @@ export function createUploadService(options: {
             storageBucket: bucket,
             binding: null,
             state: { $in: ['STAGED', 'DELETE_PENDING'] },
-            objectState: { $in: ['NONE', 'STORED'] },
+            objectState: { $in: ['NONE', 'WRITING', 'STORED'] },
             cleanupAfter: { $lte: now },
             ...(after && {
               $or: [
@@ -445,6 +451,29 @@ export function createUploadService(options: {
       if (row.cleanupAfter) cleanupCursor = { cleanupAfter: row.cleanupAfter, _id: row._id };
       if ([...active].some((slot) => slot.fileId?.equals(row._id))) continue;
       try {
+        if (
+          row.objectState === 'WRITING' &&
+          !(await storage.matchesAttachment(
+            row.storageKey,
+            row._id.toHexString(),
+            row.expectedBytes,
+          ))
+        ) {
+          options.reportCleanupFailure();
+          continue;
+        }
+        if (stopped || !options.ready()) return;
+
+        const objectState = row.objectState === 'WRITING' ? 'STORED' : row.objectState;
+        const identity = {
+          _id: row._id,
+          workspaceId: row.workspaceId,
+          purpose: row.purpose,
+          storageBucket: bucket,
+          storageKey: row.storageKey,
+          expectedBytes: row.expectedBytes,
+          binding: null,
+        };
         const removable = await coordinator.run(
           { workspaceId: row.workspaceId.toHexString() },
           async () => {
@@ -452,13 +481,13 @@ export function createUploadService(options: {
               (
                 await files().updateOne(
                   {
-                    _id: row._id,
+                    ...identity,
                     state: row.state,
-                    binding: null,
                     objectState: row.objectState,
                     expiresAt: { $lte: now },
+                    cleanupAfter: { $lte: now },
                   },
-                  { $set: { state: 'DELETE_PENDING' } },
+                  { $set: { state: 'DELETE_PENDING', objectState } },
                   concern,
                 )
               ).matchedCount === 1
@@ -467,11 +496,11 @@ export function createUploadService(options: {
           { noWait: true },
         );
         if (!removable) continue;
-        if (row.objectState === 'STORED') await storage.delete(row.storageKey);
+        if (objectState === 'STORED') await storage.delete(row.storageKey);
         await unlink(filePath(row._id)).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== 'ENOENT') throw error;
         });
-        await files().deleteOne({ _id: row._id, state: 'DELETE_PENDING', binding: null }, concern);
+        await files().deleteOne({ ...identity, state: 'DELETE_PENDING', objectState }, concern);
       } catch {
         options.reportCleanupFailure();
       }
