@@ -34,7 +34,7 @@ type PickerPorts = {
     lease: ScreenPickerLease,
     stream: MediaStream,
     signal: AbortSignal,
-  ): Promise<void>;
+  ): Promise<string | void>;
 };
 type Attempt = {
   context: SessionProjectionCursor;
@@ -42,6 +42,7 @@ type Attempt = {
   lease?: ScreenPickerLease;
   timer?: ReturnType<typeof setTimeout>;
   stream?: MediaStream;
+  videoProducerId?: string | undefined;
   detachEnded?: () => void;
 };
 
@@ -73,6 +74,8 @@ export class ScreenSharePicker {
   getSnapshot = () => this.#snapshot;
   // The stage borrows this stream; the picker remains its only resource owner.
   getStream = () => (this.#snapshot.status === 'sharing' ? this.#attempt?.stream : undefined);
+  getVideoProducerId = () =>
+    this.#snapshot.status === 'sharing' ? this.#attempt?.videoProducerId : undefined;
   subscribe = (listener: () => void) => {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
@@ -199,8 +202,14 @@ export class ScreenSharePicker {
     }, sessionControlBudget.foregroundTransitionTimeoutMs);
     this.#publish({ status: 'publishing' });
     try {
-      await this.ports.publish(context, lease, stream, attempt.abort.signal);
+      const videoProducerId = await this.ports.publish(
+        context,
+        lease,
+        stream,
+        attempt.abort.signal,
+      );
       if (this.#attempt !== attempt) return;
+      if (videoProducerId) attempt.videoProducerId = videoProducerId;
       clearTimeout(attempt.timer);
       this.#publish({ status: 'sharing' });
     } catch {

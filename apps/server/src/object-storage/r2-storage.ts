@@ -4,6 +4,7 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadBucketCommand,
+  HeadObjectCommand,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -62,6 +63,7 @@ export function createR2Storage(config: R2Config) {
       body: Uint8Array | Readable,
       contentLength: number,
       caller?: AbortSignal,
+      attachmentFileId?: string,
     ) {
       if (
         !Number.isSafeInteger(contentLength) ||
@@ -87,6 +89,7 @@ export function createR2Storage(config: R2Config) {
               Key: key,
               Body: upload,
               ContentLength: contentLength,
+              ...(attachmentFileId && { Metadata: { 'colearnia-file-id': attachmentFileId } }),
             }),
             { abortSignal: requestSignal },
           );
@@ -107,18 +110,50 @@ export function createR2Storage(config: R2Config) {
         if (body instanceof Readable) body.destroy();
       }
     },
-    async readTo(key: string, destination: Writable, caller?: AbortSignal) {
+    async matchesAttachment(key: string, fileId: string, byteSize: number) {
+      return run(undefined, async (signal) => {
+        const object = await client.send(
+          new HeadObjectCommand({ Bucket: config.bucket, Key: key }),
+          { abortSignal: signal },
+        );
+        return (
+          object.ContentLength === byteSize && object.Metadata?.['colearnia-file-id'] === fileId
+        );
+      });
+    },
+    async readTo(
+      key: string,
+      destination: Writable,
+      caller?: AbortSignal,
+      expected?: { start: number; end: number; size: number; partial: boolean },
+    ) {
       try {
         await run(caller, async (signal) => {
-          const { Body } = await client.send(
-            new GetObjectCommand({ Bucket: config.bucket, Key: key }),
+          const { Body, ContentLength, ContentRange } = await client.send(
+            new GetObjectCommand({
+              Bucket: config.bucket,
+              Key: key,
+              ...(expected?.partial && { Range: 'bytes=' + expected.start + '-' + expected.end }),
+            }),
             { abortSignal: signal },
           );
           if (!(Body instanceof Readable)) throw new Error('Expected a Node readable stream');
+          if (
+            expected &&
+            (ContentLength !== expected.end - expected.start + 1 ||
+              ContentRange !==
+                (expected.partial
+                  ? 'bytes ' + expected.start + '-' + expected.end + '/' + expected.size
+                  : undefined))
+          ) {
+            Body.destroy();
+            throw new ObjectStorageError('UNAVAILABLE');
+          }
           await pipeline(Body, destination, { signal });
         });
-      } finally {
+      } catch (error) {
         destination.destroy();
+        throw error;
       }
     },
     async delete(key: string, caller?: AbortSignal) {

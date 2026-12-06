@@ -1,4 +1,8 @@
-import { apiErrorSchema, attachmentUploadStatusSchema } from '@colearnia/contracts';
+import {
+  apiErrorSchema,
+  attachmentBytes,
+  attachmentUploadStatusSchema,
+} from '@colearnia/contracts';
 
 export class AttachmentApiError extends Error {
   constructor(
@@ -27,7 +31,38 @@ function receipt(status: number, body: unknown) {
 export function createTextAttachmentApi(base: string, channelId: string, csrfToken: string) {
   const uploads = `${base}/channels/${encodeURIComponent(channelId)}/uploads`;
   const url = (id: string) => `${uploads}/${id}`;
+  let downloading = false;
   return {
+    async download(id: string, signal: AbortSignal) {
+      if (downloading) throw new AttachmentApiError('SERVER_BUSY');
+      downloading = true;
+      try {
+        const response = await fetch(
+          base +
+            '/channels/' +
+            encodeURIComponent(channelId) +
+            '/files/' +
+            encodeURIComponent(id) +
+            '/content',
+          { credentials: 'include', cache: 'no-store', signal },
+        );
+        const length = Number(response.headers.get('Content-Length'));
+        if (
+          !response.ok ||
+          !Number.isSafeInteger(length) ||
+          length < 1 ||
+          length > attachmentBytes
+        ) {
+          await response.body?.cancel();
+          throw new AttachmentApiError('DEPENDENCY_UNAVAILABLE');
+        }
+        const blob = await response.blob();
+        if (blob.size !== length) throw new AttachmentApiError('DEPENDENCY_UNAVAILABLE');
+        return blob;
+      } finally {
+        downloading = false;
+      }
+    },
     async available(signal: AbortSignal) {
       const response = await fetch(uploads, {
         credentials: 'include',

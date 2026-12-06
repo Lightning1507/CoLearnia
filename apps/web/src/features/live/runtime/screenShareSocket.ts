@@ -111,6 +111,7 @@ export function bindScreenShareSocket(
     },
     async publish(context, { leaseId, leaseGeneration }, stream, attempt) {
       const producers: MediaTypes.Producer[] = [];
+      let videoProducerId: string | undefined;
       const close = () => {
         for (const producer of producers) producer.close();
       };
@@ -134,10 +135,12 @@ export function bindScreenShareSocket(
         if (attempt.aborted) producer.close();
         attempt.throwIfAborted();
         producers.push(producer);
+        if (track.kind === 'video') videoProducerId = producer.id;
         producer.on('transportclose', () => {
           if (!attempt.aborted) picker.cancel();
         });
       }
+      return videoProducerId;
     },
     capture: () => navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }),
   });

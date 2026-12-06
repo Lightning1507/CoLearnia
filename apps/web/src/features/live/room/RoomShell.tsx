@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef } from 'react';
-import type { SessionProjection } from '@colearnia/contracts';
+import type { MediaSourceDescriptor, SessionProjection } from '@colearnia/contracts';
 import type { FocusEvent, ReactNode } from 'react';
 import type { CallHandle, CallIdentity, CallSnapshot } from '../runtime/callController';
 import { DeviceMediaControls } from './DeviceMediaControls';
@@ -14,6 +14,7 @@ import {
 import { CameraTiles, MeetingTiles } from './CameraTiles';
 import { observeStageVideoContentRect } from './stageVideoContentRect';
 import type { StageVideoContentRect } from './stageVideoContentRect';
+import { StageCanvasOverlay } from '../board/StageCanvasOverlay';
 
 const statusLabels: Record<CallSnapshot['status'], string> = {
   idle: 'Chưa tham gia cuộc gọi',
@@ -26,7 +27,13 @@ type RoomShellProps = {
   sessionId: CallIdentity['sessionId'] | undefined;
   useWorkspaceWidth?: boolean;
   stage?: ReactNode;
-  stageMedia?: { call: CallHandle; stream: MediaStream } | undefined;
+  stageMedia?:
+    | {
+        call: CallHandle;
+        stream: MediaStream;
+        boardSource?: MediaSourceDescriptor | undefined;
+      }
+    | undefined;
   /** Use the video frame as the overlay origin. Treat null as no visible video content. */
   onStageVideoContentRect?: (rect: StageVideoContentRect | null) => void;
   sidePanel?:
@@ -54,9 +61,11 @@ type RoomShellProps = {
 function StageVideo({
   stream,
   onContentRect,
+  boardKey,
 }: {
   stream: MediaStream;
   onContentRect: RoomShellProps['onStageVideoContentRect'];
+  boardKey: string | undefined;
 }) {
   const video = useRef<HTMLVideoElement>(null);
 
@@ -86,6 +95,7 @@ function StageVideo({
         muted
         playsInline
       />
+      {boardKey && <StageCanvasOverlay key={boardKey} video={video} stream={stream} />}
     </div>
   );
 }
@@ -188,6 +198,38 @@ export function RoomShell({
       ? stageMedia.stream
       : undefined;
   const sharedStage = !error && roomCall?.status === 'active' && Boolean(stage || stream);
+  const identity = roomCall?.identity;
+  const source = stageMedia?.boardSource;
+  const projection = participantProjection;
+  const boardKey =
+    stream &&
+    identity &&
+    source?.sourceKind === 'SCREEN' &&
+    source.scope.type === 'MAIN' &&
+    source.publicationState === 'PUBLISHING' &&
+    projection?.sessionId === identity.sessionId &&
+    projection.epoch === identity.epoch &&
+    projection.viewer.callGeneration === identity.callGeneration &&
+    projection.viewer.participantId === identity.participantId &&
+    projection.viewer.scope.type === 'MAIN' &&
+    projection.phase === 'GUIDANCE' &&
+    projection.viewer.role === 'HOST' &&
+    projection.hostParticipantId === identity.participantId &&
+    projection.permissions.readBoard &&
+    projection.permissions.drawBoard
+      ? JSON.stringify([
+          identity.sessionId,
+          identity.epoch,
+          identity.callGeneration,
+          identity.participantId,
+          projection.viewer.audienceEpoch,
+          source.sourceId,
+          source.sourceGeneration,
+          source.sourceRevision,
+          source.producerId,
+          stream.id,
+        ])
+      : undefined;
   const meetingTiles = meetingLayout && roomCall?.status === 'active' && (
     <MeetingTiles
       snapshot={cameras}
@@ -244,7 +286,11 @@ export function RoomShell({
                   ) : (
                     (stage ??
                     (stream ? (
-                      <StageVideo stream={stream} onContentRect={onStageVideoContentRect} />
+                      <StageVideo
+                        stream={stream}
+                        onContentRect={onStageVideoContentRect}
+                        boardKey={boardKey}
+                      />
                     ) : roomCall?.status === 'active' ? (
                       <CameraTiles snapshot={cameras} participantNames={participantNames} />
                     ) : (

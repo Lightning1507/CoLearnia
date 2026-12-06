@@ -22,7 +22,7 @@ import { createMainAuthority } from './session-manager/main-authority.js';
 import { MainJoinError } from './session-manager/main-join-registry.js';
 import { createSessionRepository } from './session-manager/session-repository.js';
 import { createMainTicketRouter } from './session-manager/main-ticket-routes.js';
-import { createMainArtifactGuard } from './session-manager/main-artifact-guard.js';
+import { createMainArtifactCloser } from './session-manager/main-artifact-guard.js';
 import { attachMainJoinSocket } from './session-manager/main-join-signaling.js';
 import { attachMainReconnectSocket } from './session-manager/main-reconnect-signaling.js';
 import { attachSessionEndSocket } from './session-manager/session-end-signaling.js';
@@ -57,6 +57,7 @@ export function createMainRuntime(options: {
   access: ReturnType<typeof createWorkspaceAccessService>;
   barrier: AccessRevocationBarrier;
   media: Awaited<ReturnType<typeof createMediaRuntime>>;
+  closeRuntimeDownloads?(request: SessionCleanupRequest): Promise<void>;
   createRegistry(input: RegistryOptions): Registry;
   isReady(): boolean;
   isAuthCurrent(auth: AuthenticatedContext): boolean;
@@ -113,6 +114,7 @@ export function createMainRuntime(options: {
     },
   });
   const sync = createMediaSourceSync({ withContext, transports, media: sources });
+  const closeBoardArtifacts = createMainArtifactCloser(options.database, 'board');
   const cleanup = {
     media: {
       revoke(request: SessionCleanupRequest): SessionCleanupResult {
@@ -129,8 +131,14 @@ export function createMainRuntime(options: {
         };
       },
     },
-    messaging: createMainArtifactGuard(options.database, 'messaging'),
-    board: createMainArtifactGuard(options.database, 'board'),
+    messaging: createMainArtifactCloser(options.database, 'messaging'),
+    async board(request: SessionCleanupRequest) {
+      const [verified] = await Promise.all([
+        closeBoardArtifacts(request),
+        options.closeRuntimeDownloads?.(request),
+      ]);
+      return verified;
+    },
   };
   const ready = () => !closed && media.isReady() && options.isReady();
   const repository = createSessionRepository(options.database);

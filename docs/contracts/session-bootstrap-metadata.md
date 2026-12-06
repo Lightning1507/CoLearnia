@@ -20,12 +20,47 @@ Một run xử lý tối đa 10.000 phiên; vượt số lượng hoặc thời 
 
 ### Phối hợp M2/M5
 
-Main hiện inject `createColdSessionArtifactGuard`, chỉ đọc để xác minh:
+Main inject `createStaleSessionArtifactReconciler`. Reconciler ghi marker trước rồi gọi `createColdSessionArtifactGuard` để xác minh:
 
-- Không còn conversation SESSION/GROUP/HOST_PRIVATE của session chưa có closedAt là Date đơn.
+- Không còn conversation SESSION/GROUP/HOST_PRIVATE của session có closedAt hoặc purgeAt thiếu, sai kiểu Date đơn, hoặc purgeAt sớm hơn closedAt.
 - FRAME cùng session có state đúng chuỗi DELETE_PENDING hoặc cleanupAfter là Date đơn; mảng chứa Date, field thiếu/sai kiểu chưa được coi là đã xử lý. Guard dùng `$expr`/`$type` để kiểm kiểu chính trường, không dùng predicate `$type` khớp phần tử mảng.
 
-Còn artifact chưa xử lý thì trả chưa xác nhận, phiên giữ ENDING và readiness `503`. M4 không tự update conversation, frame, lịch purge, quota hoặc xóa byte. M2/M5 cung cấp provider cleanup theo cùng signature để thay guard khi tích hợp. Provider phải xử lý idempotent theo sessionId/epoch và nhận AbortSignal; timeout không chứng minh I/O đã dừng. Guard giữ cleanupPending=true vì không chứng minh dọn byte đã hoàn tất. Recording/file finalization thuộc miền phụ trách, không đánh READY video từ bootstrap metadata.
+Còn artifact chưa xử lý thì trả chưa xác nhận, phiên giữ ENDING và readiness `503`. Guard giữ cleanupPending=true vì không chứng minh dọn byte đã hoàn tất. Recording/file finalization thuộc miền phụ trách, không đánh READY video từ bootstrap metadata.
+
+### Đối soát metadata của SCRUM-109
+
+Entry `main.ts` gọi provider M2 sau khi phiên cũ chuyển ENDING và khi LIVE vẫn offline. Provider đóng conversation SESSION/GROUP/HOST_PRIVATE đúng Workspace, kênh và session, giữ mốc đóng đã ghi và đặt purge sau 24 giờ theo vòng đời cuộc họp. Nếu đã đóng mà purgeAt thiếu hoặc null, lấy closedAt gốc cộng 24 giờ. Lịch hợp lệ đã ghi được giữ qua các lần restart. FRAME đúng Workspace, session và epoch được đánh dấu DELETE_PENDING khi chưa có lịch dọn. Provider chỉ cập nhật metadata, giữ nguyên ref, storage key và quota để phần dọn byte có thể chạy sau.
+
+Mỗi loại artifact xử lý tối đa tám batch, mỗi batch 32 hàng và truy vấn tối đa 1,5 giây. Batch ghi majority theo đúng filter và ID đã chọn. Nếu lỗi sau một batch, lần boot sau tiếp tục từ các hàng chưa đánh dấu. Guard chỉ đọc xác nhận kết quả sau batch. Nếu còn metadata chưa xử lý hoặc scope không xác minh được, phiên giữ ENDING và readiness vẫn đóng. CHANNEL, DIRECT và recording nằm ngoài phạm vi đóng này.
+
+### Dọn byte và tham chiếu sau khi phiên kết thúc
+
+Runtime upload dùng cùng lịch sweep và cùng bucket private đã preflight. Mỗi lượt kiểm tối đa 4 frame đến hạn và 2 cuộc hội thoại đã đóng, mỗi hội thoại xử lý tối đa một file hoặc 16 message. Frame phải khớp Workspace, session và epoch. Với phiên còn ACTIVE, frame chỉ được dọn nếu có marker groupClosedAt do closer ghi vào đúng group, đã DELETE_PENDING và tới hạn. Hội thoại GROUP đóng được purge khi tới hạn kể cả lúc phiên vẫn ACTIVE. SESSION và HOST_PRIVATE chỉ purge sau khi phiên ENDED. Job giới hạn ở dữ liệu cuộc họp.
+
+File giữ nguyên binding và storage key trong lúc DELETE_PENDING. Job giữ lại file nếu có document khác dùng cùng bucket/key hoặc có tin ngoài hội thoại tham chiếu tới nó. Marker ghi dưới Workspace gate, HEAD/DELETE của kho chạy ngoài gate. Khi mất ACK DELETE, lượt sau thử lại từ marker. Job bỏ metadata file sau khi xác nhận dọn byte, rồi mới xóa message và conversation theo thứ tự. File WRITING chỉ được xử lý khi kho đã xác nhận đúng ID/kích thước theo [contract upload](attachment-upload.md#giới-hạn-thu-quyền-và-dọn-byte).
+
+Provision các index dưới đây trên DB được chỉ định sau khi DBA review. Startup không tạo index. Thiếu index khiến job giữ nguyên dữ liệu và log cần cleanup. Các lượt attachment upload thường vẫn dùng preflight hiện hành.
+
+```js
+db.files.createIndex(
+  { purpose: 1, storageBucket: 1, cleanupAfter: 1, _id: 1 },
+  { name: 'ix_frame_pending_cleanup' },
+);
+db.files.createIndex(
+  { 'scope.sessionId': 1, 'scope.epoch': 1, purpose: 1, 'scope.groupId': 1 },
+  { name: 'ix_frame_group_close' },
+);
+db.conversations.createIndex(
+  { 'scope.sessionId': 1, kind: 1, 'scope.groupId': 1 },
+  { name: 'ix_meeting_group_close' },
+);
+db.files.createIndex({ 'scope.conversationId': 1 }, { name: 'ix_file_conversation' });
+db.files.createIndex({ storageBucket: 1, storageKey: 1 }, { name: 'ix_file_bucket_key' });
+db.conversations.createIndex({ purgeAt: 1, _id: 1 }, { name: 'ix_meeting_purge' });
+db.messages.createIndex({ attachmentIds: 1 }, { name: 'ix_message_attachment_reference' });
+```
+
+Trước rollout, kiểm query plan theo session của hướng cold bootstrap và xác nhận các index sweep trên build tích hợp. Transition SCOPE của DISCUSSION/ACTIVITY thu quyền runtime trước khi gọi closer. Closer đánh dấu từng nhóm theo Workspace/session/epoch, giữ lịch purge 24 giờ của chat, và chia batch 32. Rời phạm vi theo từng participant dùng hàng rào quyền và thu stream của participant đó. Khi M5 mount board thật, provider phải thu intent/ref runtime trước khi cho phép đánh dấu frame. Ca nghiệm thu với kho private và writer/reader frame/chat thật vẫn cần chạy trên bucket test riêng.
 
 Đây là kiểm cold startup của baseline một process. Trước khi bật runtime/join, composition phải giữ điều kiện isOffline, bootstrap xong và providers đúng miền; không chạy cùng một instance app khác còn giữ các phiên này.
 

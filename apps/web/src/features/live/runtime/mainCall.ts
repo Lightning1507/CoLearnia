@@ -34,6 +34,7 @@ export type MainCallState = {
   handle?: CallHandle | undefined;
   resources?: Resources | undefined;
   stream?: MediaStream | undefined;
+  stageSource?: MainMediaView['stageSource'];
   shareLabel?: string | undefined;
   cleanupPending?: boolean;
   departureConfirmationRequired?: boolean;
@@ -224,6 +225,7 @@ export class MainCall {
       handle: undefined,
       resources: undefined,
       stream: undefined,
+      stageSource: undefined,
       shareLabel: undefined,
       cleanupPending: false,
       departureConfirmationRequired: false,
@@ -585,6 +587,7 @@ export class MainCall {
       resources: undefined,
       handle: undefined,
       stream: undefined,
+      stageSource: undefined,
       projection: null,
       message: 'Mất kết nối. Đang thử nối lại; mic và camera đã tắt.',
     });
@@ -712,6 +715,7 @@ export class MainCall {
       cleanupPending: true,
       resources: undefined,
       stream: undefined,
+      stageSource: undefined,
       message: 'Đang xác nhận rời cuộc gọi trước khi mở cuộc gọi khác…',
     });
     if (this.#joined) void this.leave();
@@ -784,6 +788,7 @@ export class MainCall {
       resources: undefined,
       handle: undefined,
       stream: undefined,
+      stageSource: undefined,
       cleanupPending: true,
       message: 'Đang xác nhận dọn tài nguyên trên máy chủ…',
     });
