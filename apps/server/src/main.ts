@@ -15,7 +15,7 @@ import { createSessionReader } from './auth/read-session.js';
 import { createRegistration } from './auth/registration.js';
 import { loadConfig } from './config/env.js';
 import { createDatabase } from './lib/database.js';
-import { directConversationIndex } from './messaging/conversation.js';
+import { directConversationIndex, directConversationListIndex } from './messaging/conversation.js';
 import {
   createDirectConversationRouter,
   createDirectConversationService,
@@ -341,12 +341,19 @@ async function start() {
     if (messagingBudget?.handlers.text) {
       try {
         directConversationsReady = (
-          await preflightIndexes(database.connection, [directConversationIndex])
+          await preflightIndexes(database.connection, [
+            directConversationIndex,
+            directConversationListIndex,
+          ])
         ).ready;
         if (!directConversationsReady)
-          logger.warn('DIRECT conversation index is missing; open API remains unavailable.');
+          logger.warn(
+            'DIRECT conversation index is missing; DIRECT metadata API remains unavailable.',
+          );
       } catch {
-        logger.warn('DIRECT conversation index preflight failed; open API remains unavailable.');
+        logger.warn(
+          'DIRECT conversation index preflight failed; DIRECT metadata API remains unavailable.',
+        );
       }
     }
     try {

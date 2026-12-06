@@ -25,12 +25,21 @@ it('opens one DIRECT pair per workspace and denies a removed member on reopen', 
       joinedAt: new Date(),
       removedAt: null,
     });
+  const outsider = await fixture();
   const peer = await member(a.workspace.id, b.user.id);
+  const admin = await member(a.workspace.id, outsider.user.id);
+  await Membership.updateOne({ _id: admin._id }, { $set: { role: 'ADMIN' } });
   await member(b.workspace.id, a.user.id);
-  const open = createDirectConversationService(database, coordinator, access, () => true, {
-    ...budget,
-    handlers: { ...budget.handlers, text: budget.handlers.history! },
-  });
+  const { open, list } = createDirectConversationService(
+    database,
+    coordinator,
+    access,
+    () => true,
+    {
+      ...budget,
+      handlers: { ...budget.handlers, text: budget.handlers.history! },
+    },
+  );
   const [first, second] = await Promise.all([
     open(a.identity, a.workspace.id, b.user.id),
     open(b.identity, a.workspace.id, a.user.id),
@@ -44,10 +53,28 @@ it('opens one DIRECT pair per workspace and denies a removed member on reopen', 
   await expect(open(a.identity, a.workspace.id, a.user.id)).rejects.toMatchObject({
     code: 'VALIDATION_ERROR',
   });
+  expect(await list(outsider.identity, a.workspace.id, { limit: 2 })).toEqual({
+    conversations: [],
+    nextBefore: null,
+  });
+  const third = await open(a.identity, a.workspace.id, outsider.user.id);
+  const page = await list(a.identity, a.workspace.id, { limit: 1 });
+  expect(page).toEqual({ conversations: [third], nextBefore: third.id });
+  expect(await list(a.identity, a.workspace.id, { limit: 1, before: page.nextBefore! })).toEqual({
+    conversations: [first],
+    nextBefore: null,
+  });
   await Membership.updateOne(
     { _id: peer._id },
     { $set: { status: 'REMOVED', removedAt: new Date() } },
   );
+  expect(await list(a.identity, a.workspace.id, { limit: 10 })).toEqual({
+    conversations: [third],
+    nextBefore: null,
+  });
+  await expect(list(b.identity, a.workspace.id, { limit: 10 })).rejects.toMatchObject({
+    code: 'NOT_FOUND',
+  });
   await expect(open(a.identity, a.workspace.id, b.user.id)).rejects.toMatchObject({
     code: 'NOT_FOUND',
   });
