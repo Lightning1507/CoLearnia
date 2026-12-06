@@ -54,7 +54,7 @@ export function useMainBoard(
     const controller = new AbortController();
     const { signal } = controller;
     let view: State = {};
-    let snapshotTask: Promise<void> | undefined;
+    let snapshotTask: Promise<boolean> | undefined;
     let previewTask: Promise<unknown> | undefined;
     let previewTimer: ReturnType<typeof setTimeout> | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -86,33 +86,47 @@ export function useMainBoard(
     async function readSnapshot() {
       let timedOut = false;
       try {
-        let input: Extract<MainBoardCommand, { kind: 'SNAPSHOT' }>;
-        let ack: MainBoardAck;
-        // Keep the same read slot while replacing a response retired by a policy change.
-        // Pending strokes await this entire task and cannot use the older local version.
-        do {
+        for (let attempt = 0; attempt < 4; attempt++) {
           signal.throwIfAborted();
-          input = { ...stamp(), kind: 'SNAPSHOT', payload: { source } };
-          ack = mainBoardAckSchema.parse(await transport.requestBoard(input, signal));
+          const input = { ...stamp(), kind: 'SNAPSHOT' as const, payload: { source } };
+          const ack = mainBoardAckSchema.parse(await transport.requestBoard(input, signal));
           signal.throwIfAborted();
-        } while (input.expectedPolicyRevision !== revision.current);
-        if (ack.requestId !== input.requestId) return;
-        if ('error' in ack) {
-          if (ack.error.code !== 'SERVER_BUSY' && ack.error.code !== 'CONFLICT') {
-            wanted = 0;
-            view = { busy: view.busy ?? false, status: 'Bảng vẽ chưa sẵn sàng.' };
-            setState(view);
-          } else timedOut = true;
-          return;
+          if (input.expectedPolicyRevision !== revision.current) continue;
+          if (ack.requestId !== input.requestId) return false;
+          if ('error' in ack) {
+            if (ack.error.code !== 'SERVER_BUSY' && ack.error.code !== 'CONFLICT') {
+              wanted = 0;
+              view = { busy: view.busy ?? false, status: 'Bảng vẽ chưa sẵn sàng.' };
+              setState(view);
+              return false;
+            }
+            timedOut = true;
+            // Retain the read slot and queued stroke during bounded transient retries.
+            if (attempt < 3) {
+              await new Promise<void>((resolve) => {
+                const done = () => {
+                  clearTimeout(timer);
+                  signal.removeEventListener('abort', done);
+                  resolve();
+                };
+                const timer = setTimeout(done, 1000);
+                signal.addEventListener('abort', done, { once: true });
+              });
+            }
+            continue;
+          }
+          if (ack.data.kind !== 'SNAPSHOT' || !belongs(ack.data.context)) return false;
+          timedOut = false;
+          const current = view.snapshot;
+          if (
+            current?.context.boardId === ack.data.context.boardId &&
+            current.sequence > ack.data.sequence
+          )
+            return true;
+          apply({ snapshot: ack.data, preview: undefined, status: undefined });
+          return true;
         }
-        if (ack.data.kind !== 'SNAPSHOT' || !belongs(ack.data.context)) return;
-        const current = view.snapshot;
-        if (
-          current?.context.boardId === ack.data.context.boardId &&
-          current.sequence > ack.data.sequence
-        )
-          return;
-        apply({ snapshot: ack.data, preview: undefined, status: undefined });
+        timedOut = true;
       } catch {
         timedOut = !signal.aborted;
       } finally {
@@ -121,6 +135,7 @@ export function useMainBoard(
           retry = setTimeout(() => void resync(), 1000);
         }
       }
+      return false;
     }
     function resync() {
       if (snapshotTask || previewTask || view.busy || signal.aborted) return;
@@ -180,7 +195,12 @@ export function useMainBoard(
       let recover = false;
       try {
         // Claim the write slot before draining the current reader or preview.
-        await (snapshotTask ?? previewTask);
+        if (snapshotTask) {
+          if (!(await snapshotTask)) {
+            recover = true;
+            return;
+          }
+        } else await previewTask;
         signal.throwIfAborted();
         const current = view.snapshot;
         if (

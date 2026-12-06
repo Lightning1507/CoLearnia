@@ -10,10 +10,12 @@ async function releaseDuringSnapshot({
   revision,
   snapshotVersion,
   replacesBoard,
+  busyOnce = false,
 }: {
   revision: number;
   snapshotVersion: number;
   replacesBoard: boolean;
+  busyOnce?: boolean;
 }) {
   const participantId = '1'.repeat(24);
   const context: MainBoardContext = {
@@ -82,7 +84,9 @@ async function releaseDuringSnapshot({
             },
           };
         }
-        if (snapshots === 3 && revision === 6 && snapshotVersion === 1) {
+        if (snapshots === 3 && busyOnce)
+          return { requestId, error: { code: 'SERVER_BUSY', message: 'Busy' } };
+        if (snapshots === (busyOnce ? 4 : 3) && revision === 6 && snapshotVersion === 1) {
           reading = true;
           await new Promise<void>((resolve) => {
             releaseCurrent = resolve;
@@ -91,7 +95,12 @@ async function releaseDuringSnapshot({
         }
         return {
           requestId,
-          data: { ...snapshot, version: serverVersion, sequence: serverVersion },
+          data: {
+            ...snapshot,
+            context: replacesBoard ? { ...context, boardId: crypto.randomUUID() } : context,
+            version: serverVersion,
+            sequence: serverVersion,
+          },
         };
       }
       if (input.kind !== 'COMMIT' || input.payload.baseVersion !== serverVersion)
@@ -157,16 +166,32 @@ async function releaseDuringSnapshot({
         'SNAPSHOT',
       ]);
       expect(request.mock.lastCall?.[0].expectedPolicyRevision).toBe(6);
+      if (busyOnce) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(999);
+        });
+        expect(request.mock.calls.every(([command]) => command.kind === 'SNAPSHOT')).toBe(true);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(request.mock.calls.map(([command]) => command.kind)).toEqual([
+          'SNAPSHOT',
+          'SNAPSHOT',
+          'SNAPSHOT',
+          'SNAPSHOT',
+        ]);
+      }
       await act(async () => releaseCurrent?.());
     }
     if (replacesBoard) {
-      expect(request.mock.calls.map(([command]) => command.kind)).toEqual(['SNAPSHOT', 'SNAPSHOT']);
+      expect(request.mock.calls.every(([command]) => command.kind === 'SNAPSHOT')).toBe(true);
       return;
     }
     expect(request.mock.calls.map(([command]) => command.kind)).toEqual([
       'SNAPSHOT',
       'SNAPSHOT',
       ...(revision !== projection.policyRevision ? ['SNAPSHOT'] : []),
+      ...(busyOnce ? ['SNAPSHOT'] : []),
       'COMMIT',
     ]);
     expect(request.mock.lastCall?.[0]).toMatchObject({
@@ -183,6 +208,20 @@ async function releaseDuringSnapshot({
 }
 
 it.each([
+  {
+    scenario: 'drops a replaced board after a busy snapshot retry',
+    revision: 6,
+    snapshotVersion: 1,
+    replacesBoard: true,
+    busyOnce: true,
+  },
+  {
+    scenario: 'holds the stroke while replacement snapshot is busy once',
+    revision: 6,
+    snapshotVersion: 1,
+    replacesBoard: false,
+    busyOnce: true,
+  },
   {
     scenario: 'recovers version and revision together',
     revision: 6,
