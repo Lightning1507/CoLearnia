@@ -1,0 +1,25 @@
+.private-channel-access {
+  border: 1px solid var(--workspace-border);
+  border-radius: 12px;
+  background: var(--ws-raised);
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.private-channel-access select {
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  color: inherit;
+  background: var(--ws-raised);
+  border: 1px solid var(--workspace-border);
+  border-radius: 8px;
+}
+.private-channel-access h3,
+.private-channel-access p {
+  overflow-wrap: anywhere;
+}
+.private-channel-access select:focus-visible {
+  outline: 3px solid var(--cl-color-focus-ring);
+  outline-offset: 2px;
+}
