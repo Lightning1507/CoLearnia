@@ -171,9 +171,7 @@ export function useMainBoard(
     async function mutate(kind: 'COMMIT' | 'UNDO' | 'CLEAR', stroke?: Brush) {
       const snapshot = view.snapshot;
       if (!canDraw || !snapshot || signal.aborted || view.busy) return;
-      const payload = { board: snapshot.context, baseVersion: snapshot.version };
-      const operation =
-        kind === 'COMMIT' ? stroke && { kind, payload: { ...payload, stroke } } : { kind, payload };
+      const operation = kind === 'COMMIT' ? stroke && { kind, stroke } : { kind };
       if (!operation) return;
       apply({ busy: true });
       let recover = false;
@@ -181,8 +179,27 @@ export function useMainBoard(
         // Claim the write slot before draining the current reader or preview.
         await (snapshotTask ?? previewTask);
         signal.throwIfAborted();
-        if (view.snapshot?.context.boardId !== snapshot.context.boardId) return;
-        const command: MainBoardCommand = { ...stamp(), ...operation };
+        const current = view.snapshot;
+        if (
+          !current ||
+          current.context.boardId !== snapshot.context.boardId ||
+          current.context.contextVersion !== snapshot.context.contextVersion
+        )
+          return;
+        // A new stroke can follow recovered edits. Undo and clear keep the version the user acted on.
+        const payload = {
+          board: current.context,
+          baseVersion: operation.kind === 'COMMIT' ? current.version : snapshot.version,
+        };
+        const envelope = stamp();
+        const command: MainBoardCommand =
+          operation.kind === 'COMMIT'
+            ? {
+                ...envelope,
+                kind: operation.kind,
+                payload: { ...payload, stroke: operation.stroke },
+              }
+            : { ...envelope, kind: operation.kind, payload };
         const ack = mainBoardAckSchema.parse(await transport.requestBoard(command, signal));
         signal.throwIfAborted();
         if (ack.requestId !== command.requestId || 'error' in ack) {

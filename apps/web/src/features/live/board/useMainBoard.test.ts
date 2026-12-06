@@ -6,7 +6,15 @@ import type { MainBoardAck, MainBoardContext, SessionProjection } from '@colearn
 import { useMainBoard } from './useMainBoard';
 import type { MainBoardTransport } from './useMainBoard';
 
-it('commits a released stroke after a pending periodic snapshot with the current policy revision', async () => {
+async function releaseDuringSnapshot({
+  revision,
+  snapshotVersion,
+  replacesBoard,
+}: {
+  revision: number;
+  snapshotVersion: number;
+  replacesBoard: boolean;
+}) {
   const participantId = '1'.repeat(24);
   const context: MainBoardContext = {
     sessionId: '2'.repeat(24),
@@ -50,6 +58,7 @@ it('commits a released stroke after a pending periodic snapshot with the current
   let release: (() => void) | undefined;
   let reading = false;
   let snapshots = 0;
+  let serverVersion = 0;
   const request = vi.fn<MainBoardTransport['requestBoard']>(
     async (input): Promise<MainBoardAck> => {
       const { requestId } = input;
@@ -61,22 +70,35 @@ it('commits a released stroke after a pending periodic snapshot with the current
             release = resolve;
           });
           reading = false;
+          serverVersion = snapshotVersion;
+          return {
+            requestId,
+            data: {
+              ...snapshot,
+              context: replacesBoard ? { ...context, boardId: crypto.randomUUID() } : context,
+              sequence: serverVersion,
+              version: serverVersion,
+            },
+          };
         }
         return { requestId, data: snapshot };
       }
+      if (input.kind !== 'COMMIT' || input.payload.baseVersion !== serverVersion)
+        return { requestId, error: { code: 'CONFLICT', message: 'Stale board version' } };
+      const version = ++serverVersion;
       return {
         requestId,
         data: {
           kind: 'MUTATION',
           duplicate: false,
           context,
-          sequence: 1,
-          version: 1,
+          sequence: version,
+          version,
           event: {
             kind: 'COMMIT',
             context,
-            sequence: 1,
-            version: 1,
+            sequence: version,
+            version,
             stroke: { ...stroke, id: crypto.randomUUID(), authorId: participantId },
           },
         },
@@ -113,8 +135,14 @@ it('commits a released stroke after a pending periodic snapshot with the current
     expect(reading).toBe(true);
     await act(async () => button.click());
     expect(request.mock.calls.map(([command]) => command.kind)).toEqual(['SNAPSHOT', 'SNAPSHOT']);
-    await act(async () => root.render(createElement(Board, { policyRevision: 6 })));
+    if (revision !== projection.policyRevision) {
+      await act(async () => root.render(createElement(Board, { policyRevision: revision })));
+    }
     await act(async () => release?.());
+    if (replacesBoard) {
+      expect(request.mock.calls.map(([command]) => command.kind)).toEqual(['SNAPSHOT', 'SNAPSHOT']);
+      return;
+    }
     expect(request.mock.calls.map(([command]) => command.kind)).toEqual([
       'SNAPSHOT',
       'SNAPSHOT',
@@ -122,13 +150,34 @@ it('commits a released stroke after a pending periodic snapshot with the current
     ]);
     expect(request.mock.lastCall?.[0]).toMatchObject({
       kind: 'COMMIT',
-      expectedPolicyRevision: 6,
-      payload: { board: context, baseVersion: 0, stroke },
+      expectedPolicyRevision: revision,
+      payload: { board: context, baseVersion: snapshotVersion, stroke },
     });
-    expect(button.textContent).toBe('1');
+    expect(button.textContent).toBe(String(snapshotVersion + 1));
   } finally {
     act(() => root.unmount());
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }
-});
+}
+
+it.each([
+  {
+    scenario: 'uses the latest policy revision',
+    revision: 6,
+    snapshotVersion: 0,
+    replacesBoard: false,
+  },
+  {
+    scenario: 'uses the version recovered from a pending snapshot',
+    revision: 5,
+    snapshotVersion: 1,
+    replacesBoard: false,
+  },
+  {
+    scenario: 'drops the draft when the pending snapshot replaces the board',
+    revision: 5,
+    snapshotVersion: 0,
+    replacesBoard: true,
+  },
+])('$scenario when a stroke is released during a periodic snapshot', releaseDuringSnapshot);
