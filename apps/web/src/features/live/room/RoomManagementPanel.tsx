@@ -3,6 +3,7 @@ import type { SessionProjection } from '@colearnia/contracts';
 import type { DiscussionRuntime, EligibilityState } from '../runtime/discussionRuntime';
 import { DiscussionControls } from './DiscussionControls';
 import { ParticipantRoster } from './ParticipantRoster';
+import { ActivityControls } from './ActivityControls';
 
 // Public projection + eligibility metadata only; selection never grants a role/scope.
 export function RoomManagementPanel({
@@ -78,6 +79,7 @@ export function RoomManagementPanel({
               state.phase === 'sending' || state.phase === 'pending' || state.phase === 'unknown'
             }
           />
+          <ActivityControls runtime={runtime} projection={projection} eligibility={eligibility} />
         </>
       )}
     </div>

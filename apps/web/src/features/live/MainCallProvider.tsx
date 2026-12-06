@@ -18,6 +18,7 @@ import { RoomShell } from './room/RoomShell';
 import { ScreenShareControls } from './share/ScreenShareControls';
 import { DeviceMediaControls } from './room/DeviceMediaControls';
 import { RoomAudioControls } from './room/RoomAudioControls';
+import { ActivityRoundStatus } from './room/ActivityRoundStatus';
 import { useWorkspaceTheme } from '../workspaces/workspace-appearance';
 import { WorkspaceIcon } from '../workspaces/WorkspaceIcon';
 import { CallDockRegistration, MeetingNavigation } from '../workspaces/meeting-navigation';
@@ -398,6 +399,11 @@ function MainCallHost({
                   ? `${state.projection.viewer.scope.type === 'GROUP' ? (state.projection.viewer.scope.mode === 'DISCUSSION' ? 'Nhóm thảo luận' : 'Nhóm hoạt động') : 'Phòng chung'} · ${host ? 'Bạn là host' : 'Bạn là thành viên'} · `
                   : 'Đang đồng bộ phòng · '}
                 <CurrentHost projection={state.projection} />
+                <ActivityRoundStatus
+                  runtime={state.resources.discussion}
+                  projection={state.projection}
+                  sourceLabel={state.shareLabel}
+                />
               </>
             ),
             position: (

@@ -12,7 +12,11 @@ export function bindMainAckCursor<T extends object>(ack: T, cursor: SessionProje
 
 export function createMainSocketPort(
   socket: Socket,
-  dispatch: (event: string, input: unknown, send: () => void) => Promise<boolean | 'discard'>,
+  dispatch: (
+    event: string,
+    input: unknown,
+    send: () => void,
+  ) => Promise<boolean | 'discard' | 'retry'>,
 ): Socket {
   type Packet = { event: string; input: unknown; send(): void; size: number; expires: number };
   const queue: Packet[] = [];
@@ -81,6 +85,13 @@ export function createMainSocketPort(
           break;
         }
         if (stopped) break;
+        if (authorized === 'retry') {
+          // Admission may be occupied by the scope transition that triggered
+          // this packet. Recheck authority after a bounded backoff, retaining
+          // the original queue deadline/byte cap and never sending optimistically.
+          await new Promise<void>((resolve) => setTimeout(resolve, 50));
+          continue;
+        }
         if (sent || authorized === 'discard') {
           queue.shift();
           bytes -= item.size;

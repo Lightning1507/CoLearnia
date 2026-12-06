@@ -91,6 +91,7 @@ export async function chromium() {
     throw error;
   });
   let sequence = 0;
+  const wire = new Map<string, { event: string; error?: string }[]>();
   const pending = new Map<
     number,
     {
@@ -101,10 +102,42 @@ export async function chromium() {
   >();
   socket.onmessage = (event) => {
     const reply = JSON.parse(String(event.data)) as {
+      sessionId?: string;
+      method?: string;
+      params?: { response?: { payloadData?: string } };
       id?: number;
       error?: { message: string };
       result?: Record<string, unknown>;
     };
+    if (reply.sessionId && reply.method?.startsWith('Network.webSocketFrame')) {
+      const payload = reply.params?.response?.payloadData;
+      if (payload && (payload.startsWith('42') || payload.startsWith('43'))) {
+        const start = payload.indexOf('[');
+        if (start >= 0) {
+          try {
+            const data = JSON.parse(payload.slice(start)) as unknown[];
+            const first = data[0];
+            const code =
+              first && typeof first === 'object' && 'error' in first
+                ? (first.error as { code?: unknown })?.code
+                : undefined;
+            const entry =
+              typeof first === 'string'
+                ? { event: first }
+                : typeof code === 'string'
+                  ? { event: 'ACK', error: code }
+                  : undefined;
+            if (entry) {
+              const entries = wire.get(reply.sessionId) ?? [];
+              entries.push(entry);
+              wire.set(reply.sessionId, entries.slice(-40));
+            }
+          } catch {
+            /* Keep only event names/error codes, never packet bodies or credentials. */
+          }
+        }
+      }
+    }
     const request = reply.id ? pending.get(reply.id) : undefined;
     if (!request || !reply.id) return;
     pending.delete(reply.id);
@@ -164,6 +197,18 @@ export async function chromium() {
       }
       await rpc('Page.navigate', { url }, session);
       return {
+        protocolDiagnostics: () => wire.get(session) ?? [],
+        async viewport(width: number, height: number) {
+          await rpc(
+            'Emulation.setDeviceMetricsOverride',
+            { width, height, deviceScaleFactor: 1, mobile: false },
+            session,
+          );
+        },
+        async screenshot(): Promise<string> {
+          const result = await rpc('Page.captureScreenshot', { format: 'png' }, session);
+          return String(result.data);
+        },
         async evaluate<T>(expression: string): Promise<T> {
           const reply = await rpc(
             'Runtime.evaluate',
