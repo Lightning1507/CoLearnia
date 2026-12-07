@@ -1,3 +1,7 @@
+import { createRecordingFinalizer } from '../src/recording/recording-finalizer.js';
+import { ObjectStorageError } from '../src/object-storage/r2-storage.js';
+import { pipeline } from 'node:stream/promises';
+import { Readable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -102,4 +106,86 @@ it('deduplicates Start, fences an expired writer, and releases its quota after c
   } finally {
     await writer.cancel();
   }
+});
+
+it('reads back a lost R2 response, checks authorization again and commits a stable receipt', async () => {
+  const coordinator = createOperationCoordinator();
+  const runtime = await createRecordingRuntime({
+    root: root!,
+    database,
+    coordinator,
+    leaseMs: 60_000,
+    queryMs: 4_000,
+    processBytes: 1024,
+    maxRecordingBytes: 1024,
+    maxChunkBytes: 64,
+    verifyStart: async () => undefined,
+  });
+  const id = () => new Types.ObjectId().toHexString();
+  const attempt = await runtime.reserveRecording({
+    workspaceId: id(),
+    channelId: id(),
+    sessionId: id(),
+    actorId: id(),
+    epoch: randomUUID(),
+    startRequestId: randomUUID(),
+    reservedBytes: 64,
+  });
+  const writer = await runtime.openRecordingSink(attempt);
+  await runtime.captureReady(attempt, 0, new Date());
+  await writer.write(Buffer.from('closed media fixture'));
+  await runtime.stopRecording(attempt, 1);
+  await writer.close();
+  const { revision } = await runtime.handoffClosedRecording(attempt, 2);
+  let uploaded: Buffer | undefined;
+  let uploads = 0;
+  let allowed = true;
+  const finalizer = createRecordingFinalizer({
+    database,
+    coordinator,
+    scratchRoot: root!,
+    bucket: 'recording-fixture',
+    maxBytes: 1024,
+    deadlineMs: 4_000,
+    queryMs: 4_000,
+    async verifyPublish() {
+      if (!allowed) throw new Error('Publish denied');
+    },
+    async inspectMedia() {
+      return {
+        container: 'MP4',
+        videoCodec: 'H264',
+        audioCodec: 'AAC',
+        durationMs: 1000,
+        width: 1280,
+        height: 720,
+      };
+    },
+    storage: {
+      async put(_key, input) {
+        if (input instanceof Uint8Array) throw new Error('Expected a streamed upload');
+        const chunks: Buffer[] = [];
+        for await (const chunk of input) chunks.push(Buffer.from(chunk));
+        uploaded = Buffer.concat(chunks);
+        uploads++;
+        allowed = false;
+        throw new ObjectStorageError('TIMEOUT');
+      },
+      async readTo(_key, destination) {
+        if (!uploaded) throw new ObjectStorageError('NOT_FOUND');
+        await pipeline(Readable.from([uploaded]), destination);
+      },
+    },
+  });
+  const operation = randomUUID();
+  expect(await finalizer.finalize(attempt, operation, revision)).toEqual({ status: 'PENDING' });
+  expect(await readFile(join(root!, attempt.artifactRef), 'utf8')).toBe('closed media fixture');
+  allowed = true;
+  const ready = await finalizer.finalize(attempt, operation, revision);
+  expect(ready).toMatchObject({ status: 'READY', cleanupPending: false });
+  expect(await finalizer.finalize(attempt, operation, revision)).toEqual(ready);
+  expect(uploads).toBe(1);
+  await expect(readFile(join(root!, attempt.artifactRef))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
 });
