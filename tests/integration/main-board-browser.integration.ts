@@ -38,7 +38,7 @@ async function until<T>(probe: () => Promise<T>, label: string): Promise<NonNull
   throw new Error(label);
 }
 
-async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
+async function startBrowser(cookie: string, closers: (() => Promise<void>)[], slot = 0) {
   const temp = await realpath(tmpdir());
   const profile = await mkdtemp(join(temp, 'colearnia-board-'));
   const child = spawn(
@@ -51,6 +51,7 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
       '--disable-renderer-backgrounding',
       '--disable-backgrounding-occluded-windows',
       '--no-first-run',
+      ...(manual ? ['--disable-features=Translate'] : []),
       '--remote-debugging-port=0',
       `--user-data-dir=${profile}`,
       '--window-size=1280,800',
@@ -153,6 +154,24 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
     );
     assert(!result.exceptionDetails, `Browser expression failed: ${expression}`);
     return result.result.value;
+  }
+  if (manual) {
+    const available = await evaluate<{ width: number; height: number }>(
+      '({width:screen.availWidth,height:screen.availHeight})',
+    );
+    const { windowId } = await cdp<{ windowId: number }>('Browser.getWindowForTarget');
+    const width = Math.floor(available.width / 2),
+      height = Math.floor(available.height / 2);
+    await cdp('Browser.setWindowBounds', {
+      windowId,
+      bounds: {
+        windowState: 'normal',
+        width,
+        height,
+        left: (slot % 2) * width,
+        top: Math.floor(slot / 2) * height,
+      },
+    });
   }
   await cdp('Page.enable');
   await cdp('Network.enable');
@@ -577,7 +596,7 @@ it.skipIf(!chrome)(
       );
       console.info('SCRUM-135 browser: host joined');
       for (const account of accounts) {
-        const browser = await startBrowser(account.cookie, closers);
+        const browser = await startBrowser(account.cookie, closers, members.length + 1);
         await browser.cdp('Page.navigate', { url });
         await browser.click('Tham gia cuộc họp');
         let retries = 0;
