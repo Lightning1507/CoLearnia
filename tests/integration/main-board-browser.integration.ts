@@ -28,7 +28,9 @@ if (chrome) {
 }
 
 async function until<T>(probe: () => Promise<T>, label: string): Promise<NonNullable<T>> {
-  for (let i = 0; i < 120; i++) {
+  // Manual fixture preparation can wait for the app's normal reconnect flow.
+  // Automated assertions retain their original twelve-second readiness limit.
+  for (let i = 0; i < (manual ? 720 : 120); i++) {
     const value = await probe();
     if (value) return value;
     await delay(100);
@@ -578,10 +580,24 @@ it.skipIf(!chrome)(
         const browser = await startBrowser(account.cookie, closers);
         await browser.cdp('Page.navigate', { url });
         await browser.click('Tham gia cuộc họp');
-        await until(
-          () => browser.evaluate<boolean>("document.body.innerText.includes('Bạn là thành viên')"),
-          'Member did not join',
-        ).catch(async (error) => {
+        let retries = 0;
+        await until(async () => {
+          if (
+            await browser.evaluate<boolean>("document.body.innerText.includes('Bạn là thành viên')")
+          )
+            return true;
+          if (
+            manual &&
+            retries < 2 &&
+            (await browser.evaluate<boolean>(
+              "[...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Thử vào lại cùng yêu cầu' && !b.disabled)",
+            ))
+          ) {
+            retries++;
+            await browser.click('Thử vào lại cùng yêu cầu');
+          }
+          return false;
+        }, 'Member did not join').catch(async (error) => {
           console.info('Join error codes', browser.errors());
           throw error;
         });
