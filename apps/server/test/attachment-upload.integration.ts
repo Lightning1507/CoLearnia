@@ -303,7 +303,12 @@ async function fixture(
   }
   const messagesPath = `/api/v1/channels/${general.id}/messages`;
   function send(
-    payload: { clientMessageId: string; text: string; attachmentIds: string[] },
+    payload: {
+      clientMessageId: string;
+      text: string;
+      attachmentIds?: string[];
+      rootMessageId?: string;
+    },
     channelId = general.id,
   ) {
     return f.http
@@ -723,6 +728,41 @@ it('cancels an attachment read on HTTP logout and gives the download slot back',
   } finally {
     await pending;
   }
+});
+
+it('binds a TEXT reply attachment atomically with its count and authorizes its download', async () => {
+  const bytes = Buffer.from('thread attachment');
+  const f = await fixture(undefined, 'fixture-thread-file', true, {
+    downloadStorage: {
+      async readTo(_key, destination) {
+        destination.end(bytes);
+      },
+    },
+  });
+  const staged = await f.upload(uploadId(), bytes, 'thread.txt', 'text/plain').expect(200);
+  const fileId = staged.body.data.fileId as string;
+  const root = await f.send({ clientMessageId: randomUUID(), text: 'Root' }).expect(201);
+  const rootMessageId = root.body.data.message.id as string;
+  const body = { clientMessageId: randomUUID(), text: 'Reply', rootMessageId };
+  await f
+    .send({ ...body, attachmentIds: [fileId, new Types.ObjectId().toHexString()] })
+    .expect(409);
+  expect(await Message.findById(rootMessageId).lean()).toMatchObject({ replyCount: 0 });
+  expect(await f.files.findOne({ _id: new Types.ObjectId(fileId) })).toMatchObject({
+    state: 'STAGED',
+    binding: null,
+  });
+  const reply = await f.send({ ...body, attachmentIds: [fileId] }).expect(201);
+  const repeated = await f.send({ ...body, attachmentIds: [fileId] }).expect(200);
+  expect(repeated.body.data.message.id).toBe(reply.body.data.message.id);
+  expect(await Message.findById(rootMessageId).lean()).toMatchObject({
+    replyCount: 1,
+    replyCountRevision: reply.body.data.message.commitSeq,
+  });
+  await f.api
+    .get('/api/v1/channels/' + f.general.id + '/files/' + fileId + '/content')
+    .set('Cookie', f.host.cookie)
+    .expect(200, bytes.toString());
 });
 
 it('rolls back a partial batch, rejects a changed authorization stamp and lets a file bind only once', async () => {

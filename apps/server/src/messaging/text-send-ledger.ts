@@ -21,8 +21,16 @@ export type TextSendScope = {
   authSessionId: string;
 };
 
-export function textSendFingerprint(text: string, attachmentIds: readonly string[] = []) {
+export function textSendFingerprint(
+  text: string,
+  attachmentIds: readonly string[] = [],
+  rootMessageId?: string,
+) {
   const hash = createHash('sha256');
+  if (rootMessageId)
+    return (
+      'reply:' + hash.update(JSON.stringify([rootMessageId, text, attachmentIds])).digest('hex')
+    );
   if (!attachmentIds.length) return hash.update(text).digest('hex');
   return 'attachments:' + hash.update(JSON.stringify([text, attachmentIds])).digest('hex');
 }
@@ -164,6 +172,7 @@ export function createTextSendLedger(database: Database, maxPending: number) {
       text: string,
       remaining: DatabaseDeadline,
       attachmentIds?: readonly string[],
+      rootMessageId?: string,
     ): Promise<Intent> {
       if (!ready) throw new TextSendLedgerError('DEPENDENCY_UNAVAILABLE');
       if (generation >= Number.MAX_SAFE_INTEGER)
@@ -174,7 +183,7 @@ export function createTextSendLedger(database: Database, maxPending: number) {
         processId,
         generation: ++generation,
         reservationId: new Types.ObjectId(),
-        fingerprint: textSendFingerprint(text, attachmentIds),
+        fingerprint: textSendFingerprint(text, attachmentIds, rootMessageId),
       };
       const key = identity.reservationId.toString();
       owned.add(key);

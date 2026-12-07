@@ -65,13 +65,19 @@ export function textErrorCode(error: unknown): CommonErrorCode {
   return 'INTERNAL_ERROR';
 }
 
-const legacyCursorBody = z.tuple([
+const legacyCursorFields = [
   workspaceDocumentIdSchema,
   workspaceDocumentIdSchema,
   z.iso.datetime(),
   workspaceDocumentIdSchema,
-]);
+] as const;
+const legacyCursorBody = z.tuple(legacyCursorFields);
 const cursorBody = z.union([
+  z.tuple([
+    ...legacyCursorFields,
+    z.number().int().nonnegative().safe().nullable(),
+    workspaceDocumentIdSchema,
+  ]),
   legacyCursorBody,
   legacyCursorBody.rest(z.number().int().nonnegative().safe()).refine((v) => v.length === 5),
 ]);
@@ -130,7 +136,7 @@ export function createTextService(
     return encoded + '.' + sign(encoded).toString('base64url');
   }
 
-  function decodeCursor(value: string, channel: string, conversation: string) {
+  function decodeCursor(value: string, channel: string, conversation: string, root: string | null) {
     const [encoded, signature, extra] = value.split('.');
     if (!encoded || !signature || extra !== undefined) throw new TextError('VALIDATION_ERROR');
     const expected = sign(encoded);
@@ -138,17 +144,17 @@ export function createTextService(
     if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
       throw new TextError('VALIDATION_ERROR');
     }
-    const [channelId, conversationId, createdAt, id, through] = cursorBody.parse(
+    const [channelId, conversationId, createdAt, id, through, cursorRoot] = cursorBody.parse(
       JSON.parse(Buffer.from(encoded, 'base64url').toString()),
     );
-    if (channelId !== channel || conversationId !== conversation) {
+    if (channelId !== channel || conversationId !== conversation || (cursorRoot ?? null) !== root) {
       throw new TextError('VALIDATION_ERROR');
     }
     return {
       conversationId: new Types.ObjectId(conversationId),
       createdAt: new Date(createdAt),
       id: new Types.ObjectId(id),
-      through,
+      through: through ?? undefined,
     };
   }
 
@@ -276,6 +282,7 @@ export function createTextService(
     | 'text'
     | 'attachments'
     | 'createdAt'
+    | 'rootMessageId'
     | 'replyCount'
     | 'commitSeq'
   >;
@@ -306,7 +313,7 @@ export function createTextService(
     return {
       channelId: scope.channelId,
       conversationId: scope.conversationId.toHexString(),
-      rootMessageId: null,
+      rootMessageId: row.rootMessageId?.toHexString() ?? null,
       id: row._id.toHexString(),
       senderId,
       ...(senderDisplayName && { senderDisplayName }),
@@ -314,14 +321,14 @@ export function createTextService(
       text: row.text,
       ...(includeAttachments && row.attachments?.length && { attachments: row.attachments }),
       createdAt: row.createdAt.toISOString(),
-      replyCount: row.replyCount ?? 0,
+      ...(row.rootMessageId == null && { replyCount: row.replyCount ?? 0 }),
       ...(row.commitSeq == null ? {} : { commitSeq: row.commitSeq }),
     };
   }
 
-  async function publishCommitted(message: TextHistoryMessage) {
-    if (!sync || !syncReady() || message.rootMessageId !== null || message.commitSeq === undefined)
-      return;
+  async function publishCommitted(message: TextHistoryMessage, replyCount?: number) {
+    const revision = message.commitSeq;
+    if (!sync || !syncReady() || revision === undefined) return;
     // Reserve at most one pending delivery per lease, then drain serially.
     // Do not manufacture a process/pool overload by fanning out N DB checks at once.
     const pending = sync
@@ -329,7 +336,9 @@ export function createTextService(
       .filter(
         (entry) =>
           entry.scope.channelId === message.channelId &&
-          entry.scope.conversationId === message.conversationId,
+          entry.scope.conversationId === message.conversationId &&
+          (entry.scope.rootMessageId === message.rootMessageId ||
+            entry.scope.rootMessageId === null),
       );
     const ready = pending.filter((entry) => {
       if (delivering.has(entry.id)) {
@@ -351,8 +360,22 @@ export function createTextService(
             sync.current(entry, entry.actor, scope.access);
             if (scope.conversationId.toHexString() !== entry.scope.conversationId)
               throw new TextSyncError('CONFLICT');
-            if (!entry.emit('message.created', { subscriptionId: entry.id, message }))
+            if (entry.scope.rootMessageId === message.rootMessageId) {
+              if (!entry.emit('message.created', { subscriptionId: entry.id, message }))
+                sync.close(entry, 'RESYNC_REQUIRED');
+            } else if (
+              replyCount === undefined ||
+              !entry.emit('thread.reply-count.updated', {
+                subscriptionId: entry.id,
+                channelId: message.channelId,
+                conversationId: message.conversationId,
+                rootMessageId: message.rootMessageId,
+                replyCount,
+                revision,
+              })
+            ) {
               sync.close(entry, 'RESYNC_REQUIRED');
+            }
           },
         );
       } catch (error) {
@@ -381,6 +404,7 @@ export function createTextService(
       emit: SyncEntry['emit'],
       afterCheckpoint?: string,
       persistOnSocket = false,
+      rootMessageId: string | null = null,
     ) {
       if (!sync || !syncReady()) throw new TextError('DEPENDENCY_UNAVAILABLE');
       let entry: SyncEntry | undefined;
@@ -392,6 +416,15 @@ export function createTextService(
           afterCheckpoint?.length ?? 0,
           8192,
           async (scope, remaining) => {
+            if (
+              rootMessageId &&
+              !(await messages.rootExists(
+                scope.conversationId,
+                new Types.ObjectId(rootMessageId),
+                remaining,
+              ))
+            )
+              throw new TextError('NOT_FOUND');
             const through = await messages.highWater(scope.conversationId, remaining);
             entry = sync.open(
               {
@@ -399,7 +432,7 @@ export function createTextService(
                 scope: {
                   channelId,
                   conversationId: scope.conversationId.toHexString(),
-                  rootMessageId: null,
+                  rootMessageId,
                 },
                 access: scope.access,
                 owner,
@@ -433,7 +466,9 @@ export function createTextService(
         attachmentIds?: string[] | undefined;
       },
     ) {
-      if (input.rootMessageId !== undefined) throw new TextError('VALIDATION_ERROR');
+      const rootMessageId = input.rootMessageId
+        ? new Types.ObjectId(input.rootMessageId)
+        : undefined;
       if (sendLedger && !syncReady()) throw new TextError('DEPENDENCY_UNAVAILABLE');
       const result = await run(
         'text',
@@ -451,6 +486,7 @@ export function createTextService(
               senderId,
               clientMessageId: input.clientMessageId,
               text: input.text,
+              rootMessageId,
               attachmentIds: input.attachmentIds,
               bindAttachments(fileIds, messageId, session, deadline) {
                 if (!bindAttachments) throw new TextError('DEPENDENCY_UNAVAILABLE');
@@ -484,11 +520,37 @@ export function createTextService(
           if (result.outcome === 'session-denied') throw new TextError('AUTH_REQUIRED');
           if (result.outcome === 'not-found') throw new TextError('NOT_FOUND');
           if (result.outcome === 'conflict') throw new TextError('CONFLICT');
-          return { outcome: result.outcome, message: toDto(scope, result.message, names) };
+          return {
+            outcome: result.outcome,
+            message: toDto(scope, result.message, names),
+            replyCount: 'replyCount' in result ? result.replyCount : undefined,
+          };
         },
       );
-      if (result.outcome === 'created') void publishCommitted(result.message);
-      return result;
+      if (result.outcome === 'created') void publishCommitted(result.message, result.replyCount);
+      return { outcome: result.outcome, message: result.message };
+    },
+    replyCounts(actor: AuthenticatedContext, channelId: string, rootMessageIds: string[]) {
+      return run(
+        'history',
+        actor,
+        channelId,
+        Buffer.byteLength(JSON.stringify(rootMessageIds)),
+        4096 + rootMessageIds.length * 512,
+        async (scope, remaining) => {
+          const rows = await messages.replyCounts(scope.conversationId, rootMessageIds, remaining);
+          if (rows.length !== rootMessageIds.length) throw new TextError('NOT_FOUND');
+          return {
+            channelId,
+            conversationId: scope.conversationId.toHexString(),
+            counts: rows.map((row) => ({
+              rootMessageId: row._id.toHexString(),
+              replyCount: row.replyCount ?? 0,
+              revision: row.replyCountRevision ?? 0,
+            })),
+          };
+        },
+      );
     },
     history(
       actor: AuthenticatedContext,
@@ -496,6 +558,7 @@ export function createTextService(
       query: TextMessageHistoryQuery | { limit: number; cursor?: string | undefined },
       includeSenderNames = false,
       includeAttachments = false,
+      rootMessageId: string | null = null,
     ) {
       return run(
         'history',
@@ -510,6 +573,9 @@ export function createTextService(
               1024 +
               (includeAttachments ? textAttachmentMaxCount * 1280 : 0)),
         async (scope, remaining): Promise<TextMessageHistoryPage> => {
+          const root = rootMessageId ? new Types.ObjectId(rootMessageId) : null;
+          if (root && !(await messages.rootExists(scope.conversationId, root, remaining)))
+            throw new TextError('NOT_FOUND');
           const namesFor = (rows: Stored[]) =>
             senderNames(includeSenderNames ? rows.map((row) => row.senderId) : [], remaining);
           const conversationId = scope.conversationId.toHexString();
@@ -520,6 +586,7 @@ export function createTextService(
             if (
               entry.scope.conversationId !== conversationId ||
               entry.scope.channelId !== channelId ||
+              entry.scope.rootMessageId !== rootMessageId ||
               query.throughCheckpoint !== entry.throughCheckpoint
             )
               throw new TextSyncError('CONFLICT');
@@ -533,6 +600,7 @@ export function createTextService(
                 entry.through,
                 query.limit,
                 remaining,
+                root,
               );
               const names = await namesFor(page.items);
               sync.currentHistory(entry, actor, scope.access);
@@ -554,6 +622,7 @@ export function createTextService(
               undefined,
               remaining(),
               entry.through,
+              root,
             );
             const names = await namesFor(page.items);
             sync.currentHistory(entry, actor, scope.access);
@@ -569,14 +638,16 @@ export function createTextService(
                     conversationId,
                     next.createdAt.toISOString(),
                     next.id.toHexString(),
-                    entry.through,
+                    ...(rootMessageId
+                      ? ([entry.through, rootMessageId] as const)
+                      : ([entry.through] as const)),
                   ])
                 : null,
             };
           }
           const cursor =
             'cursor' in query && query.cursor
-              ? decodeCursor(query.cursor, channelId, conversationId)
+              ? decodeCursor(query.cursor, channelId, conversationId, rootMessageId)
               : undefined;
           const page = await messages.listRoots(
             scope.conversationId,
@@ -584,12 +655,13 @@ export function createTextService(
             cursor,
             remaining(),
             cursor?.through,
+            root,
           );
           const names = await namesFor(page.items);
           const next = page.nextCursor;
           return {
             mode: 'history' as const,
-            scope: { channelId, conversationId, rootMessageId: null },
+            scope: { channelId, conversationId, rootMessageId },
             items: page.items.map((row) => toDto(scope, row, names, includeAttachments)),
             nextCursor: next
               ? encodeCursor([
@@ -597,7 +669,11 @@ export function createTextService(
                   conversationId,
                   next.createdAt.toISOString(),
                   next.id.toHexString(),
-                  ...(cursor?.through === undefined ? [] : [cursor.through]),
+                  ...(rootMessageId
+                    ? ([cursor?.through ?? null, rootMessageId] as const)
+                    : cursor?.through === undefined
+                      ? []
+                      : ([cursor.through] as const)),
                 ])
               : null,
           };

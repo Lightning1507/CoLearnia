@@ -60,11 +60,13 @@ it('keeps no lease after a late watermark and preserves a live lease on failed r
   factory.mockRestore();
 
   async function lateSubscribe(owner: string, emit: () => boolean) {
+    const subscription = config.handlers.subscription;
+    if (!subscription) throw new Error('Expected a subscription budget for the DM fixture');
     const now = performance.now.bind(performance);
     const clock = vi.spyOn(performance, 'now');
     watermarks.mockImplementationOnce(async (...args) => {
       const result = await highWater(...args);
-      clock.mockImplementation(() => now() + config.handlers.subscription.executionMs + 1);
+      clock.mockImplementation(() => now() + subscription.executionMs + 1);
       return result;
     });
     try {
