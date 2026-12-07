@@ -92,6 +92,7 @@ export function createDirectChat(options: {
       held: CoordinationContext,
       remaining: DatabaseDeadline,
     ) => Promise<T>,
+    complete?: (result: T) => void,
   ) {
     const spec = budget?.handlers[handler];
     if (stopped || !options.ready() || !budget || !spec || !database.isConnected())
@@ -136,6 +137,7 @@ export function createDirectChat(options: {
           const result = await action(access, held, remaining);
           if (Date.parse(actor.expiresAt) <= Date.now()) throw new DirectChatError('AUTH_REQUIRED');
           remaining();
+          complete?.(result);
           return result;
         },
         {
@@ -301,48 +303,72 @@ export function createDirectChat(options: {
         },
       );
     },
-    subscribe(actor: AuthenticatedContext, scope: DirectMessageScope, owner: string, emit: Emit) {
+    async subscribe(
+      actor: AuthenticatedContext,
+      scope: DirectMessageScope,
+      owner: string,
+      emit: Emit,
+    ) {
       const limits = options.syncLimits;
       if (!limits) throw new DirectChatError('DEPENDENCY_UNAVAILABLE');
-      return run('subscription', actor, scope, 0, 1024, async (current, _held, remaining) => {
-        const through = await repo.highWater(current.id, remaining);
-        for (const entry of subscriptions.values()) {
-          if (entry.owner === owner && entry.scope.conversationId === current.conversationId)
-            close(entry);
-        }
-        if (
-          subscriptions.size >= limits.subscriptions ||
-          [...subscriptions.values()].filter((entry) => entry.actor.userId === actor.userId)
-            .length >= limits.perUser
-        )
-          throw new DirectChatError('SERVER_BUSY');
-        const id = randomUUID();
-        const cleanScope = {
-          workspaceId: current.workspaceId,
-          conversationId: current.conversationId,
-        };
-        const entry: Subscription = {
-          id,
-          owner,
-          actor,
-          scope: cleanScope,
-          recipientId: current.recipientId,
-          emit,
-          timer: setTimeout(
-            () =>
-              close(
-                entry,
-                Date.parse(actor.expiresAt) <= Date.now() ? 'ACCESS_REVOKED' : 'RESYNC_REQUIRED',
+      const { acknowledgement } = await run(
+        'subscription',
+        actor,
+        scope,
+        0,
+        1024,
+        async (current, _held, remaining) => {
+          const through = await repo.highWater(current.id, remaining);
+          const id = randomUUID();
+          const cleanScope = {
+            workspaceId: current.workspaceId,
+            conversationId: current.conversationId,
+          };
+          return {
+            acknowledgement: { ...cleanScope, subscriptionId: id, through },
+            recipientId: current.recipientId,
+          };
+        },
+        ({ acknowledgement, recipientId }) => {
+          // Still under the same workspace gate, after the final auth and deadline checks.
+          if (stopped) throw new DirectChatError('DEPENDENCY_UNAVAILABLE');
+          const { subscriptionId: id, workspaceId, conversationId } = acknowledgement;
+          const previous = [...subscriptions.values()].find(
+            (entry) =>
+              entry.owner === owner &&
+              entry.scope.workspaceId === workspaceId &&
+              entry.scope.conversationId === conversationId,
+          );
+          const total = subscriptions.size - Number(previous !== undefined);
+          const owned = [...subscriptions.values()].filter(
+            (entry) => entry !== previous && entry.actor.userId === actor.userId,
+          ).length;
+          if (total >= limits.subscriptions || owned >= limits.perUser)
+            throw new DirectChatError('SERVER_BUSY');
+          const entry: Subscription = {
+            id,
+            owner,
+            actor,
+            scope: { workspaceId, conversationId },
+            recipientId,
+            emit,
+            timer: setTimeout(
+              () =>
+                close(
+                  entry,
+                  Date.parse(actor.expiresAt) <= Date.now() ? 'ACCESS_REVOKED' : 'RESYNC_REQUIRED',
+                ),
+              Math.max(
+                0,
+                Math.min(limits.leaseMs, Date.parse(actor.expiresAt) - Date.now(), 2_147_483_647),
               ),
-            Math.max(
-              0,
-              Math.min(limits.leaseMs, Date.parse(actor.expiresAt) - Date.now(), 2_147_483_647),
-            ),
-          ).unref(),
-        };
-        subscriptions.set(id, entry);
-        return { ...cleanScope, subscriptionId: id, through };
-      });
+            ).unref(),
+          };
+          subscriptions.set(id, entry);
+          if (previous) close(previous);
+        },
+      );
+      return acknowledgement;
     },
     unsubscribe(owner: string, id?: string) {
       for (const entry of subscriptions.values()) {
