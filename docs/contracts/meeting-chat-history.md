@@ -16,6 +16,8 @@ Ghi text dùng một write có deadline 600 ms dưới gate hiện có, dùng ch
 
 `meeting.chat.inbox` nhận context như history và cursor `before` tùy chọn. Kết quả gồm tối đa 20 cặp đang mở thuộc chính actor, tên người trao đổi và cursor. Dùng `conversationId` từ inbox trên `meeting.chat.history` để mở đúng cặp. Chỉ hai người ban đầu trong phiên còn quyền đọc cặp khi host đổi. Host hiện hành trả lời bằng đích `{ type: 'HOST_REPLY', conversationId }`; server yêu cầu host thuộc cặp và đã có tin đến từ người còn lại. Host mới không nhận cặp của host trước.
 
+Khi một cặp đang mở, panel gửi `conversationId` thay cho `before` tới `meeting.chat.inbox` để đồng bộ quyền trả lời của đúng cặp, kể cả khi cặp ở trang cũ. Lượt đọc này dùng cùng ACL, trả tối đa một cặp và `nextBefore: null`. Nếu cặp không nằm trong phạm vi được đọc, danh sách trả về rỗng.
+
 ## Ảnh
 
 Upload và download dùng các đường `uploads` và `files/:fileId/content` của kênh cùng cookie và quy tắc CSRF hiện có. Header `X-Meeting-Chat-Context` chứa socketId, sessionId, epoch, callGeneration, audienceEpoch, expectedPolicyRevision và scope. Upload thêm destination. Server so cookie với auth của socket rồi kiểm lại scope/host trước ghi, sau ghi và khi bind.

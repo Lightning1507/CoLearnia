@@ -10,13 +10,15 @@ const id = (n: number) => n.toString(16).padStart(24, '0');
 
 afterEach(() => vi.unstubAllGlobals());
 
-async function mount(command: (event: string, input: { before?: string }) => unknown) {
+type ChatInput = { before?: string; conversationId?: string };
+
+async function mount(command: (event: string, input: ChatInput) => unknown) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const container = document.createElement('div');
   const root = createRoot(container);
   let notify: (() => void) | undefined;
   const call = {
-    async meetingChatCommand(_context: unknown, event: string, input: { before?: string }) {
+    async meetingChatCommand(_context: unknown, event: string, input: ChatInput) {
       return { requestId: crypto.randomUUID(), data: command(event, input) };
     },
     subscribeMeetingChat(listener: () => void) {
@@ -108,6 +110,35 @@ it('refreshes reply permission for the selected Host pair without closing the pa
     canReply = false;
     await view.refresh();
     expect(view.container.querySelector('textarea')).toBeNull();
+  } finally {
+    await view.close();
+  }
+});
+
+it('refreshes an open Host pair from a later page without resetting the inbox cursor', async () => {
+  const first = { id: id(40), partnerId: id(41), partnerName: 'An', canReply: true };
+  const second = { id: id(20), partnerId: id(21), partnerName: 'Bình', canReply: false };
+  let latest = first;
+  const view = await mount((event, { before, conversationId }) => {
+    if (event !== 'meeting.chat.inbox') return { messages: [], nextBefore: null };
+    if (conversationId === second.id) return { conversations: [second], nextBefore: null };
+    if (before === first.id) return { conversations: [second], nextBefore: second.id };
+    if (before === second.id) return { conversations: [], nextBefore: null };
+    return { conversations: [latest], nextBefore: latest.id };
+  });
+  try {
+    await view.click('Hộp thư Host');
+    await view.click('Tải thêm cặp');
+    await view.choose(second.id);
+    expect(view.container.querySelector('textarea')).toBeNull();
+    second.canReply = true;
+    latest = { ...first, id: id(50), partnerId: id(51), partnerName: 'Chi' };
+    await view.refresh();
+    expect(view.container.querySelector('select')?.value).toBe(second.id);
+    expect(view.container.textContent).toContain('Trả lời riêng Bình');
+    expect(view.container.textContent).toContain('Chi');
+    await view.click('Tải thêm cặp');
+    expect(view.container.textContent).not.toContain('Tải thêm cặp');
   } finally {
     await view.close();
   }
