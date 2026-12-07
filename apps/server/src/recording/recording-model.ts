@@ -124,3 +124,18 @@ export function recordingCollections(database: Database) {
     files: db.collection<RecordingFile>('files'),
   };
 }
+
+export const playbackIndexes: IndexRequirement[] = [
+  {
+    collection: 'recordings',
+    name: 'ix_recording_channel_ready',
+    key: { workspaceId: 1, channelId: 1, readyAt: -1, _id: -1 },
+    partialFilterExpression: { state: 'READY' },
+  },
+  {
+    collection: 'recordings',
+    name: 'ix_recording_session_ready',
+    key: { workspaceId: 1, channelId: 1, sessionId: 1, readyAt: -1, _id: -1 },
+    partialFilterExpression: { state: 'READY' },
+  },
+];

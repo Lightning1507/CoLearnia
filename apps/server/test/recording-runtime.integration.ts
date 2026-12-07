@@ -3,6 +3,10 @@ import {
   recordingFinalizationIndex,
 } from '../src/recording/recording-finalization-worker.js';
 import { InvalidRecordingMediaError } from '../src/recording/recording-media.js';
+import express from 'express';
+import request from 'supertest';
+import { createRecordingPlayback } from '../src/recording/recording-playback.js';
+import { createDownloadRegistry } from '../src/files/download-registry.js';
 import { createRecordingFinalizer } from '../src/recording/recording-finalizer.js';
 import { ObjectStorageError } from '../src/object-storage/r2-storage.js';
 import { pipeline } from 'node:stream/promises';
@@ -193,6 +197,82 @@ it('reads back a lost R2 response, checks authorization again and commits a stab
   await expect(readFile(join(root!, attempt.artifactRef))).rejects.toMatchObject({
     code: 'ENOENT',
   });
+  const recording = await recordingCollections(database).recordings.findOne({
+    _id: Types.ObjectId.createFromHexString(attempt.recordingId),
+  });
+  expect(recording).toBeTruthy();
+  const actor = {
+    userId: id(),
+    authSessionId: id(),
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  const registry = createDownloadRegistry(2, 2);
+  let canReadContent = true;
+  let reads = 0;
+  const playback = createRecordingPlayback({
+    database,
+    coordinator,
+    bucket: 'recording-fixture',
+    queryMs: 4_000,
+    processLimit: 2,
+    ready: () => true,
+    register: registry.register,
+    httpAuth: {
+      async requireAuth(_req, res, next) {
+        res.locals.auth = {
+          context: actor,
+          user: {
+            id: actor.userId,
+            email: 'fixture@example.test',
+            displayName: 'Fixture',
+            avatarUrl: null,
+          },
+        };
+        next();
+      },
+    },
+    access: {
+      async resolveChannelAccessHeld() {
+        return { channelType: 'LIVE', canReadContent };
+      },
+    },
+    storage: {
+      async readTo(_key, destination, signal, range) {
+        reads++;
+        const bytes = range ? uploaded!.subarray(range.start, range.end + 1) : uploaded!;
+        await pipeline(Readable.from([bytes]), destination, { signal });
+      },
+    },
+  });
+  const app = express().use(playback);
+  const path =
+    '/' +
+    recording!.workspaceId.toHexString() +
+    '/channels/' +
+    recording!.channelId.toHexString() +
+    '/recordings';
+  await request(app)
+    .get(path)
+    .expect(200)
+    .expect(({ body }) => {
+      expect(body.recordings).toMatchObject([{ recordingId: attempt.recordingId }]);
+    });
+  const content = path + '/' + attempt.recordingId + '/content';
+  await request(app)
+    .head(content)
+    .set('Range', 'bytes=0-2')
+    .expect(200)
+    .expect('Accept-Ranges', 'bytes');
+  expect(reads).toBe(0);
+  await request(app)
+    .get(content)
+    .set('Range', 'bytes=0-2')
+    .expect(206)
+    .expect('Content-Range', 'bytes 0-2/20')
+    .expect('Content-Length', '3');
+  canReadContent = false;
+  await request(app).get(content).expect(404);
+  expect(reads).toBe(1);
 });
 
 it.each(['invalid', 'missing', 'unknown transfer'])(
