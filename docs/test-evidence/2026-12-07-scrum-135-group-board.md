@@ -1,6 +1,8 @@
 # SCRUM-135 — board LIVE nhóm và freeze intent
 
 `source-s2-m5-03` · [SCRUM-135](https://faker1652005.atlassian.net/browse/SCRUM-135).
+Kết quả sau review PR #214 nằm trong [báo cáo bổ sung](2026-12-07-scrum-135-review.md);
+các trạng thái browser/Git bên dưới là ghi nhận của lượt trước.
 Ngày kiểm: 07/12/2026, Asia/Bangkok (UTC+7), Windows, Node 26.13.1.
 Working tree trên nhánh `feat/SCRUM-135-group-board-intent-review`, tạo bằng
 `git checkout -b`, không tạo `.worktrees`. Baseline HEAD
