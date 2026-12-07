@@ -307,6 +307,7 @@ export function createTextService(
     names: ReadonlyMap<string, string>,
     includeAttachments = true,
   ): TextHistoryMessage {
+    if (row.text == null) throw new Error('Stored TEXT message has no text');
     const senderId = row.senderId.toHexString();
     const senderDisplayName = names.get(senderId);
     return {

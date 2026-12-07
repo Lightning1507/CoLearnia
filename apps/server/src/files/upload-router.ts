@@ -5,6 +5,7 @@ import {
   attachmentUploadIdSchema,
   attachmentUploadInputSchema,
   attachmentUploadStatusSchema,
+  directMessageScopeSchema,
   workspaceDocumentIdSchema,
 } from '@colearnia/contracts';
 import { authFailure, requireVerifiedSession } from '../auth/http-auth.js';
@@ -40,28 +41,45 @@ export function createUploadRouter(
   service: () => ReturnType<typeof createUploadService> | undefined,
   ready: () => boolean,
   resolveMeetingFile?: ResolveMeetingFile,
+  direct = false,
 ) {
   const router = Router();
-  router.get('/:channelId/uploads', auth.requireAuth, (_req, res: AuthResponse) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ data: { ready: ready() }, requestId: res.locals.requestId });
-  });
-  const url = '/:channelId/uploads/:uploadId';
+  if (!direct)
+    router.get('/:channelId/uploads', auth.requireAuth, (_req, res: AuthResponse) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ data: { ready: ready() }, requestId: res.locals.requestId });
+    });
+  const url = direct
+    ? '/:workspaceId/direct-conversations/:conversationId/uploads/:uploadId'
+    : '/:channelId/uploads/:uploadId';
+  function scope(params: Record<string, unknown>) {
+    if (direct) {
+      const parsed = directMessageScopeSchema.safeParse({
+        workspaceId: params.workspaceId,
+        conversationId: params.conversationId,
+      });
+      if (!parsed.success) throw new UploadError('VALIDATION_ERROR');
+      return parsed.data;
+    }
+    const channelId = workspaceDocumentIdSchema.safeParse(params.channelId);
+    if (!channelId.success) throw new UploadError('VALIDATION_ERROR');
+    return { channelId: channelId.data };
+  }
   router.get(url, auth.requireAuth, async (req, res: AuthResponse) => {
+    res.setHeader('Cache-Control', 'no-store');
     const actor = requireVerifiedSession(res)?.context;
     if (!actor) return;
-    const channelId = workspaceDocumentIdSchema.safeParse(req.params.channelId);
     const uploadId = attachmentUploadIdSchema.safeParse(req.params.uploadId);
     try {
-      if (!channelId.success || !uploadId.success) throw new UploadError('VALIDATION_ERROR');
+      if (!uploadId.success) throw new UploadError('VALIDATION_ERROR');
       const backend = service();
       if (!backend) throw new UploadError('DEPENDENCY_UNAVAILABLE');
       const data = await backend.status(
         {
           actor,
-          channelId: channelId.data,
+          ...scope(req.params),
           uploadId: uploadId.data.toLowerCase(),
-          meeting: requestMeetingGate(req, actor, resolveMeetingFile),
+          ...(!direct && { meeting: requestMeetingGate(req, actor, resolveMeetingFile) }),
         },
         AbortSignal.timeout(5000),
       );
@@ -88,9 +106,8 @@ export function createUploadRouter(
       res.once('close', abort);
       try {
         if (req.destroyed || res.destroyed) return;
-        const channelId = workspaceDocumentIdSchema.safeParse(req.params.channelId);
         const uploadId = attachmentUploadIdSchema.safeParse(req.params.uploadId);
-        if (!channelId.success || !uploadId.success) throw new UploadError('VALIDATION_ERROR');
+        if (!uploadId.success) throw new UploadError('VALIDATION_ERROR');
         if (!req.is('multipart/form-data') || req.get('Content-Encoding'))
           throw new UploadError('UNSUPPORTED_MEDIA_TYPE');
         const length = req.get('Content-Length');
@@ -111,9 +128,9 @@ export function createUploadRouter(
           await backend.upload(
             {
               actor,
-              channelId: channelId.data,
+              ...scope(req.params),
               uploadId: uploadId.data.toLowerCase(),
-              meeting: requestMeetingGate(req, actor, resolveMeetingFile),
+              ...(!direct && { meeting: requestMeetingGate(req, actor, resolveMeetingFile) }),
             },
             { ...input.data, request: req, signal: cancellation.signal },
             length ? Number(length) : attachmentRequestBytes,
