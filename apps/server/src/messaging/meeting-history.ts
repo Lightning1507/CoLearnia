@@ -214,7 +214,10 @@ export function createMeetingHistory(
     };
   }
 
-  async function inbox(socketId: string, input: Omit<MeetingChatHistoryInput, 'limit'>) {
+  async function inbox(
+    socketId: string,
+    input: ReturnType<typeof meetingChatInboxInputSchema.parse>,
+  ) {
     const context = await authorize(socketId, input);
     const db = database.connection.db;
     if (!db || !database.isConnected()) throw new HistoryDenied('DEPENDENCY_UNAVAILABLE');
@@ -232,7 +235,9 @@ export function createMeetingHistory(
       .find(
         {
           ...filter,
-          ...(input.before && { _id: { $lt: new Types.ObjectId(input.before) } }),
+          ...(input.conversationId
+            ? { _id: new Types.ObjectId(input.conversationId) }
+            : input.before && { _id: { $lt: new Types.ObjectId(input.before) } }),
         },
         { ...query, projection: { 'scope.participantUserIds': 1 }, sort: { _id: -1 }, limit: 21 },
       )
