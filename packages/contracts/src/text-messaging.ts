@@ -190,7 +190,7 @@ export const textThreadReplyCountUpdatedEventSchema = z.strictObject({
 });
 export const textThreadReplyCountsQuerySchema = z.strictObject({
   rootMessageIds: z
-    .array(workspaceDocumentIdSchema)
+    .array(workspaceDocumentIdSchema.transform((id) => id.toLowerCase()))
     .min(1)
     .max(textHistoryMaxLimit)
     .refine((ids) => new Set(ids).size === ids.length),

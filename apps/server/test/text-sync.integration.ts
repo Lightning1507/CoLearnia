@@ -15,6 +15,7 @@ import { hashAuthToken, authCookie } from '../src/auth/session-credentials.js';
 import { createTextService } from '../src/messaging/text-service.js';
 import {
   fixture,
+  enableTextSends,
   service,
   revoke,
   AuthSession,
@@ -32,6 +33,109 @@ import {
   control,
   readSession,
 } from './text-sync.fixture.js';
+
+it('sends and paginates TEXT replies with scope-bound events, checkpoints and count reconciliation', async () => {
+  enableTextSends();
+  const f = await fixture();
+  const root = await f.commit('thread root');
+  const other = await f.commit('second root');
+  const foreign = await fixture();
+  const foreignRoot = await foreign.commit('different channel');
+  const send = (rootMessageId: string, clientMessageId = randomUUID()) =>
+    f.socket.timeout(3000).emitWithAck('message.send', {
+      requestId: randomUUID(),
+      payload: { channelId: f.channel.id, rootMessageId, text: 'reply', clientMessageId },
+    });
+  const timeline = await f.subscribe();
+  await expect(f.subscribe(timeline.throughCheckpoint, root.id)).rejects.toMatchObject({
+    code: 'CONFLICT',
+  });
+  const thread = await f.subscribe(undefined, root.id);
+  const created: { subscriptionId: string; message: TextHistoryMessage }[] = [];
+  const counts: object[] = [];
+  f.socket.on('message.created', (event) => created.push(event));
+  f.socket.on('thread.reply-count.updated', (event) => counts.push(event));
+
+  const retryKey = randomUUID();
+  const first = await send(root.id, retryKey);
+  expect(first).toMatchObject({
+    data: { outcome: 'created', message: { rootMessageId: root.id } },
+  });
+  expect(first.data.message.replyCount).toBeUndefined();
+  await vi.waitFor(() =>
+    expect(counts).toEqual([
+      {
+        subscriptionId: timeline.subscriptionId,
+        channelId: f.channel.id,
+        conversationId: f.conversation.id,
+        rootMessageId: root.id,
+        replyCount: 1,
+        revision: first.data.message.commitSeq,
+      },
+    ]),
+  );
+  await vi.waitFor(() =>
+    expect(created).toEqual([
+      { subscriptionId: thread.subscriptionId, message: first.data.message },
+    ]),
+  );
+  await expect(send(root.id, retryKey)).resolves.toMatchObject({ data: { outcome: 'existing' } });
+  await expect(send(other.id, retryKey)).resolves.toMatchObject({ error: { code: 'CONFLICT' } });
+  await expect(send(first.data.message.id)).resolves.toMatchObject({
+    error: { code: 'NOT_FOUND' },
+  });
+  await expect(send(foreignRoot.id)).resolves.toMatchObject({ error: { code: 'NOT_FOUND' } });
+  const second = await send(root.id);
+  expect(second).toMatchObject({ data: { outcome: 'created' } });
+  await vi.waitFor(() => expect(counts).toHaveLength(2));
+  const latest = await f.read({ limit: 1 }, root.id).expect(200);
+  expect(latest.body.data.items.map((row: TextHistoryMessage) => row.id)).toEqual([
+    second.data.message.id,
+  ]);
+  const cursor = latest.body.data.nextCursor as string;
+  await f.read({ limit: 1, cursor }).expect(400);
+  await f.read({ limit: 1, cursor }, other.id).expect(400);
+  const older = await f.read({ cursor }, root.id).expect(200);
+  expect(older.body.data.items.map((row: TextHistoryMessage) => row.id)).toEqual([
+    first.data.message.id,
+  ]);
+  const history = await f.read({}).expect(200);
+  expect(history.body.data.items.map((row: TextHistoryMessage) => row.id)).toEqual([
+    other.id,
+    root.id,
+  ]);
+  const resumed = await f.subscribe(thread.throughCheckpoint, root.id);
+  const catchUp = await f
+    .read(
+      {
+        mode: 'catch-up',
+        syncToken: resumed.syncToken,
+        throughCheckpoint: resumed.throughCheckpoint,
+        afterCheckpoint: thread.throughCheckpoint,
+      },
+      root.id,
+    )
+    .expect(200);
+  expect(catchUp.body.data.items.map((row: TextHistoryMessage) => row.id)).toEqual([
+    first.data.message.id,
+    second.data.message.id,
+  ]);
+
+  const reconciliation = () =>
+    request(server)
+      .post('/api/v1/channels/' + f.channel.id + '/thread-reply-counts')
+      .set('Origin', config.APP_ORIGIN)
+      .set('Cookie', f.cookie)
+      .set('X-CSRF-Token', f.csrf.token)
+      .send({ rootMessageIds: [root.id] });
+  const reconciled = await reconciliation().expect(200);
+  expect(reconciled.body.data.counts).toEqual([
+    { rootMessageId: root.id, replyCount: 2, revision: second.data.message.commitSeq },
+  ]);
+  expect(await revoke.revoke(f.identity)).toBe(true);
+  await f.read({}, root.id).expect(401);
+  await reconciliation().expect(401);
+});
 
 it('subscribes before ACK, fixes H, reads majority snapshot and deduplicates the boundary event', async () => {
   const f = await fixture();
