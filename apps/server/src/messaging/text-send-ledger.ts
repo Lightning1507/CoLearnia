@@ -16,12 +16,21 @@ export const textSendLedgerIndex = {
 
 export type TextSendScope = {
   workspaceId: string;
-  channelId: string;
+  channelId?: string;
+  peerUserId?: string;
   authSessionId: string;
 };
 
-export function textSendFingerprint(text: string, attachmentIds: readonly string[] = []) {
+export function textSendFingerprint(
+  text: string,
+  attachmentIds: readonly string[] = [],
+  rootMessageId?: string,
+) {
   const hash = createHash('sha256');
+  if (rootMessageId)
+    return (
+      'reply:' + hash.update(JSON.stringify([rootMessageId, text, attachmentIds])).digest('hex')
+    );
   if (!attachmentIds.length) return hash.update(text).digest('hex');
   return 'attachments:' + hash.update(JSON.stringify([text, attachmentIds])).digest('hex');
 }
@@ -83,7 +92,10 @@ export function createTextSendLedger(database: Database, maxPending: number) {
       case 'USER':
         return { userId: target.userId };
       case 'WORKSPACE':
-        return { workspaceId: target.workspaceId, ...(target.userId && { userId: target.userId }) };
+        return {
+          workspaceId: target.workspaceId,
+          ...(target.userId && { $or: [{ userId: target.userId }, { peerUserId: target.userId }] }),
+        };
       case 'CHANNEL':
         return {
           workspaceId: target.workspaceId,
@@ -160,6 +172,7 @@ export function createTextSendLedger(database: Database, maxPending: number) {
       text: string,
       remaining: DatabaseDeadline,
       attachmentIds?: readonly string[],
+      rootMessageId?: string,
     ): Promise<Intent> {
       if (!ready) throw new TextSendLedgerError('DEPENDENCY_UNAVAILABLE');
       if (generation >= Number.MAX_SAFE_INTEGER)
@@ -170,7 +183,7 @@ export function createTextSendLedger(database: Database, maxPending: number) {
         processId,
         generation: ++generation,
         reservationId: new Types.ObjectId(),
-        fingerprint: textSendFingerprint(text, attachmentIds),
+        fingerprint: textSendFingerprint(text, attachmentIds, rootMessageId),
       };
       const key = identity.reservationId.toString();
       owned.add(key);
@@ -194,6 +207,25 @@ export function createTextSendLedger(database: Database, maxPending: number) {
       return result.deletedCount === 1;
     },
     fence,
+    async fenceDirect(target: MessagingRevocationTarget, remaining: DatabaseDeadline) {
+      if (!ready || target.kind === 'RUNTIME' || target.kind === 'CHANNEL') return;
+      // The caller starts this read while holding the authority gate. Newer
+      // intents cannot enter the captured generation.
+      const through = generation;
+      const rows = await read(
+        {
+          ...targetFilter(target),
+          processId,
+          peerUserId: { $exists: true },
+          generation: { $lte: through },
+        },
+        remaining,
+      )
+        .limit(maxPending + 1)
+        .toArray();
+      if (rows.length > maxPending) throw new TextSendLedgerError('DEPENDENCY_UNAVAILABLE');
+      for (const intent of rows) await fence(intent, remaining);
+    },
     bindRevocation(sync: MessagingRevocationPort): MessagingRevocationPort {
       const watermarks = new Map<string, number>();
       return {

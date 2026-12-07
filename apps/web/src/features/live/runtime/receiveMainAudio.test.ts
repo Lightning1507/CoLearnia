@@ -85,6 +85,65 @@ function fixture(replaySucceeds: boolean) {
 }
 
 describe('MAIN audio ready acknowledgement', () => {
+  it.each([true, false])(
+    'keeps GROUP audio disconnected until the real ready ACK is validated (valid=%s)',
+    async (valid) => {
+      const f = fixture(true);
+      const lifetime = new AbortController();
+      const group = { type: 'GROUP' as const, groupId: crypto.randomUUID() };
+      Object.assign(f.input.source, { ...camera, sourceKind: 'MIC', kind: 'audio', scope: group });
+      const detachAudio = vi.fn();
+      const audio = { attach: vi.fn(() => detachAudio) };
+      const media = new MediaSnapshotRuntime(context, lifetime.signal, audio);
+      media.updateContext({ ...context, scope: group });
+      f.input.media = media;
+      f.input.snapshot = await applySnapshot(media, [f.input.source]);
+      f.input.signal = lifetime.signal;
+      const normal = f.command.getMockImplementation()!;
+      let release!: (ack: unknown) => void;
+      let readyId: string | undefined;
+      f.command.mockImplementation((event, input) => {
+        if (event !== 'media.consumer.ready') return normal(event, input);
+        readyId = input.requestId;
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      });
+      const outcome = receiveMainAudio(f.input).then(
+        (consumer) => ({ consumer, error: undefined }),
+        (error: unknown) => ({ consumer: undefined, error }),
+      );
+      try {
+        await vi.waitFor(() => expect(readyId).toBeDefined());
+        expect(audio.attach).not.toHaveBeenCalled();
+        release({
+          requestId: readyId,
+          data: {
+            status: 'completed',
+            result: {
+              consumerId: valid ? f.consumer.id : 'another-consumer',
+              ready: true,
+            },
+          },
+        });
+        const result = await outcome;
+        if (valid) {
+          expect(result.consumer).toBe(f.consumer);
+          expect(result.error).toBeUndefined();
+          expect(audio.attach).toHaveBeenCalledOnce();
+          media.refreshLocalMedia();
+          expect(audio.attach).toHaveBeenCalledOnce();
+        } else {
+          expect(result.error).toBeInstanceOf(Error);
+          expect(f.consumer.close).toHaveBeenCalledOnce();
+          expect(audio.attach).not.toHaveBeenCalled();
+        }
+      } finally {
+        lifetime.abort();
+      }
+      expect(detachAudio).toHaveBeenCalledTimes(valid ? 1 : 0);
+    },
+  );
   it('consumes a DISCUSSION source present in the accepted snapshot through the same registry', async () => {
     const f = fixture(true);
     f.input.source.scope = { type: 'GROUP', groupId: crypto.randomUUID() };

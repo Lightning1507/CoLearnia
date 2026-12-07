@@ -858,3 +858,78 @@
   padding: 0;
   margin: 0;
 }
+/* Local playback controls use the existing room slot, independent of panel lifecycle. */
+.room-audio-controls {
+  padding: 0.75rem;
+  max-width: 36rem;
+}
+
+.activity-controls,
+.activity-draft fieldset,
+.activity-draft label {
+  display: grid;
+  gap: 0.5rem;
+}
+.activity-controls {
+  border-top: 1px solid var(--meeting-line);
+  padding-top: 1rem;
+  margin-top: 1rem;
+}
+.activity-controls input:not([type='checkbox']),
+.activity-controls select {
+  max-width: 100%;
+  min-width: 0;
+  color: var(--meeting-ink);
+  background: var(--meeting-surface);
+  border: 1px solid var(--meeting-line);
+  border-radius: 0.4rem;
+  padding: 0.5rem;
+}
+.activity-round-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+  font-size: 0.75rem;
+}
+.activity-round-status button,
+.activity-controls button {
+  white-space: normal;
+}
+.live-room-volume {
+  position: relative;
+}
+.room-audio-controls[open] {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  width: min(90vw, 30rem);
+  max-height: min(65vh, 32rem);
+  overflow: auto;
+  background: var(--meeting-surface);
+  box-shadow: 0 0.5rem 2rem #0003;
+  border-radius: 0.75rem;
+  z-index: 10;
+}
+.room-audio-controls summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.room-audio-level {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-block: 0.75rem;
+}
+.room-audio-level label {
+  display: flex;
+  flex: 1;
+  gap: 0.5rem;
+  align-items: center;
+  min-width: 12rem;
+}
+.room-audio-level input {
+  min-width: 5rem;
+  width: 100%;
+}

@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { io as connect, type Socket } from 'socket.io-client';
 import request from 'supertest';
-import { afterAll, beforeAll, expect } from 'vitest';
+import { afterAll, beforeAll, expect, onTestFinished } from 'vitest';
 import { textConversationSubscribeAckSchema, type TextHistoryMessage } from '@colearnia/contracts';
 import { createApp } from '../src/app.js';
 import { createHttpAuth } from '../src/auth/http-auth.js';
@@ -20,6 +20,7 @@ import { workspaceModels } from '../src/workspaces/workspace-models.js';
 import { channelModels } from '../src/workspaces/channel-models.js';
 import { conversationModel } from '../src/messaging/conversation.js';
 import { createTextMessageRepository, textMessageModel } from '../src/messaging/text-message.js';
+import type { MessagingBudget } from '../src/messaging/budget.js';
 import { createTextService } from '../src/messaging/text-service.js';
 import {
   createTextRouter,
@@ -50,7 +51,7 @@ const handler = {
   queueWaitMs: 1000,
   executionMs: 5000,
 };
-const budget = {
+const budget: MessagingBudget = {
   process: { inFlight: 8, queued: 8, bytes: 16_000_000 },
   database: { maxPoolSize: 4, waitQueueTimeoutMs: 5000, queryTimeoutMs: 2000 },
   revocation: { reservedInFlight: 1, cleanupBatchSize: 8, executionMs: 1000 },
@@ -154,6 +155,13 @@ afterAll(async () => {
   }
 });
 
+export function enableTextSends() {
+  budget.handlers.text = handler;
+  onTestFinished(() => {
+    delete budget.handlers.text;
+  });
+}
+
 async function fixture(privateChannel = false) {
   const user = await User.create({
     emailNormalized: randomUUID() + '@example.test',
@@ -208,13 +216,13 @@ async function fixture(privateChannel = false) {
     socket.once('connect', resolve);
     socket.once('connect_error', reject);
   });
-  async function subscribe(afterCheckpoint?: string) {
+  async function subscribe(afterCheckpoint?: string, rootMessageId: string | null = null) {
     const ack = textConversationSubscribeAckSchema.parse(
       await socket.timeout(5000).emitWithAck('conversation.subscribe', {
         requestId: randomUUID(),
         payload: {
           channelId: channel.id,
-          rootMessageId: null,
+          rootMessageId,
           ...(afterCheckpoint && { afterCheckpoint }),
         },
       }),
@@ -222,9 +230,14 @@ async function fixture(privateChannel = false) {
     if ('error' in ack) throw ack.error;
     return ack.data;
   }
-  const read = (query: object) =>
+  const read = (query: object, rootMessageId?: string) =>
     request(server)
-      .get('/api/v1/channels/' + channel.id + '/messages')
+      .get(
+        '/api/v1/channels/' +
+          channel.id +
+          '/messages' +
+          (rootMessageId ? '/' + rootMessageId + '/replies' : ''),
+      )
       .set('Cookie', cookie)
       .query(query);
   // Controlled writer uses the real persistence + shared gate, not enabled production send.

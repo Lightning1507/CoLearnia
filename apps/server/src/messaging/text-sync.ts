@@ -35,7 +35,10 @@ export type SyncEntry = {
   throughCheckpoint: string;
   afterCheckpoint: string | undefined;
   pending: boolean;
-  emit: (event: 'message.created' | 'conversation.invalidated', payload: unknown) => boolean;
+  emit: (
+    event: 'message.created' | 'conversation.invalidated' | 'thread.reply-count.updated',
+    payload: unknown,
+  ) => boolean;
   timer: ReturnType<typeof setTimeout>;
 };
 
@@ -53,9 +56,12 @@ export function createTextSyncRegistry(secret: string, limits: TextSyncLimits) {
   const fences = new Map<string, { target: string; generation: number }>();
   const sign = (body: string) =>
     createHmac('sha256', secret).update('text-checkpoint:').update(body).digest();
+  function scopedChannel(scope: TextMessageScope) {
+    return scope.rootMessageId ? `${scope.channelId}:${scope.rootMessageId}` : scope.channelId;
+  }
   function checkpoint(scope: TextMessageScope, sequence: number) {
     const body = Buffer.from(
-      JSON.stringify([epoch, scope.channelId, scope.conversationId, sequence]),
+      JSON.stringify([epoch, scopedChannel(scope), scope.conversationId, sequence]),
     ).toString('base64url');
     return body + '.' + sign(body).toString('base64url');
   }
@@ -72,7 +78,7 @@ export function createTextSyncRegistry(secret: string, limits: TextSyncLimits) {
       );
       if (
         issuedEpoch !== epoch ||
-        channel !== scope.channelId ||
+        channel !== scopedChannel(scope) ||
         conversation !== scope.conversationId
       )
         throw new Error();

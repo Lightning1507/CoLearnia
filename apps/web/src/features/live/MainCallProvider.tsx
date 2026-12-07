@@ -17,6 +17,8 @@ import { MeetingChatPanel } from './room/MeetingChatPanel';
 import { RoomShell } from './room/RoomShell';
 import { ScreenShareControls } from './share/ScreenShareControls';
 import { DeviceMediaControls } from './room/DeviceMediaControls';
+import { RoomAudioControls } from './room/RoomAudioControls';
+import { ActivityRoundStatus } from './room/ActivityRoundStatus';
 import { useWorkspaceTheme } from '../workspaces/workspace-appearance';
 import { WorkspaceIcon } from '../workspaces/WorkspaceIcon';
 import { CallDockRegistration, MeetingNavigation } from '../workspaces/meeting-navigation';
@@ -123,6 +125,7 @@ export function MainCallProvider({
           </div>
           <MainCallHost
             call={call}
+            owner={owner}
             navigationOpen={navigationOpen}
             onOpenNavigation={() => setNavigationOpen(true)}
             dock={dock}
@@ -138,12 +141,14 @@ export function MainCallProvider({
 
 function MainCallHost({
   call,
+  owner,
   navigationOpen,
   onOpenNavigation,
   dock,
   onReturnToWorkspace,
 }: {
   call: MainCall;
+  owner: CallControllerOwner;
   navigationOpen: boolean;
   onOpenNavigation: () => void;
   dock: HTMLDivElement | null;
@@ -366,6 +371,14 @@ function MainCallHost({
           channelName={target.channelName}
           sessionId={state.handle.identity.sessionId}
           devices={state.resources.devices}
+          volumeControls={
+            <RoomAudioControls
+              owner={owner}
+              identity={state.handle.identity}
+              projection={state.projection}
+              commands={state.resources.discussion}
+            />
+          }
           header={{
             navigation: (
               <button
@@ -386,6 +399,11 @@ function MainCallHost({
                   ? `${state.projection.viewer.scope.type === 'GROUP' ? (state.projection.viewer.scope.mode === 'DISCUSSION' ? 'Nhóm thảo luận' : 'Nhóm hoạt động') : 'Phòng chung'} · ${host ? 'Bạn là host' : 'Bạn là thành viên'} · `
                   : 'Đang đồng bộ phòng · '}
                 <CurrentHost projection={state.projection} />
+                <ActivityRoundStatus
+                  runtime={state.resources.discussion}
+                  projection={state.projection}
+                  sourceLabel={state.shareLabel}
+                />
               </>
             ),
             position: (

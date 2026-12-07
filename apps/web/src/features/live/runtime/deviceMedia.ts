@@ -290,6 +290,7 @@ export class DeviceMedia {
     context: DeviceMediaContext,
     target: DeviceMediaContext['scope'],
     deadline = Infinity,
+    token: object = {},
   ) {
     const attempt = this.#attempts.microphone;
     if (
@@ -312,7 +313,7 @@ export class DeviceMedia {
       performance.now() + sessionControlBudget.foregroundTransitionTimeoutMs,
     );
     const carry: MicrophoneCarry = {
-      token: {},
+      token,
       deadline: until,
       context,
       target: { ...target },
