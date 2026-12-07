@@ -863,6 +863,39 @@
   padding: 0.75rem;
   max-width: 36rem;
 }
+
+.activity-controls,
+.activity-draft fieldset,
+.activity-draft label {
+  display: grid;
+  gap: 0.5rem;
+}
+.activity-controls {
+  border-top: 1px solid var(--meeting-line);
+  padding-top: 1rem;
+  margin-top: 1rem;
+}
+.activity-controls input:not([type='checkbox']),
+.activity-controls select {
+  max-width: 100%;
+  min-width: 0;
+  color: var(--meeting-ink);
+  background: var(--meeting-surface);
+  border: 1px solid var(--meeting-line);
+  border-radius: 0.4rem;
+  padding: 0.5rem;
+}
+.activity-round-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+  font-size: 0.75rem;
+}
+.activity-round-status button,
+.activity-controls button {
+  white-space: normal;
+}
 .live-room-volume {
   position: relative;
 }

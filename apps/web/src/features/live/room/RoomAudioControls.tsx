@@ -107,7 +107,9 @@ export function RoomAudioControls({
       {host && scope?.type === 'MAIN' && (
         <p>Thông báo dùng micro hiện tại, không tự bật micro đang tắt.</p>
       )}
-      {ownOperation && <p role="status">{operation.message ?? 'Đang gửi yêu cầu thông báo…'}</p>}
+      {ownOperation && (operation.phase !== 'idle' || operation.message) && (
+        <p role="status">{operation.message ?? 'Đang gửi yêu cầu thông báo…'}</p>
+      )}
       {ownOperation && (operation.phase === 'unknown' || operation.phase === 'pending') && (
         <button type="button" onClick={() => void commands.retry()}>
           Kiểm tra lại yêu cầu
