@@ -1287,11 +1287,13 @@ it('uploads, binds and serves an image only to the original Host pair, then supp
     expect(
       await send(sender, { text: '', imageId: fileId, destination: hostDestination }),
     ).toMatchObject({ data: { message: { image: { fileId, mimeType: 'image/png' } } } });
-    const inbox = async (client: typeof host) =>
+    const inbox = async (client: typeof host, conversationId?: string) =>
       meetingChatInboxAckSchema.parse(
-        await client.socket
-          .timeout(5000)
-          .emitWithAck('meeting.chat.inbox', { ...current(client), requestId: randomUUID() }),
+        await client.socket.timeout(5000).emitWithAck('meeting.chat.inbox', {
+          ...current(client),
+          requestId: randomUUID(),
+          ...(conversationId && { conversationId }),
+        }),
       );
     expect(await inbox(peer)).toMatchObject({ data: { conversations: [] } });
     const received = await inbox(host);
@@ -1300,6 +1302,12 @@ it('uploads, binds and serves an image only to the original Host pair, then supp
     });
     if (!('data' in received)) throw new Error('Host inbox unavailable');
     const conversationId = received.data.conversations[0]!.id;
+    expect(await inbox(peer, conversationId)).toMatchObject({
+      data: { conversations: [], nextBefore: null },
+    });
+    expect(await inbox(host, conversationId)).toMatchObject({
+      data: { conversations: [{ id: conversationId, canReply: true }], nextBefore: null },
+    });
     const history = (client: typeof host) =>
       client.socket.timeout(5000).emitWithAck('meeting.chat.history', {
         ...current(client),
@@ -1324,8 +1332,8 @@ it('uploads, binds and serves an image only to the original Host pair, then supp
       });
     };
     await transferTo(host, sender);
-    expect(await inbox(sender)).toMatchObject({
-      data: { conversations: [{ id: conversationId, canReply: false }] },
+    expect(await inbox(sender, conversationId)).toMatchObject({
+      data: { conversations: [{ id: conversationId, canReply: false }], nextBefore: null },
     });
     expect(
       await send(sender, {
