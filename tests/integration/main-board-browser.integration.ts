@@ -17,6 +17,7 @@ import {
 
 const chrome = process.env.COLEARNIA_BOARD_BROWSER;
 const manual = process.env.COLEARNIA_BOARD_MANUAL === '1';
+const manualActivity = manual && process.env.COLEARNIA_BOARD_MANUAL_ACTIVITY === '1';
 const origin = 'http://127.0.0.1:5188';
 const backendPort = 3108;
 if (chrome) {
@@ -275,6 +276,7 @@ async function reviewManually(browsers: Awaited<ReturnType<typeof startBrowser>>
         const state = await browser.evaluate(`(async () => ({
           time: new Date().toISOString(),
           statuses: [...document.querySelectorAll('[role=status], [role=alert]')].map(el=>el.textContent),
+          scope: document.querySelector('.activity-round-status')?.textContent,
           boards: [...document.querySelectorAll('canvas[data-main-board-sequence]')].map(el=>({sequence:el.dataset.mainBoardSequence, ink:el.getContext('2d').getImageData(0,0,el.width,el.height).data.some((v,i)=>i%4===3 && v>0)})),
           videos: [...document.querySelectorAll('video')].map(el=>({time:el.currentTime,ready:el.readyState,width:el.videoWidth})),
           audio: window.liveAudioDiagnostics ? await window.liveAudioDiagnostics() : null
@@ -708,6 +710,47 @@ it.skipIf(!chrome)(
           throw error;
         }
         await browser.click('Người tham gia');
+      }
+      if (manualActivity) {
+        await host.click('Người tham gia');
+        await until(
+          () => host.evaluate<boolean>("Boolean(document.querySelector('.activity-draft'))"),
+          'Activity draft missing',
+        );
+        const change = async (label: string, value: string) =>
+          host.evaluate(`(() => {
+          const label = [...document.querySelectorAll('.activity-draft label')].find(el => el.textContent.trim().startsWith(${JSON.stringify(label)}));
+          const input = label.querySelector('input,select');
+          Object.getOwnPropertyDescriptor(input instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+          input.dispatchEvent(new Event(input instanceof HTMLSelectElement ? 'change' : 'input', {bubbles:true}));
+          return true;
+        })()`);
+        await change('Thời lượng chung', '30');
+        await change('Số nhóm', '2');
+        await change('Tên nhóm 1', 'Activity Alpha');
+        await change('Tên nhóm 2', 'Activity Beta');
+        await change('Phân nhóm cho Board Alice', '0');
+        await change('Phân nhóm cho Board Bob', '0');
+        await change('Phân nhóm cho Board Carol', '1');
+        await host.click('Lưu bản chuẩn bị');
+        await host.click('Bắt đầu hoạt động');
+        await host.click('Xác nhận bắt đầu hoạt động');
+        await host.click('Người tham gia');
+        await until(
+          () =>
+            a.evaluate<boolean>(
+              "document.querySelector('.activity-round-status')?.textContent.includes('Activity Alpha')",
+            ),
+          'Activity Alpha not entered',
+        );
+        await a.click('Chia sẻ màn hình');
+        await Promise.all(
+          [a, b].map((browser) =>
+            until(() => browser.evaluate<boolean>(hasSequence(0)), 'Activity board missing'),
+          ),
+        );
+        await reviewManually([host, a, b, c]);
+        return;
       }
       await createGroup(a, 'Board Alpha', ['Board Alice', 'Board Bob']);
       await until(() => a.evaluate<boolean>(hasSequence(0)), 'Alpha source/board missing');
