@@ -3202,7 +3202,7 @@ export function createMainJoinRegistry(options: {
         share?: HeldShareLease,
         mainBoardPeers?: () => readonly { socketId: string; context: LiveContext }[],
       ) => T,
-      mode?: 'BOARD_PREVIEW' | 'BOUNDED_MEETING_WRITE',
+      mode?: 'BOARD_PREVIEW' | 'BOUNDED_MEETING_WRITE' | 'RECIPIENT_DELIVERY',
     ): Promise<T> {
       const owner = [...ownerships.values()].find((value) => value.binding.socketId === socketId);
       if (!owner || owner.transfer) return use({ ok: false, errorCode: 'CONFLICT' });
@@ -3223,7 +3223,11 @@ export function createMainJoinRegistry(options: {
             return use({ ok: false, errorCode: 'CONFLICT' });
           usable(owner.room);
           const participant = owner.participant;
-          if (mode !== 'BOARD_PREVIEW') await refreshPeers(owner.room, held);
+          // An already-built recipient packet does not enumerate peers. Recheck
+          // this recipient's persisted authority and all in-memory revoke fences
+          // under the same gate, without N extra DB snapshots per outgoing part.
+          if (mode !== 'BOARD_PREVIEW' && mode !== 'RECIPIENT_DELIVERY')
+            await refreshPeers(owner.room, held);
           const current =
             mode === 'BOARD_PREVIEW'
               ? {
@@ -3275,7 +3279,7 @@ export function createMainJoinRegistry(options: {
                   },
                 }
               : undefined,
-            resolved.ok
+            resolved.ok && mode !== 'RECIPIENT_DELIVERY'
               ? () => {
                   held.assertHeld({ workspaceId: owner.room.state.workspaceId });
                   const peers: { socketId: string; context: LiveContext }[] = [];

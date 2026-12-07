@@ -295,6 +295,41 @@ it('settles every bounded peer authority read before releasing the Workspace gat
   expect(use).not.toHaveBeenCalled();
 });
 
+it('rechecks only the recipient persisted ACL for delivery, without exposing a peer selector', async () => {
+  const f = setup();
+  const host = f.binding();
+  const ticket = await f.issue();
+  const joined = await f.registry.join(host, { requestId: randomUUID(), ticket: ticket.ticket });
+  const peer = f.binding(f.principal());
+  await f.registry.join(peer, {
+    requestId: randomUUID(),
+    ticket: (await f.issue(peer.auth)).ticket,
+  });
+  const input = {
+    sessionId: ticket.sessionId,
+    epoch: ticket.epoch,
+    callGeneration: joined.ack.data.result.callGeneration,
+  };
+  f.resolveAuthority.mockClear();
+  await f.registry.withContext(
+    host.socketId,
+    input,
+    (resolved, _router, _policy, _share, peers) => {
+      expect(resolved.ok).toBe(true);
+      expect(peers).toBeUndefined();
+    },
+    'RECIPIENT_DELIVERY',
+  );
+  expect(f.resolveAuthority).toHaveBeenCalledTimes(1);
+  expect(f.resolveAuthority.mock.calls[0]![0].userId).toBe(host.auth.userId);
+  f.resolveAuthority.mockRejectedValueOnce(new MainJoinError('FORBIDDEN'));
+  const send = vi.fn();
+  await expect(
+    f.registry.withContext(host.socketId, input, send, 'RECIPIENT_DELIVERY'),
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(send).not.toHaveBeenCalled();
+});
+
 function projection(
   result: Awaited<ReturnType<ReturnType<typeof createMainJoinRegistry>['join']>>,
 ) {

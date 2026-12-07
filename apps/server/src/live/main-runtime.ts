@@ -404,45 +404,50 @@ export function createMainRuntime(options: {
         void _auth;
         if (registry.isContextRetired(rawSocket.id, context)) return 'discard';
         try {
-          return await registry.withContext(rawSocket.id, context, (resolved) => {
-            if (registry.isContextRetired(rawSocket.id, context)) return 'discard';
-            if (!resolved.ok) {
-              // Host/scope handoff can temporarily withhold context. Drop a
-              // queued old media packet; do not disconnect another valid group.
+          return await registry.withContext(
+            rawSocket.id,
+            context,
+            (resolved) => {
+              if (registry.isContextRetired(rawSocket.id, context)) return 'discard';
+              if (!resolved.ok) {
+                // Host/scope handoff can temporarily withhold context. Drop a
+                // queued old media packet; do not disconnect another valid group.
+                if (
+                  isMeetingPacket ||
+                  (resolved.errorCode === 'CONFLICT' && event.startsWith('media.'))
+                )
+                  return 'discard';
+                return false;
+              }
               if (
-                isMeetingPacket ||
-                (resolved.errorCode === 'CONFLICT' && event.startsWith('media.'))
+                ((candidate.policyRevision ?? candidate.expectedPolicyRevision) !== undefined &&
+                  (candidate.policyRevision ?? candidate.expectedPolicyRevision) !==
+                    resolved.context.policyRevision) ||
+                (event === 'meeting.chat.message' &&
+                  candidate.recipientUserId !== undefined &&
+                  candidate.recipientUserId !== resolved.context.auth.userId) ||
+                (candidate.audienceEpoch !== undefined &&
+                  candidate.audienceEpoch !== resolved.context.audienceEpoch) ||
+                (candidate.scope !== undefined &&
+                  !sameSessionScope(
+                    candidate.scope as typeof resolved.context.scope,
+                    resolved.context.scope,
+                  ))
               )
-                return 'discard';
-              return false;
-            }
-            if (
-              ((candidate.policyRevision ?? candidate.expectedPolicyRevision) !== undefined &&
-                (candidate.policyRevision ?? candidate.expectedPolicyRevision) !==
-                  resolved.context.policyRevision) ||
-              (event === 'meeting.chat.message' &&
-                candidate.recipientUserId !== undefined &&
-                candidate.recipientUserId !== resolved.context.auth.userId) ||
-              (candidate.audienceEpoch !== undefined &&
-                candidate.audienceEpoch !== resolved.context.audienceEpoch) ||
-              (candidate.scope !== undefined &&
-                !sameSessionScope(
-                  candidate.scope as typeof resolved.context.scope,
-                  resolved.context.scope,
-                ))
-            )
-              // A queued policy projection can be superseded by another group
-              // transition before delivery. Drop it without disconnecting a peer.
-              return isMeetingPacket ||
-                event === 'session.changed' ||
-                event === 'host.changed' ||
-                event === 'session.snapshot' ||
-                event.startsWith('media.')
-                ? 'discard'
-                : false;
-            send();
-            return true;
-          });
+                // A queued policy projection can be superseded by another group
+                // transition before delivery. Drop it without disconnecting a peer.
+                return isMeetingPacket ||
+                  event === 'session.changed' ||
+                  event === 'host.changed' ||
+                  event === 'session.snapshot' ||
+                  event.startsWith('media.')
+                  ? 'discard'
+                  : false;
+              send();
+              return true;
+            },
+            'RECIPIENT_DELIVERY',
+          );
         } catch (error) {
           if (error instanceof MainJoinError && error.code === 'SERVER_BUSY') return 'retry';
           // End/leave can retire this generation while authority awaits its gate.
