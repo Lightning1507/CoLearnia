@@ -57,11 +57,23 @@ Giữ chỗ freeze cần thêm `BOARD_INTENT_CONFIG_JSON={"ttlMs":number}` (1000
 Hai cấu hình server-only mặc định bỏ trống, tính năng tương ứng trả
 `DEPENDENCY_UNAVAILABLE` khi chưa cấu hình. Team cần review TTL trước rollout;
 giá trị fixture không là mặc định production. Compose chuyển hai biến vào API;
-sau khi cấu hình cần restart API. Không cần migration hoặc index mới.
+sau khi cấu hình cần tạo lại container API để nhận môi trường Compose mới. Không cần migration hoặc index mới.
 
 Begin chỉ giữ chỗ; hình vẫn LIVE, chưa có frame/upload/FROZEN. Xem
 [contract, resolver và lifecycle](../contracts/group-board-intents.md) và
 [kết quả kiểm SCRUM-135](../test-evidence/2026-12-07-scrum-135-group-board.md).
+
+Để kiểm tay trên dữ liệu cô lập, dùng replica Mongo test riêng và Chrome đã cài:
+
+```powershell
+$env:COLEARNIA_DB_TEST_PORT='27119' # Thay bằng cổng replica test của bạn.
+$env:COLEARNIA_BOARD_BROWSER='C:/Program Files/Google/Chrome/Application/chrome.exe'
+$env:COLEARNIA_BOARD_REVIEW_BUILD=(git rev-parse HEAD)
+$env:COLEARNIA_BOARD_MANUAL='1'
+pnpm exec vitest run --config vitest.database.config.ts tests/integration/main-board-browser.integration.ts -t 'syncs DISCUSSION'
+```
+
+Fixture tạo DB ngẫu nhiên và bốn profile tạm: host ở MAIN, Alice/Bob ở Board Alpha, Carol ở Board Beta; nguồn màn hình và thiết bị media là synthetic, WebRTC/server là thật. Sau khi có `test-results/scrum135-manual/ready.json`, thao tác bằng UI để vẽ/undo, begin/cancel, rời nhóm và đổi/dừng nguồn. Ghi nhãn bước chỉ gồm chữ thường/số/dấu gạch ngang vào `test-results/scrum135-manual/capture.txt` để chụp bốn viewport và lưu JSON sequence/ink/video/audio cùng thời gian; ghi `stop` để dọn fixture. Chỉ dùng tài khoản synthetic, không nhập dữ liệu thật. Lượt manual kết thúc không chứng minh automated AC đạt; bỏ `COLEARNIA_BOARD_MANUAL` hoặc đặt `0` để chạy assertions. Ảnh tĩnh cần đối chiếu sequence, trạng thái peers và chỉ số media qua nhiều bước. Fixture không chứng minh TURN/hai mạng hoặc thiết bị thật.
 
 ## Lệnh kiểm tra
 

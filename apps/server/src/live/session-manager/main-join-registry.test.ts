@@ -244,6 +244,57 @@ it('does not retry an authorization failure as a transient projection error', as
   });
   await vi.waitFor(() => expect(projectionFailed).toHaveBeenCalledOnce());
 });
+it('settles every bounded peer authority read before releasing the Workspace gate after a failure', async () => {
+  const f = setup();
+  const host = f.binding();
+  const joined = await f.registry.join(host, {
+    requestId: randomUUID(),
+    ticket: (await f.issue()).ticket,
+  });
+  for (let index = 0; index < 5; index++) {
+    const peer = f.binding(f.principal());
+    await f.registry.join(peer, {
+      requestId: randomUUID(),
+      ticket: (await f.issue(peer.auth)).ticket,
+    });
+  }
+  type Authority = Awaited<ReturnType<typeof f.resolveAuthority>>;
+  const reads: { auth: AuthenticatedContext; result: ReturnType<typeof deferred<Authority>> }[] =
+    [];
+  f.resolveAuthority.mockImplementation(async (auth) => {
+    const result = deferred<Authority>();
+    reads.push({ auth, result });
+    return result.promise;
+  });
+  const use = vi.fn();
+  const operation = f.registry.withContext(
+    host.socketId,
+    {
+      sessionId: projection(joined).sessionId,
+      epoch: projection(joined).epoch,
+      callGeneration: joined.ack.data.result.callGeneration,
+    },
+    use,
+  );
+  void operation.catch(() => {});
+  await vi.waitFor(() => expect(reads).toHaveLength(4));
+  let entered = false;
+  const next = f.coordinator.run({ workspaceId: f.target.workspaceId }, async () => {
+    entered = true;
+  });
+  reads[0]!.result.reject(new MainJoinError('DEPENDENCY_UNAVAILABLE'));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(entered).toBe(false);
+  expect(use).not.toHaveBeenCalled();
+  for (const { auth, result } of reads.slice(1))
+    result.resolve({ auth, access: f.access(auth), displayName: 'Peer' });
+  await expect(operation).rejects.toMatchObject({ code: 'DEPENDENCY_UNAVAILABLE' });
+  await next;
+  expect(entered).toBe(true);
+  expect(reads).toHaveLength(4);
+  expect(use).not.toHaveBeenCalled();
+});
+
 function projection(
   result: Awaited<ReturnType<ReturnType<typeof createMainJoinRegistry>['join']>>,
 ) {

@@ -655,32 +655,46 @@ export function createMainJoinRegistry(options: {
   }
   async function refreshPeers(room: Room, held: CoordinationContext) {
     const destination = { workspaceId: room.state.workspaceId, channelId: room.state.channelId };
+    const participants: PolicyParticipant[] = [];
     for (const owner of ownerships.values()) {
       if (owner.room !== room) continue;
       const participant = owner.participant;
       participant.connected = !owner.reconnect && owner.binding.isConnected();
       if (participant.blocked || !participant.connected) continue;
       participant.currentAccess = { ...participant.currentAccess, canReadContent: false };
-      try {
-        const current = await authority(participant.auth, destination, held, true);
-        const previous = participant.access;
-        const continuous =
-          previous.membershipId === current.access.membershipId &&
-          previous.membershipIncarnation === current.access.membershipIncarnation &&
-          current.access.membershipRevision >= previous.membershipRevision &&
-          current.access.channelRevision >= previous.channelRevision &&
-          currentFence(current, held, previous);
-        participant.auth = current.auth;
-        participant.currentAccess = current.access;
-        if (!continuous) blockPeer(room, participant);
-        else participant.access = { ...current.access };
-      } catch (error) {
-        if (
-          error instanceof MainJoinError &&
-          ['AUTH_REQUIRED', 'FORBIDDEN', 'NOT_FOUND', 'CONFLICT'].includes(error.code)
-        ) {
-          blockPeer(room, participant);
-        } else throw error;
+      participants.push(participant);
+    }
+    // Each authority read owns its snapshot session. Bound concurrent reads; retain
+    // the configured DB pool cap and settle the batch before releasing the gate.
+    for (let offset = 0; offset < participants.length; offset += 4) {
+      const batch = participants.slice(offset, offset + 4);
+      const results = await Promise.allSettled(
+        batch.map((participant) => authority(participant.auth, destination, held, true)),
+      );
+      for (const [index, result] of results.entries()) {
+        const participant = batch[index]!;
+        try {
+          if (result.status === 'rejected') throw result.reason;
+          const current = result.value;
+          const previous = participant.access;
+          const continuous =
+            previous.membershipId === current.access.membershipId &&
+            previous.membershipIncarnation === current.access.membershipIncarnation &&
+            current.access.membershipRevision >= previous.membershipRevision &&
+            current.access.channelRevision >= previous.channelRevision &&
+            currentFence(current, held, previous);
+          participant.auth = current.auth;
+          participant.currentAccess = current.access;
+          if (!continuous) blockPeer(room, participant);
+          else participant.access = { ...current.access };
+        } catch (error) {
+          if (
+            error instanceof MainJoinError &&
+            ['AUTH_REQUIRED', 'FORBIDDEN', 'NOT_FOUND', 'CONFLICT'].includes(error.code)
+          ) {
+            blockPeer(room, participant);
+          } else throw error;
+        }
       }
     }
   }
