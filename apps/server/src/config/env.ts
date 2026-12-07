@@ -74,6 +74,10 @@ const envSchema = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
+    MAIN_BOARD_ENABLED: z
+      .enum(['true', 'false'])
+      .default('true')
+      .transform((value) => value === 'true'),
     MEDIA_LISTEN_IP: z.string().default('127.0.0.1'),
     MEDIA_ANNOUNCED_ADDRESS: z.string().default('127.0.0.1'),
     MEDIA_PORT: z.coerce.number().int().min(1024).max(65535).default(40000),

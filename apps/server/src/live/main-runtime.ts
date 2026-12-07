@@ -8,6 +8,7 @@ import type {
 } from '@colearnia/contracts';
 import {
   liveContextRequestSchema,
+  mainBoardSourceSchema,
   requestIdSchema,
   sameSessionScope,
   sessionLeaveInputSchema,
@@ -39,6 +40,8 @@ import { createMediaBootstrapComposition } from './media/media-bootstrap-composi
 import type { createMediaRuntime } from './media/runtime.js';
 import type { AccessRevocationBarrier } from '../workspaces/access-revocation.js';
 import { createMainSocketPort } from './main-socket-port.js';
+import { createMainBoardRuntime } from './board/main-board-runtime.js';
+import { createMainBoardSignaling } from './board/main-board-signaling.js';
 import { createMeetingChatAdmission } from '../messaging/meeting-chat-admission.js';
 import type { ResolveMeetingFile } from '../files/meeting-file-context.js';
 import { UploadError } from '../files/upload-error.js';
@@ -71,6 +74,7 @@ export function createMainRuntime(options: {
   report(code: string): void;
 }) {
   const { media } = options;
+  const board = createMainBoardRuntime({ enabled: options.config.MAIN_BOARD_ENABLED });
   let closed = false;
   const sockets = new Map<string, Socket>();
   const rawSockets = new Map<string, Socket>();
@@ -96,6 +100,24 @@ export function createMainRuntime(options: {
   const sources = createPausedReadySignaling({
     ...transports,
     onScreenSource(change) {
+      if (
+        change.type === 'ended' &&
+        change.source.sourceKind === 'SCREEN' &&
+        change.source.scope.type === 'MAIN'
+      ) {
+        const { sourceId, sourceGeneration, sourceRevision, scope } = change.source;
+        board.endSource(
+          change.owner.sessionId,
+          change.owner.epoch,
+          mainBoardSourceSchema.parse({
+            sourceId,
+            sourceGeneration,
+            // Media increments the revision on its terminal notice.
+            sourceRevision: sourceRevision - 1,
+            scope,
+          }),
+        );
+      }
       for (const binding of projections.values()) {
         const task = (async () => {
           if (change.type === 'published') {
@@ -140,6 +162,7 @@ export function createMainRuntime(options: {
     },
     messaging: createMainArtifactCloser(options.database, 'messaging'),
     async board(request: SessionCleanupRequest) {
+      board.revoke(request);
       const [verified] = await Promise.all([
         closeBoardArtifacts(request),
         options.closeRuntimeDownloads?.(request),
@@ -183,6 +206,23 @@ export function createMainRuntime(options: {
     revocationCleanup: cleanup,
     reconnectCleanup: cleanup,
     endCleanup: cleanup,
+  });
+  const boardSignaling = createMainBoardSignaling({
+    registry,
+    media: sources,
+    board,
+    report: options.report,
+    publish(socketId, auth, packet) {
+      const socket = rawSockets.get(socketId);
+      if (
+        socket?.connected &&
+        options.isAuthCurrent(auth) &&
+        socket.data.auth.userId === auth.userId &&
+        socket.data.auth.authSessionId === auth.authSessionId &&
+        Date.parse(auth.expiresAt) > Date.now()
+      )
+        socket.volatile.emit('board.main.changed', packet);
+    },
   });
   const bootstrap = createMediaBootstrapComposition(options.config, options.httpAuth, registry);
   const admitMeetingChat = createMeetingChatAdmission(options.config.MONGO_MAX_POOL_SIZE);
@@ -411,6 +451,11 @@ export function createMainRuntime(options: {
       attachActivityDraftSocket(registry, socket, readAuth, ready);
       attachActivitySocket(registry, socket, readAuth, ready);
       attachHostControlsSocket(registry, socket, readAuth, ready);
+      boardSignaling.attach(
+        rawSocket,
+        () => (ready() ? readAuth() : null),
+        () => rawSocket.connected && rawSocket.conn.transport.writable,
+      );
       attachMeetingHistory(socket, readAuth);
       attachMeetingSend(socket, readAuth);
       transports.attach(socket);
@@ -451,6 +496,7 @@ export function createMainRuntime(options: {
       if (closed) return;
       closed = true;
       clearInterval(timer);
+      board.clear();
       registry.close();
       attached.clear();
       sockets.clear();

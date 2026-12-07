@@ -169,3 +169,7 @@ ATTACHMENT_UPLOAD_BUDGET_JSON={"processInFlight":2,"perWorkspaceInFlight":1,"pro
 Khi rollback, đóng admission và giữ nguyên metadata. Hàng `WRITING` vẫn giữ quota cho đến khi xác nhận byte đã dọn. Sweeper có thể tự xử lý lượt đã hết hạn nếu HEAD xác nhận metadata file ID và số byte. Sau lỗi HEAD, HEAD 404 hoặc khi object cũ thiếu metadata này, M2 đối soát key trong kho riêng theo upload ID, xác minh writer trước đã kết thúc và object đã dọn, rồi mới áp migration sửa dữ liệu được review. Một phản hồi HEAD 404 không chứng minh PUT trước đó đã dừng.
 
 Chạy DB và fault test với `pnpm exec vitest run --config vitest.database.config.ts apps/server/test/attachment-upload.integration.ts` sau khi build contracts. Chỉ khi đã cấp bucket test riêng thì đặt thêm `COLEARNIA_UPLOAD_TEST_BUCKET` trùng tên bucket test trong cấu hình R2 để chạy ca R2 thật. Ca đó kiểm privacy trước khi ghi, dùng dữ liệu synthetic và chạy dọn qua service.
+
+### MAIN annotation
+
+Set `MAIN_BOARD_ENABLED=false` in the staging environment and recreate the server container to disable realtime MAIN annotation. The setting defaults to `true` and does not control screen share, camera or microphone.

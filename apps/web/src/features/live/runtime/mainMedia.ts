@@ -247,6 +247,7 @@ export async function initializeMainMedia({
   );
   let stream: MediaStream | undefined;
   let stageTrack: MediaStreamTrack | undefined;
+  let boardSource: MediaSourceDescriptor | undefined;
   const receivers = new Map<string, MediaTypes.Consumer | null>();
   let receiving = false;
   let initialized = false;
@@ -264,30 +265,43 @@ export async function initializeMainMedia({
     const mediaSnapshot = media.getSnapshot();
     const source = mediaSnapshot?.payload.sources.find((item) => item.sourceKind === 'SCREEN');
     const localProducerId = localTrack ? picker.getVideoProducerId() : undefined;
-    const stageSource =
-      track &&
-      accepted &&
+    const screen = localTrack
+      ? mediaSnapshot?.payload.ownProducers.find(
+          ({ source }) =>
+            source.producerId === localProducerId &&
+            source.sourceKind === 'SCREEN' &&
+            source.publicationState === 'PUBLISHING',
+        )?.source
+      : mediaSnapshot?.payload.sources.find(
+          (item) => item.sourceKind === 'SCREEN' && item.publicationState === 'PUBLISHING',
+        );
+    const sameAudience = accepted && mediaSnapshot?.audienceEpoch === accepted.viewer.audienceEpoch;
+    if (
+      sameAudience &&
       media.getCameraSnapshot().synchronized &&
-      mediaSnapshot?.policyRevision === accepted.policyRevision &&
-      mediaSnapshot.audienceEpoch === accepted.viewer.audienceEpoch
-        ? localTrack
-          ? mediaSnapshot.payload.ownProducers.find(
-              ({ source }) =>
-                source.producerId === localProducerId &&
-                source.sourceKind === 'SCREEN' &&
-                source.publicationState === 'PUBLISHING',
-            )?.source
-          : mediaSnapshot.payload.sources.find(
-              (item) => item.sourceKind === 'SCREEN' && item.publicationState === 'PUBLISHING',
-            )
-        : undefined;
+      mediaSnapshot?.policyRevision === accepted.policyRevision
+    ) {
+      boardSource = track ? screen : undefined;
+    } else if (
+      !sameAudience ||
+      accepted.viewer.scope.type !== 'MAIN' ||
+      !accepted.permissions.readBoard ||
+      screen?.scope.type !== 'MAIN' ||
+      boardSource?.sourceId !== screen.sourceId ||
+      boardSource?.sourceGeneration !== screen?.sourceGeneration ||
+      boardSource?.sourceRevision !== screen?.sourceRevision
+    ) {
+      boardSource = undefined;
+    }
+    // Retain board identity during same-audience media resync. The video binding
+    // above continues to use only the track the media runtime currently exposes.
     const name = accepted?.participants.find(
       (item) => item.participantId === source?.ownerParticipantId,
     )?.displayName;
     onView({
       projection: accepted,
       stream,
-      stageSource,
+      stageSource: boardSource,
       shareLabel: source ? `${name ?? 'Thành viên'} đang chia sẻ` : undefined,
     });
   };
