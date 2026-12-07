@@ -80,6 +80,8 @@ export type Recording = {
   inputStoppedAt: Date | null;
   commitOperationId?: string;
   transferBucket?: string;
+  transferStarted?: boolean;
+  finalizationFailure?: 'INVALID_ARTIFACT';
   readyAt?: Date;
   storedReceipt?: RecordingReceipt;
 };

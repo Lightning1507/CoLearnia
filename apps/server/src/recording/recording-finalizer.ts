@@ -17,8 +17,12 @@ import type {
   RecordingReceipt,
 } from './recording-model.js';
 
+import { InvalidRecordingMediaError } from './recording-media.js';
+
 type Outcome =
-  { status: 'PENDING' } | { status: 'READY'; receipt: RecordingReceipt; cleanupPending: boolean };
+  | { status: 'FAILED'; cleanupPending: boolean }
+  | { status: 'PENDING' }
+  | { status: 'READY'; receipt: RecordingReceipt; cleanupPending: boolean };
 
 type Options = {
   database: Database;
@@ -29,6 +33,7 @@ type Options = {
   scratchRoot: string;
   bucket: string;
   deadlineMs: number;
+  signal?: AbortSignal;
   queryMs: number;
   maxBytes: number;
 };
@@ -95,7 +100,6 @@ export function createRecordingFinalizer(options: Options) {
     return coordinator.run(scope, async (held) => {
       const recording = await recordings.findOne(selector, query);
       if (!recording) throw new Error('Stale recording attempt');
-      await options.verifyPublish(recording, held);
       const file = await files.findOne(
         {
           _id: recording.fileId,
@@ -108,6 +112,15 @@ export function createRecordingFinalizer(options: Options) {
         query,
       );
       if (!file) throw new Error('Stale recording artifact');
+      if (
+        recording.state === 'FAILED' &&
+        recording.finalizationFailure &&
+        recording.commitOperationId === operationId &&
+        file.state === 'DELETE_PENDING'
+      ) {
+        return { selector, scope, recording, file };
+      }
+      await options.verifyPublish(recording, held);
       if (
         recording.storedReceipt?.operationId === operationId &&
         recording.state === 'READY' &&
@@ -137,6 +150,7 @@ export function createRecordingFinalizer(options: Options) {
             $set: {
               commitOperationId: operationId,
               transferBucket: options.bucket,
+              transferStarted: false,
               updatedAt: new Date(),
             },
             $inc: { revision: 1 },
@@ -145,6 +159,7 @@ export function createRecordingFinalizer(options: Options) {
         );
         if (result.modifiedCount !== 1) throw new Error('Recording transfer changed');
         recording.revision++;
+        recording.transferStarted = false;
       }
       return { selector, scope, recording, file };
     });
@@ -188,6 +203,36 @@ export function createRecordingFinalizer(options: Options) {
     }
   }
 
+  async function cleanupFailed(file: RecordingFile, path: string) {
+    if (file.recordingArtifact.temporary.deletedAt) return false;
+    try {
+      await unlink(path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      await files.updateOne(
+        {
+          _id: file._id,
+          purpose: 'RECORDING',
+          state: 'DELETE_PENDING',
+          binding: file.binding,
+          'recordingArtifact.temporary.key': file.recordingArtifact.temporary.key,
+          'recordingArtifact.temporary.deletedAt': null,
+        },
+        {
+          $set: {
+            reservedBytes: 0,
+            'recordingArtifact.temporary.reservedBytes': 0,
+            'recordingArtifact.temporary.deletedAt': new Date(),
+          },
+        },
+        query,
+      );
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
   async function finalize(
     identity: RecordingIdentity,
     operationId: string,
@@ -206,7 +251,11 @@ export function createRecordingFinalizer(options: Options) {
       const context = await prepare(identity, operationId, revision);
       const { selector, scope, recording, file, receipt: existingReceipt } = context;
       const path = join(options.scratchRoot, identity.artifactRef);
-      const signal = AbortSignal.timeout(options.deadlineMs);
+      const timeout = AbortSignal.timeout(options.deadlineMs);
+      const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
+      if (recording.state === 'FAILED') {
+        return { status: 'FAILED', cleanupPending: await cleanupFailed(file, path) };
+      }
       if (existingReceipt && file.integrity) {
         return {
           status: 'READY',
@@ -215,14 +264,71 @@ export function createRecordingFinalizer(options: Options) {
         };
       }
       const bytes = file.recordingArtifact.temporary.byteSize!;
-      const stat = await lstat(path);
-      if (!stat.isFile() || stat.size !== bytes || bytes > options.maxBytes) {
-        throw new Error('Recording artifact size is invalid');
+      const operation = {
+        ...selector,
+        state: 'PROCESSING' as const,
+        revision: recording.revision,
+        commitOperationId: operationId,
+      };
+      let media: RecordingMedia;
+      try {
+        const stat = await lstat(path);
+        if (!stat.isFile() || stat.size !== bytes || bytes > options.maxBytes) {
+          throw new InvalidRecordingMediaError('Recording artifact size is invalid');
+        }
+        media = await options.inspectMedia(path, signal);
+      } catch (error) {
+        if (
+          !(error instanceof InvalidRecordingMediaError) ||
+          signal.aborted ||
+          recording.transferStarted !== false
+        )
+          return { status: 'PENDING' };
+        try {
+          await coordinator.run(scope, async () => {
+            await database.transaction(async (session) => {
+              const at = new Date();
+              const failed = await recordings.updateOne(
+                { ...operation, transferStarted: false },
+                {
+                  $set: { state: 'FAILED', finalizationFailure: 'INVALID_ARTIFACT', updatedAt: at },
+                  $inc: { revision: 1 },
+                },
+                { ...query, session },
+              );
+              const discarded = await files.updateOne(
+                {
+                  _id: file._id,
+                  purpose: 'RECORDING',
+                  state: 'STAGED',
+                  binding: file.binding,
+                  'recordingArtifact.temporary.key': identity.artifactRef,
+                },
+                { $set: { state: 'DELETE_PENDING', cleanupAfter: at, updatedAt: at } },
+                { ...query, session },
+              );
+              if (failed.modifiedCount !== 1 || discarded.modifiedCount !== 1) {
+                throw new Error('Recording failure was superseded');
+              }
+            });
+          });
+        } catch {
+          return { status: 'PENDING' };
+        }
+        return { status: 'FAILED', cleanupPending: await cleanupFailed(file, path) };
       }
-      const media = await options.inspectMedia(path, signal);
       const hash = createHash('sha256');
       for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
       const digest = hash.digest('hex');
+      if (recording.transferStarted === false) {
+        const marked = await recordings.updateOne(
+          { ...operation, transferStarted: false },
+          { $set: { transferStarted: true } },
+          query,
+        );
+        if (marked.modifiedCount !== 1) return { status: 'PENDING' };
+      }
+
       try {
         if (!(await matchesObject(file.storageKey, bytes, digest, signal))) {
           try {
@@ -250,7 +356,9 @@ export function createRecordingFinalizer(options: Options) {
       };
       try {
         await coordinator.run(scope, async (held) => {
+          signal.throwIfAborted();
           await options.verifyPublish(recording, held);
+          signal.throwIfAborted();
           await database.transaction(async (session) => {
             const recorded = await recordings.updateOne(
               {

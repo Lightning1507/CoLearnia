@@ -15,6 +15,8 @@ const probeSchema = z.object({
   ),
 });
 
+export class InvalidRecordingMediaError extends Error {}
+
 export async function inspectRecordingMedia(
   ffprobeExecutable: string,
   path: string,
@@ -27,6 +29,10 @@ export async function inspectRecordingMedia(
       'error',
       '-protocol_whitelist',
       'file',
+      '-f',
+      'mov',
+      '-enable_drefs',
+      '0',
       '-show_format',
       '-show_streams',
       '-of',
@@ -35,7 +41,15 @@ export async function inspectRecordingMedia(
       path,
     ],
     { maxBuffer: 64 * 1024, signal, windowsHide: true },
-  );
+  ).catch((error: NodeJS.ErrnoException & { stderr?: string }) => {
+    if (
+      !signal.aborted &&
+      /Invalid data found when processing input|moov atom not found/iu.test(error.stderr ?? '')
+    ) {
+      throw new InvalidRecordingMediaError('Invalid recording container', { cause: error });
+    }
+    throw error;
+  });
   const { format, streams } = probeSchema.parse(JSON.parse(stdout));
   const video = streams.filter((stream) => stream.codec_type === 'video');
   const audio = streams.filter((stream) => stream.codec_type === 'audio');
@@ -52,7 +66,7 @@ export async function inspectRecordingMedia(
     !Number.isSafeInteger(durationMs) ||
     durationMs < 1
   ) {
-    throw new Error('Unsupported recording media');
+    throw new InvalidRecordingMediaError('Unsupported recording media');
   }
   return {
     container: 'MP4',

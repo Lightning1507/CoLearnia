@@ -1,3 +1,4 @@
+import { InvalidRecordingMediaError } from '../src/recording/recording-media.js';
 import { createRecordingFinalizer } from '../src/recording/recording-finalizer.js';
 import { ObjectStorageError } from '../src/object-storage/r2-storage.js';
 import { pipeline } from 'node:stream/promises';
@@ -188,4 +189,76 @@ it('reads back a lost R2 response, checks authorization again and commits a stab
   await expect(readFile(join(root!, attempt.artifactRef))).rejects.toMatchObject({
     code: 'ENOENT',
   });
+});
+
+it('fails invalid closed media and releases the session and scratch reservation', async () => {
+  const coordinator = createOperationCoordinator();
+  const runtime = await createRecordingRuntime({
+    root: root!,
+    database,
+    coordinator,
+    leaseMs: 60_000,
+    queryMs: 4_000,
+    processBytes: 1024,
+    maxRecordingBytes: 1024,
+    maxChunkBytes: 64,
+    verifyStart: async () => undefined,
+  });
+  const id = () => new Types.ObjectId().toHexString();
+  const start = {
+    workspaceId: id(),
+    channelId: id(),
+    sessionId: id(),
+    actorId: id(),
+    epoch: randomUUID(),
+    startRequestId: randomUUID(),
+    reservedBytes: 64,
+  };
+  const attempt = await runtime.reserveRecording(start);
+  const writer = await runtime.openRecordingSink(attempt);
+  await runtime.captureReady(attempt, 0, new Date());
+  await writer.write(Buffer.from('invalid media'));
+  await runtime.stopRecording(attempt, 1);
+  await writer.close();
+  const { revision } = await runtime.handoffClosedRecording(attempt, 2);
+  const finalizer = createRecordingFinalizer({
+    database,
+    coordinator,
+    scratchRoot: root!,
+    bucket: 'recording-fixture',
+    maxBytes: 1024,
+    deadlineMs: 4_000,
+    queryMs: 4_000,
+    verifyPublish: async () => undefined,
+    async inspectMedia() {
+      throw new InvalidRecordingMediaError('invalid media');
+    },
+    storage: {
+      async put() {
+        throw new Error('Unexpected upload');
+      },
+      async readTo() {
+        throw new Error('Unexpected object read');
+      },
+    },
+  });
+  const operation = randomUUID();
+  const failed = { status: 'FAILED', cleanupPending: false };
+  expect(await finalizer.finalize(attempt, operation, revision)).toEqual(failed);
+  expect(await finalizer.finalize(attempt, operation, revision)).toEqual(failed);
+  const { recordings, files } = recordingCollections(database);
+  const persisted = await recordings.findOne({ _id: new Types.ObjectId(attempt.recordingId) });
+  expect(persisted).toMatchObject({ state: 'FAILED' });
+  const file = await files.findOne({ _id: persisted!.fileId });
+  expect(file).toMatchObject({
+    state: 'DELETE_PENDING',
+    reservedBytes: 0,
+    recordingArtifact: { temporary: { reservedBytes: 0 } },
+  });
+  await expect(readFile(join(root!, attempt.artifactRef))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+  await expect(
+    runtime.reserveRecording({ ...start, startRequestId: randomUUID() }),
+  ).resolves.toMatchObject({ state: 'STARTING' });
 });
