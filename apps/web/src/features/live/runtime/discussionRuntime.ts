@@ -17,8 +17,16 @@ import {
   hostControlsAckSchema,
   announcementStartInputSchema,
   announcementStopInputSchema,
+  activityDraftGetInputSchema,
+  activityDraftSaveInputSchema,
+  activityDraftAckSchema,
 } from '@colearnia/contracts';
-import type { SessionEligibilityAck, HostControlsAck } from '@colearnia/contracts';
+import type {
+  SessionEligibilityAck,
+  HostControlsAck,
+  ActivityDraft,
+  ActivityDraftSaveInput,
+} from '@colearnia/contracts';
 import type { SessionProjectionRuntime } from './sessionProjectionRuntime';
 
 export type RoomCommandEvent =
@@ -29,6 +37,7 @@ export type RoomCommandEvent =
   | 'discussion.closeAll'
   | 'host.transfer'
   | 'activity.start'
+  | 'activity.draft.save'
   | 'activity.cancel'
   | 'activity.join'
   | 'activity.leave'
@@ -43,6 +52,7 @@ type Input =
   | ReturnType<typeof discussionCloseAllInputSchema.parse>
   | ReturnType<typeof hostTransferInputSchema.parse>
   | ReturnType<typeof activityStartInputSchema.parse>
+  | ActivityDraftSaveInput
   | ReturnType<typeof activityCancelInputSchema.parse>
   | ReturnType<typeof activityMembershipInputSchema.parse>
   | ReturnType<typeof hostHelpEnterInputSchema.parse>
@@ -58,6 +68,7 @@ export type RoomMediaTransitionPort = (
   input: Input,
 ) => RoomMediaTransition | undefined;
 type EligibilityInput = ReturnType<typeof sessionEligibilityInputSchema.parse>;
+type DraftInput = ReturnType<typeof activityDraftGetInputSchema.parse>;
 type EligibilityResult = Extract<SessionEligibilityAck, { data: unknown }>['data']['result'];
 function boundedAck(packet: unknown) {
   if (
@@ -72,10 +83,17 @@ export type EligibilityState = Readonly<{
   result?: EligibilityResult;
   message?: string;
 }>;
+export type ActivityDraftState = Readonly<{
+  phase: 'idle' | 'loading' | 'ready' | 'error';
+  draft?: ActivityDraft | null;
+  policyRevision?: number;
+  message?: string;
+}>;
 type State = Readonly<{
   phase: 'idle' | 'sending' | 'pending' | 'unknown' | 'error';
   message?: string;
   event?: Event;
+  outcome?: 'STARTING' | 'STARTED' | 'CANCELLING' | 'CANCELLED' | 'JOINED' | 'LEFT';
 }>;
 
 // Commands use the existing call socket. ACKs are outcomes, not a media grant.
@@ -89,14 +107,19 @@ export class DiscussionRuntime {
   #lastReadKey: string | null = null;
   #contextKey: string | null;
   #closed = false;
+  #draft: ActivityDraftState = { phase: 'idle' };
+  #draftListeners = new Set<() => void>();
+  #draftRead: object | undefined;
+  #lastDraftKey: string | null = null;
   constructor(
     private readonly projection: Pick<
       SessionProjectionRuntime,
       'getSnapshot' | 'resync' | 'subscribe'
-    >,
+    > &
+      Partial<Pick<SessionProjectionRuntime, 'getActivityDeadline'>>,
     private readonly command: (
-      event: Event | 'session.eligibility',
-      input: Input | EligibilityInput,
+      event: Event | 'session.eligibility' | 'activity.draft.get',
+      input: Input | EligibilityInput | DraftInput,
     ) => Promise<unknown>,
     private readonly signal: AbortSignal,
     private readonly prepareMedia?: RoomMediaTransitionPort,
@@ -114,6 +137,7 @@ export class DiscussionRuntime {
         this.#intent?.media?.cancel();
         this.#intent = undefined;
         this.#clearEligibility();
+        this.#clearDraft();
         this.#set({ phase: 'error', message: 'Kết nối cuộc gọi này đã kết thúc.' });
         return;
       }
@@ -121,6 +145,12 @@ export class DiscussionRuntime {
       if (key === this.#contextKey) return;
       this.#contextKey = key;
       this.#clearEligibility();
+      this.#clearDraft();
+      const view = projection.getSnapshot().projection;
+      if (view && this.#intent?.event === 'activity.draft.save' && !this.#canReadDraft()) {
+        this.#intent = undefined;
+        this.#set({ phase: 'idle' });
+      }
     });
     signal.addEventListener(
       'abort',
@@ -130,8 +160,10 @@ export class DiscussionRuntime {
         this.#intent?.media?.cancel();
         this.#intent = undefined;
         this.#clearEligibility();
+        this.#clearDraft();
         this.#listeners.clear();
         this.#eligibilityListeners.clear();
+        this.#draftListeners.clear();
       },
       { once: true },
     );
@@ -148,10 +180,99 @@ export class DiscussionRuntime {
           c.audienceEpoch,
           c.scope,
           c.policyRevision,
+          state.projection?.hostParticipantId,
+          state.projection?.viewer.role,
         ])
       : null;
   }
   getEligibility = () => this.#eligibility;
+  getActivityDeadline = () => this.projection.getActivityDeadline?.() ?? null;
+  getActivityDraft = () => this.#draft;
+  subscribeActivityDraft = (listener: () => void) => {
+    this.#draftListeners.add(listener);
+    return () => {
+      this.#draftListeners.delete(listener);
+    };
+  };
+  #setDraft(state: ActivityDraftState) {
+    this.#draft = state;
+    for (const listener of this.#draftListeners) listener();
+  }
+  #clearDraft() {
+    this.#draftRead = undefined;
+    this.#lastDraftKey = null;
+    this.#setDraft({ phase: 'idle' });
+  }
+  #canReadDraft() {
+    const state = this.projection.getSnapshot();
+    const view = state.status === 'ready' ? state.projection : null;
+    return (
+      view?.phase === 'GUIDANCE' &&
+      view.viewer.scope.type === 'MAIN' &&
+      view.viewer.role === 'HOST' &&
+      view.hostParticipantId === view.viewer.participantId
+    );
+  }
+  ensureActivityDraft = async () => {
+    const key = this.#key();
+    if (!key || key === this.#lastDraftKey) return;
+    await this.refreshActivityDraft();
+  };
+  refreshActivityDraft = async () => {
+    const key = this.#key(),
+      cursor = this.projection.getSnapshot().cursor;
+    if (
+      this.#closed ||
+      this.signal.aborted ||
+      !this.#canReadDraft() ||
+      !key ||
+      !cursor ||
+      this.#draftRead ||
+      this.#intent
+    )
+      return;
+    const read = {};
+    this.#draftRead = read;
+    this.#lastDraftKey = key;
+    this.#setDraft({ phase: 'loading' });
+    const current = () =>
+      !this.signal.aborted &&
+      this.#draftRead === read &&
+      key === this.#key() &&
+      this.#canReadDraft();
+    if (!current()) return;
+    const { sessionId, epoch, callGeneration } = cursor;
+    const input = activityDraftGetInputSchema.parse({
+      requestId: crypto.randomUUID(),
+      sessionId,
+      epoch,
+      callGeneration,
+      payload: {},
+    });
+    try {
+      const ack = activityDraftAckSchema.parse(
+        boundedAck(await this.command('activity.draft.get', input)),
+      );
+      if (!current()) return;
+      if (
+        ack.requestId !== input.requestId ||
+        'error' in ack ||
+        ack.data.result.policyRevision !== cursor.policyRevision
+      ) {
+        this.#setDraft({
+          phase: 'error',
+          message: 'Bản chuẩn bị đã thay đổi hoặc chưa đọc được. Tải lại trước khi tiếp tục.',
+        });
+      } else this.#setDraft({ phase: 'ready', ...ack.data.result });
+    } catch {
+      if (current())
+        this.#setDraft({ phase: 'error', message: 'Chưa đọc được bản chuẩn bị. Hãy tải lại.' });
+    } finally {
+      if (this.#draftRead === read) this.#draftRead = undefined;
+    }
+  };
+  saveActivityDraft = (payload: ActivityDraftSaveInput['payload'], revision: number) =>
+    this.run('activity.draft.save', payload, revision);
   subscribeEligibility = (listener: () => void) => {
     this.#eligibilityListeners.add(listener);
     return () => {
@@ -237,6 +358,21 @@ export class DiscussionRuntime {
     const snapshot = this.projection.getSnapshot();
     if (snapshot.status !== 'ready' || !snapshot.cursor) return;
     const cursor = snapshot.cursor;
+    const until = this.getActivityDeadline();
+    if (
+      (event === 'activity.join' || event === 'host.help.enter') &&
+      until !== null &&
+      until <= performance.now()
+    ) {
+      this.#set({
+        phase: 'error',
+        event,
+        message: 'Lượt hoạt động đã hết hạn. Đang đồng bộ về phòng chung.',
+      });
+      this.projection.resync();
+      return;
+    }
+    if (event === 'activity.draft.save' && (!this.#canReadDraft() || this.#draftRead)) return;
     if (expectedPolicyRevision !== undefined && cursor.policyRevision !== expectedPolicyRevision) {
       this.#set({
         phase: 'error',
@@ -254,27 +390,29 @@ export class DiscussionRuntime {
       payload,
     };
     const parsed = (
-      event === 'announcement.start'
-        ? announcementStartInputSchema
-        : event === 'announcement.stop'
-          ? announcementStopInputSchema
-          : event === 'activity.start'
-            ? activityStartInputSchema
-            : event === 'activity.cancel'
-              ? activityCancelInputSchema
-              : event === 'activity.join' || event === 'activity.leave'
-                ? activityMembershipInputSchema
-                : event === 'host.help.enter'
-                  ? hostHelpEnterInputSchema
-                  : event === 'host.help.leave'
-                    ? hostHelpLeaveInputSchema
-                    : event === 'host.transfer'
-                      ? hostTransferInputSchema
-                      : event === 'discussion.create'
-                        ? discussionCreateInputSchema
-                        : event === 'discussion.closeAll'
-                          ? discussionCloseAllInputSchema
-                          : discussionGroupInputSchema
+      event === 'activity.draft.save'
+        ? activityDraftSaveInputSchema
+        : event === 'announcement.start'
+          ? announcementStartInputSchema
+          : event === 'announcement.stop'
+            ? announcementStopInputSchema
+            : event === 'activity.start'
+              ? activityStartInputSchema
+              : event === 'activity.cancel'
+                ? activityCancelInputSchema
+                : event === 'activity.join' || event === 'activity.leave'
+                  ? activityMembershipInputSchema
+                  : event === 'host.help.enter'
+                    ? hostHelpEnterInputSchema
+                    : event === 'host.help.leave'
+                      ? hostHelpLeaveInputSchema
+                      : event === 'host.transfer'
+                        ? hostTransferInputSchema
+                        : event === 'discussion.create'
+                          ? discussionCreateInputSchema
+                          : event === 'discussion.closeAll'
+                            ? discussionCloseAllInputSchema
+                            : discussionGroupInputSchema
     ).safeParse(input);
     if (!parsed.success) {
       this.#set({ phase: 'error', message: 'Kiểm tra tên, mục đích và danh sách thành viên.' });
@@ -294,13 +432,15 @@ export class DiscussionRuntime {
       const raw = await this.command(intent.event, intent.input);
       if (this.#closed || this.signal.aborted || this.#intent !== intent) return;
       const ack = (
-        intent.event.startsWith('activity.')
-          ? activityLifecycleAckSchema
-          : intent.event.startsWith('host.help.') || intent.event.startsWith('announcement.')
-            ? hostControlsAckSchema
-            : intent.event === 'host.transfer'
-              ? hostTransferAckSchema
-              : discussionCommandAckSchema
+        intent.event === 'activity.draft.save'
+          ? activityDraftAckSchema
+          : intent.event.startsWith('activity.')
+            ? activityLifecycleAckSchema
+            : intent.event.startsWith('host.help.') || intent.event.startsWith('announcement.')
+              ? hostControlsAckSchema
+              : intent.event === 'host.transfer'
+                ? hostTransferAckSchema
+                : discussionCommandAckSchema
       ).parse(boundedAck(raw));
       if (ack.requestId !== intent.input.requestId) throw new Error('Wrong discussion request');
       if ('error' in ack) {
@@ -315,10 +455,24 @@ export class DiscussionRuntime {
               ? 'Trạng thái, người được chọn hoặc quyền đã thay đổi. Tải lại và chọn lại trước khi gửi.'
               : 'Không thể thực hiện yêu cầu lúc này. Hãy đồng bộ và thử lại.',
         });
+      } else if (intent.event === 'activity.draft.save') {
+        this.#intent = undefined;
+        // Read the canonical current draft after save/replay; ACK is not a grant
+        // and a newer host/context must never inherit the previous editor.
+        this.#clearDraft();
+        this.#set({
+          phase: 'idle',
+          event: intent.event,
+          message: 'Đã nhận kết quả lưu. Đang đối soát bản chuẩn bị.',
+        });
       } else if (ack.data.status === 'pending') {
+        const lifecycle = intent.event.startsWith('activity.')
+          ? activityLifecycleAckSchema.parse(raw)
+          : null;
         this.#set({
           phase: 'pending',
           event: intent.event,
+          ...(lifecycle && 'data' in lifecycle ? { outcome: lifecycle.data.result.outcome } : {}),
           message:
             intent.event === 'host.transfer'
               ? 'Đang xác nhận chuyển host. Chưa cấp quyền mới; hãy kiểm tra lại yêu cầu.'
@@ -330,9 +484,14 @@ export class DiscussionRuntime {
           if ('data' in hostAck) intent.media?.complete(hostAck.data);
         }
         this.#intent = undefined;
+        const lifecycle = intent.event.startsWith('activity.')
+          ? activityLifecycleAckSchema.parse(raw)
+          : null;
         this.#set({
           phase: 'idle',
-          ...(ack.data.result.cleanupPending
+          event: intent.event,
+          ...(lifecycle && 'data' in lifecycle ? { outcome: lifecycle.data.result.outcome } : {}),
+          ...('cleanupPending' in ack.data.result && ack.data.result.cleanupPending
             ? { message: 'Yêu cầu đã hoàn tất; kết nối cũ đang được dọn dẹp.' }
             : {}),
         });

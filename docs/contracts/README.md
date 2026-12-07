@@ -1,5 +1,7 @@
 # Contracts
 
+**RoomShell ACTIVITY (SCRUM-121):** [preview/edit/start, countdown chung và điều khiển help theo scope](activity-room-client.md).
+
 **Audio nhóm/volume/announcement (SCRUM-119):** [graph dùng chung, preference, routing và vòng đời client](group-audio-client.md).
 
 **Host hỗ trợ/announcement (SCRUM-131):** [lệnh, audience, timeout và bàn giao M3](host-controls.md).

@@ -417,6 +417,7 @@ export function createMainRuntime(options: {
             return true;
           });
         } catch (error) {
+          if (error instanceof MainJoinError && error.code === 'SERVER_BUSY') return 'retry';
           // End/leave can retire this generation while authority awaits its gate.
           // Drop its queued grant, preserving the socket for the terminal ACK.
           if (isMeetingPacket || registry.isContextRetired(rawSocket.id, context)) return 'discard';
