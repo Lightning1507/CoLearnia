@@ -4,6 +4,8 @@ import {
   channelParamsSchema,
   requestIdSchema,
   textMessageHistoryQuerySchema,
+  textThreadParamsSchema,
+  textThreadReplyCountsQuerySchema,
   textMessageSendBodySchema,
   textMessageSendInputSchema,
   textSenderNamesHeader,
@@ -93,7 +95,7 @@ export function createTextRouter(auth: ReturnType<typeof createHttpAuth>, servic
     }
   });
   router.get(
-    path,
+    [path, `${path}/:rootMessageId/replies`],
     (_req, res, next) => {
       res.setHeader('Cache-Control', 'no-store');
       next();
@@ -103,7 +105,9 @@ export function createTextRouter(auth: ReturnType<typeof createHttpAuth>, servic
       const actor = requireVerifiedSession(res);
       if (!actor) return;
       try {
-        const { channelId } = channelParamsSchema.parse(req.params);
+        const thread =
+          'rootMessageId' in req.params ? textThreadParamsSchema.parse(req.params) : undefined;
+        const { channelId } = thread ?? channelParamsSchema.parse(req.params);
         const query = textMessageHistoryQuerySchema.parse(req.query);
         const data = await service.history(
           actor.context,
@@ -111,6 +115,29 @@ export function createTextRouter(auth: ReturnType<typeof createHttpAuth>, servic
           query,
           req.get(textSenderNamesHeader) === '1',
           req.get(textAttachmentsHeader) === '1',
+          thread?.rootMessageId.toLowerCase() ?? null,
+        );
+        res.json({ data, requestId: res.locals.requestId });
+      } catch (error) {
+        reject(res, error);
+      }
+    },
+  );
+  router.post(
+    '/:channelId/thread-reply-counts',
+    auth.requireAuth,
+    auth.requireCsrf,
+    async (req, res: AuthResponse) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const actor = requireVerifiedSession(res);
+      if (!actor) return;
+      try {
+        const { channelId } = channelParamsSchema.parse(req.params);
+        const { rootMessageIds } = textThreadReplyCountsQuerySchema.parse(req.body);
+        const data = await service.replyCounts(
+          actor.context,
+          channelId.toLowerCase(),
+          rootMessageIds,
         );
         res.json({ data, requestId: res.locals.requestId });
       } catch (error) {
@@ -151,8 +178,6 @@ export function createTextSocketSync(service: Service) {
         }
         const { channelId, rootMessageId, afterCheckpoint } = parsed.data.payload;
         try {
-          if (rootMessageId !== null)
-            throw Object.assign(new Error(), { code: 'VALIDATION_ERROR' });
           const data = await service.subscribe(
             actor,
             channelId.toLowerCase(),
@@ -160,6 +185,7 @@ export function createTextSocketSync(service: Service) {
             emit,
             afterCheckpoint,
             persistOnSocket,
+            rootMessageId?.toLowerCase() ?? null,
           );
           if (closed) {
             service.closeSubscriptions(owner);
@@ -169,10 +195,7 @@ export function createTextSocketSync(service: Service) {
         } catch (error) {
           if (!closed)
             reply({
-              error:
-                rootMessageId !== null
-                  ? { code: 'VALIDATION_ERROR', message: 'Chỉ hỗ trợ timeline TEXT.' }
-                  : failure(error, requestId),
+              error: failure(error, requestId),
               requestId,
             });
         }
