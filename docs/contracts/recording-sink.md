@@ -68,4 +68,12 @@ M3 cung cấp context đã xác minh và mã yêu cầu ổn định. M2 cấp r
 | Hủy trong STARTING rồi callback ready đến trễ              | Attempt cũ không mở lại input hoặc writer. Nếu writer chưa xác nhận đóng, giữ reservation và artifact tạm để đối soát. Ghi kết quả hủy theo đúng operation.                                            |
 | Writer đã đóng và chuyển giao cho finalizer                | M3 chuyển đúng recordingId, attemptId, generation và artifactRef. Kết quả đóng writer chỉ cho phép bắt đầu bước finalize. SCRUM-115 xác minh và lưu đích trước khi phát READY.                         |
 
-Bằng chứng đầu vào lấy từ [SCRUM-122](../test-evidence/2026-12-01-scrum-122-recording-poc.md). Trước khi triển khai, M2/M3/M4 cần xác nhận profile writer, giới hạn queue/disk theo số đo và cách đối soát lỗi hoặc mất ACK. PM xác nhận phạm vi và công sức nhận vào Sprint. Khi cung cấp kết quả test, ghi build, profile, số byte đã giữ/đã ghi và outcome của writer kèm ca chưa chạy. Bảng trên là kế hoạch kiểm, các ca sẽ chạy trên provider và MongoDB tích hợp sau khi mở gate.
+### Điều kiện triển khai và bằng chứng
+
+Jira đã đóng [SCRUM-109](https://faker1652005.atlassian.net/browse/SCRUM-109) và [SCRUM-122](https://faker1652005.atlassian.net/browse/SCRUM-122). SCRUM-109 bàn giao mẫu đối soát DB/R2 và cleanup quota. [PR #177](https://github.com/Lightning1507/CoLearnia/pull/177) được duyệt trong phạm vi PoC. [Kết quả SCRUM-122](../test-evidence/2026-12-01-scrum-122-recording-poc.md#điều-kiện-bàn-giao-và-điểm-còn-mở) có số đo input cut, writer chậm và teardown trên cấu hình thử. Ngân sách sản phẩm và tích hợp qua app còn mở.
+
+- **M2/M3** đối chiếu schema/index, khóa Start và kết quả khi mất ACK, cách helper nhận đích ghi seekable, cùng giới hạn byte/queue/disk và deadline áp dụng trên môi trường tích hợp.
+- **M3/M4** đối chiếu thứ tự thu input và đóng writer khi hủy, đổi host hoặc kết thúc phiên. Thêm ca host cũ retry Start sau khi đã bàn giao và ca Stop thắng capture-ready. Host cũ bị từ chối theo quyền hiện hành. Đổi host giữ nguyên attempt đang ghi.
+- **PM** xác nhận phạm vi và công sức theo điều kiện của [SCRUM-114](https://faker1652005.atlassian.net/browse/SCRUM-114). Số đo từ profile PoC là đầu vào để chọn giới hạn kiểm thử tích hợp.
+
+Khi chạy trên MongoDB và writer thật, ghi commit/build, profile, số byte giữ trước và sau lỗi, đỉnh byte chờ, thời gian tới khi thu input và khi writer xác nhận dừng. Với timeout hoặc mất ACK, thử đối soát cùng operation. Nếu chưa xác nhận writer dừng hoặc vẫn còn byte cần đối soát thì giữ reservation và ref tương ứng. Ghi riêng kết quả đóng writer và kết quả dọn artifact. Trường hợp chuyển giao thành công cung cấp đầu vào đi tiếp cho SCRUM-115.
