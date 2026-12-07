@@ -42,7 +42,11 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
     chrome!,
     [
       '--headless',
+      '--disable-gpu',
       '--disable-background-networking',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows',
       '--no-first-run',
       '--remote-debugging-port=0',
       `--user-data-dir=${profile}`,
@@ -83,6 +87,7 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
   let id = 0;
   let dialogOpen = false;
   let policyRevision = -1;
+  const errors: string[] = [];
   const pending = new Map<
     number,
     (result: { result?: unknown; error?: { message: string } }) => void
@@ -98,6 +103,16 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
     if (result.method === 'Page.javascriptDialogOpening') dialogOpen = true;
     if (result.method === 'Network.webSocketFrameReceived') {
       const frame = result.params?.response?.payloadData;
+      if (frame?.startsWith('43')) {
+        const start = frame.indexOf('[');
+        if (start >= 0) {
+          const [ack] = JSON.parse(frame.slice(start)) as [{ error?: { code?: string } }];
+          if (ack?.error?.code) {
+            errors.push(ack.error.code);
+            if (errors.length > 20) errors.shift();
+          }
+        }
+      }
       if (frame?.startsWith('42[')) {
         const [event, packet] = JSON.parse(frame.slice(2)) as [string, { policyRevision?: number }];
         if (
@@ -111,14 +126,20 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
   });
   async function cdp<T = unknown>(method: string, params: Record<string, unknown> = {}) {
     const key = ++id;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       return await new Promise<T>((resolve, reject) => {
+        timeout = setTimeout(
+          () => reject(new Error(`Browser command timed out: ${method}`)),
+          10000,
+        );
         pending.set(key, ({ result, error }) =>
           error ? reject(new Error(error.message)) : resolve(result as T),
         );
         socket.send(JSON.stringify({ id: key, method, params }));
       });
     } finally {
+      clearTimeout(timeout);
       pending.delete(key);
     }
   }
@@ -167,7 +188,7 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
         evaluate<boolean>(`
     (() => {
       const b = [...document.querySelectorAll('button')].find(el =>
-        !el.disabled && el.getClientRects().length &&
+        !el.disabled && el.getAttribute('aria-disabled') !== 'true' && el.getClientRects().length &&
         (el.textContent.trim() === ${JSON.stringify(label)} ||
          el.getAttribute('aria-label') === ${JSON.stringify(label)}));
       if (!b) return false;
@@ -180,6 +201,7 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
     cdp,
     click,
     policyRevision: () => policyRevision,
+    errors: () => errors,
     async confirmClear(accept: boolean) {
       dialogOpen = false;
       await evaluate(
@@ -432,4 +454,281 @@ it.skipIf(!chrome)(
     }
   },
   85_000,
+);
+
+it.skipIf(!chrome)(
+  'syncs DISCUSSION ink and intent state across real browsers without leaking into another group or MAIN',
+  async () => {
+    console.info('SCRUM-135 browser: preparing isolated fixture');
+    await disposeFixtures();
+    const fixture = await setup({
+      productionRuntime: true,
+      text: true,
+      localDirectMedia: true,
+      port: backendPort,
+      origin,
+      boardConfig: { liveStrokeTtlMs: 30_000, intentTtlMs: 10_000 },
+    });
+    const accounts = [];
+    for (const name of ['Board Alice', 'Board Bob', 'Board Carol']) {
+      const account = await fixture.signUp(name);
+      await fixture.member(account);
+      accounts.push(account);
+    }
+    const web = fileURLToPath(new URL('../../apps/web/', import.meta.url));
+    const vite = spawn(
+      process.execPath,
+      [
+        join(web, 'node_modules', 'vite', 'bin', 'vite.js'),
+        '--host',
+        '127.0.0.1',
+        '--port',
+        '5188',
+        '--strictPort',
+      ],
+      {
+        cwd: web,
+        env: { ...process.env, PORT: String(backendPort) },
+        stdio: 'ignore',
+        windowsHide: true,
+      },
+    );
+    const closers: (() => Promise<void>)[] = [
+      async () => {
+        vite.kill();
+      },
+    ];
+    try {
+      await until(
+        async () =>
+          (await fetch(origin, { signal: AbortSignal.timeout(2000) }).catch(() => undefined))?.ok,
+        'Vite unavailable',
+      );
+      console.info('SCRUM-135 browser: Vite ready');
+      const host = await startBrowser(fixture.host.cookie, closers);
+      const members = [];
+      const url = `${origin}/workspaces/${fixture.target.workspaceId}/channels/${fixture.target.channelId}/live`;
+      await host.cdp('Page.navigate', { url });
+      await host.click('Tham gia cuộc họp');
+      await until(
+        () => host.evaluate<boolean>("document.body.innerText.includes('Bạn là host')"),
+        'Host did not join',
+      );
+      console.info('SCRUM-135 browser: host joined');
+      for (const account of accounts) {
+        const browser = await startBrowser(account.cookie, closers);
+        await browser.cdp('Page.navigate', { url });
+        await browser.click('Tham gia cuộc họp');
+        await until(
+          () => browser.evaluate<boolean>("document.body.innerText.includes('Bạn là thành viên')"),
+          'Member did not join',
+        );
+        members.push(browser);
+        console.info(`SCRUM-135 browser: member ${members.length} joined`);
+      }
+      const [a, b, c] = members;
+      assert(a && b && c);
+      await host.click('Chia sẻ màn hình');
+      const canvas = 'canvas[data-main-board-sequence]';
+      const hasSequence = (n: number) =>
+        `document.querySelector('${canvas}')?.dataset.mainBoardSequence === '${n}'`;
+      const hasInk = `(() => { const c = document.querySelector('${canvas}'); return c &&
+        c.getContext('2d').getImageData(0,0,c.width,c.height).data.some((v,i) => i%4===3 && v>0); })()`;
+      try {
+        await until(() => a.evaluate<boolean>(hasSequence(0)), 'Initial MAIN source absent');
+      } catch (error) {
+        // Report readiness only; do not log cookies, packets, roster or board content.
+        for (const [label, browser] of [
+          ['host', host],
+          ['member', a],
+        ] as const)
+          console.info(
+            'SCRUM-135 source readiness',
+            label,
+            await browser.evaluate(`({
+            statuses: [...document.querySelectorAll('[role=status], [role=alert]')].map(el => el.textContent),
+            videos: [...document.querySelectorAll('video')].map(el => ({ readyState: el.readyState, width: el.videoWidth, height: el.videoHeight })),
+            sharing: Boolean(document.querySelector('button[aria-label="Dừng chia sẻ màn hình"]'))
+          })`),
+          );
+        throw error;
+      }
+      async function createGroup(browser: typeof host, name: string, roster: string[]) {
+        await browser.click('Người tham gia');
+        await until(
+          () =>
+            browser.evaluate<boolean>(`(() => {
+          const details = document.querySelector('.discussion-controls');
+          if (!details) return false;
+          details.open = true;
+          return [...details.querySelectorAll('input[type=checkbox]')].length >= 3;
+        })()`),
+          'Roster not ready',
+        );
+        await browser.evaluate(`(() => {
+          const details = document.querySelector('.discussion-controls');
+          const input = details.querySelector('input[maxlength="80"]');
+          const area = details.querySelector('textarea');
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(name)});
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(area, 'Board isolation');
+          area.dispatchEvent(new Event('input', { bubbles: true }));
+          for (const label of details.querySelectorAll('label')) {
+            const checkbox = label.querySelector('input[type=checkbox]');
+            if (checkbox && ${JSON.stringify(roster)}.some(name => label.textContent.includes(name))) checkbox.click();
+          }
+          return true;
+        })()`);
+        await browser.click('Tạo nhóm thảo luận');
+        await browser.click(`Vào nhóm ${name}`);
+        try {
+          await until(
+            () =>
+              browser.evaluate<boolean>(
+                "document.querySelector('.discussion-controls')?.textContent.includes('Về phòng chung')",
+              ),
+            'Group not entered',
+          );
+        } catch (error) {
+          console.info('SCRUM-135 join error codes', browser.errors());
+          console.info(
+            'SCRUM-135 join status',
+            await browser.evaluate(
+              "[...document.querySelectorAll('[role=status], [role=alert]')].map(el => el.textContent)",
+            ),
+          );
+          throw error;
+        }
+        await browser.click('Người tham gia');
+      }
+      await createGroup(a, 'Board Alpha', ['Board Alice', 'Board Bob']);
+      console.info('SCRUM-135 browser: Alpha created');
+      await b.click('Người tham gia');
+      await b.evaluate("document.querySelector('.discussion-controls').open = true; true");
+      await b.click('Vào nhóm Board Alpha');
+      await until(
+        () =>
+          b.evaluate<boolean>(
+            "document.querySelector('.discussion-controls')?.textContent.includes('Về phòng chung')",
+          ),
+        'Bob not in group',
+      );
+      await b.click('Người tham gia');
+      await createGroup(c, 'Board Beta', ['Board Carol']);
+      console.info('SCRUM-135 browser: both groups entered');
+      try {
+        await Promise.all(
+          [a, b, c].map((browser) =>
+            until(() => browser.evaluate<boolean>(hasSequence(0)), 'Group source/board missing'),
+          ),
+        );
+      } catch (error) {
+        for (const [index, browser] of [a, b, c].entries())
+          console.info(
+            'SCRUM-135 group readiness',
+            index,
+            browser.errors(),
+            await browser.evaluate(`({
+            statuses: [...document.querySelectorAll('[role=status], [role=alert]')].map(el => el.textContent),
+            videos: [...document.querySelectorAll('video')].map(el => ({ readyState: el.readyState, width: el.videoWidth, height: el.videoHeight })),
+            sequences: [...document.querySelectorAll('canvas[data-main-board-sequence]')].map(el => el.dataset.mainBoardSequence)
+          })`),
+          );
+        throw error;
+      }
+      const time = () =>
+        a.evaluate<number>(
+          `document.querySelector('video[aria-label="Hình ảnh sân khấu"]').currentTime`,
+        );
+      const before = await time();
+      async function draw(browser: typeof host, sequence: number) {
+        await browser.click('Vẽ trên màn hình');
+        const point = await browser.evaluate<{ x: number; y: number }>(`(() => {
+          const r = document.querySelector('${canvas}').getBoundingClientRect();
+          return { x: r.x + r.width * .4, y: r.y + r.height * .5 }; })()`);
+        await browser.cdp('Input.dispatchMouseEvent', {
+          type: 'mousePressed',
+          button: 'left',
+          clickCount: 1,
+          ...point,
+        });
+        await browser.cdp('Input.dispatchMouseEvent', {
+          type: 'mouseReleased',
+          button: 'left',
+          clickCount: 1,
+          ...point,
+        });
+        await until(
+          () => browser.evaluate<boolean>(`${hasSequence(sequence)} && ${hasInk}`),
+          'Own stroke missing',
+        );
+      }
+      await draw(a, 1);
+      await until(
+        () => b.evaluate<boolean>(`${hasSequence(1)} && ${hasInk}`),
+        'Bob did not receive Alice stroke',
+      );
+      await draw(b, 2);
+      await until(
+        () => a.evaluate<boolean>(`${hasSequence(2)} && ${hasInk}`),
+        'Alice did not receive Bob stroke',
+      );
+      assert(
+        await c.evaluate<boolean>(`${hasSequence(0)} && !${hasInk}`),
+        'Another group received private ink',
+      );
+      assert(
+        await host.evaluate<boolean>(`${hasSequence(0)} && !${hasInk}`),
+        'MAIN received group ink',
+      );
+      await a.click('Chuẩn bị tạm dừng hình');
+      await until(
+        () =>
+          b.evaluate<boolean>(
+            "document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
+          ),
+        'Reservation not delivered',
+      );
+      assert.equal(
+        await a.evaluate<boolean>("document.body.innerText.includes('Đã đóng băng')"),
+        false,
+      );
+      await a.click('Hủy giữ chỗ');
+      await until(
+        () =>
+          b.evaluate<boolean>(
+            "!document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
+          ),
+        'Cancel not delivered',
+      );
+      await until(
+        async () => (await time()) > before,
+        'Media stopped while drawing or reserving intent',
+      );
+      await b.click('Người tham gia');
+      await b.evaluate("document.querySelector('.discussion-controls').open = true; true");
+      await b.click('Về phòng chung');
+      await until(
+        () => b.evaluate<boolean>("document.body.innerText.includes('Phòng chung')"),
+        'Bob not back in MAIN',
+      );
+      await b.click('Người tham gia');
+      await until(
+        () => b.evaluate<boolean>(`${hasSequence(0)} && !${hasInk}`),
+        'Old private cache survived return',
+      );
+      assert.equal(
+        await b.evaluate<boolean>("document.body.innerText.includes('Vẽ trên màn hình')"),
+        false,
+      );
+      await host.click('Dừng chia sẻ màn hình');
+      await until(
+        () => a.evaluate<boolean>(`!document.querySelector('${canvas}')`),
+        'Ended source overlay survived',
+      );
+    } finally {
+      for (const close of closers.reverse()) await close();
+    }
+  },
+  120_000,
 );

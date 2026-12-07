@@ -49,6 +49,20 @@ Nếu native worker không tải được trên Windows: xem stderr của media 
 
 Vite proxy `/api`, `/health`, `/socket.io` tới local server. Production build dùng đường dẫn tương đối; Nginx proxy cùng origin. Chỉ biến bắt đầu `VITE_` mới được đưa vào frontend; tuyệt đối không dùng prefix này cho secret.
 
+## Board nhóm và freeze intent (SCRUM-135)
+
+`MAIN_BOARD_ENABLED` là kill switch chung của board; tắt board không dừng media.
+Board nhóm cần `GROUP_BOARD_CONFIG_JSON={"liveStrokeTtlMs":number}` (100–120000 ms).
+Giữ chỗ freeze cần thêm `BOARD_INTENT_CONFIG_JSON={"ttlMs":number}` (1000–120000 ms).
+Hai cấu hình server-only mặc định bỏ trống, tính năng tương ứng trả
+`DEPENDENCY_UNAVAILABLE` khi chưa cấu hình. Team cần review TTL trước rollout;
+giá trị fixture không là mặc định production. Compose chuyển hai biến vào API;
+sau khi cấu hình cần restart API. Không cần migration hoặc index mới.
+
+Begin chỉ giữ chỗ; hình vẫn LIVE, chưa có frame/upload/FROZEN. Xem
+[contract, resolver và lifecycle](../contracts/group-board-intents.md) và
+[kết quả kiểm SCRUM-135](../test-evidence/2026-12-07-scrum-135-group-board.md).
+
 ## Lệnh kiểm tra
 
 ```sh

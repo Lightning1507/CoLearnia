@@ -3283,7 +3283,10 @@ export function createMainJoinRegistry(options: {
                       },
                       access: p.currentAccess,
                     });
-                    if (peerContext.ok && peerContext.context.scope.type === 'MAIN')
+                    if (
+                      peerContext.ok &&
+                      sameSessionScope(peerContext.context.scope, resolved.context.scope)
+                    )
                       peers.push({ socketId: peer.binding.socketId, context: peerContext.context });
                   }
                   return peers;

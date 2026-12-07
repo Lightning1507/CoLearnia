@@ -1,5 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { mainBoardAckSchema, mainBoardDeliverySchema } from '@colearnia/contracts';
+import {
+  mainBoardAckSchema,
+  mainBoardDeliverySchema,
+  boardIntentAckSchema,
+  sameSessionScope,
+  boardFrameContextSchema,
+} from '@colearnia/contracts';
 import type {
   MainBoardAck,
   MainBoardCommand,
@@ -7,17 +13,20 @@ import type {
   MainBoardSource,
   MainBoardStroke,
   SessionProjection,
+  BoardIntentCommand,
 } from '@colearnia/contracts';
 
 export type MainBoardTransport = {
   requestBoard(input: MainBoardCommand, signal: AbortSignal): Promise<unknown>;
   subscribeBoard(listener: (packet: unknown) => void): () => void;
+  requestFreeze?(input: BoardIntentCommand, signal: AbortSignal): Promise<unknown>;
 };
 
 type Snapshot = Extract<Extract<MainBoardAck, { data: unknown }>['data'], { kind: 'SNAPSHOT' }>;
 type Preview = Extract<MainBoardDelivery['board'], { kind: 'PREVIEW' }>;
 type Brush = Pick<MainBoardStroke, 'color' | 'width' | 'points'>;
 type State = {
+  bindingKey?: string;
   snapshot?: Snapshot;
   preview?: Preview | undefined;
   status?: string | undefined;
@@ -28,6 +37,8 @@ type Operations = {
   preview(stroke: Brush): void;
   undo(): void;
   clear(): void;
+  begin(): void;
+  cancel(): void;
 };
 
 export function useMainBoard(
@@ -43,6 +54,24 @@ export function useMainBoard(
     viewer: { callGeneration, audienceEpoch },
   } = projection;
   const { sourceId, sourceGeneration, sourceRevision } = source;
+  const sourceScopeKey = JSON.stringify(source.scope);
+  const boardScopeKey = JSON.stringify(
+    projection.viewer.scope.type === 'MAIN'
+      ? { type: 'MAIN' }
+      : { type: 'GROUP', groupId: projection.viewer.scope.groupId },
+  );
+  const bindingKey = JSON.stringify([
+    sessionId,
+    epoch,
+    callGeneration,
+    audienceEpoch,
+    sourceId,
+    sourceGeneration,
+    sourceRevision,
+    sourceScopeKey,
+    boardScopeKey,
+    canDraw,
+  ]);
   const [state, setState] = useState<State>({});
   const actions = useRef<Operations | undefined>(undefined);
   const refreshSnapshot = useRef<(() => void) | undefined>(undefined);
@@ -58,6 +87,8 @@ export function useMainBoard(
     let previewTask: Promise<unknown> | undefined;
     let previewTimer: ReturnType<typeof setTimeout> | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    const scope = JSON.parse(boardScopeKey) as SessionProjection['viewer']['scope'];
     let wanted = 0;
     const stamp = () => ({
       requestId: crypto.randomUUID(),
@@ -71,15 +102,17 @@ export function useMainBoard(
       sourceId,
       sourceGeneration,
       sourceRevision,
-      scope: { type: 'MAIN' },
+      scope: JSON.parse(sourceScopeKey) as MainBoardSource['scope'],
     };
     const apply = (update: State) => {
       view = { ...view, ...update };
-      if (!signal.aborted) setState(view);
+      if (!signal.aborted) setState({ ...view, bindingKey });
     };
     const belongs = (context: Snapshot['context']) =>
       context.sessionId === sessionId &&
       context.epoch === epoch &&
+      sameSessionScope(context.scope, scope) &&
+      sameSessionScope(context.source.scope, source.scope) &&
       context.source.sourceId === sourceId &&
       context.source.sourceGeneration === sourceGeneration &&
       context.source.sourceRevision === sourceRevision;
@@ -88,7 +121,7 @@ export function useMainBoard(
       try {
         for (let attempt = 0; attempt < 4; attempt++) {
           signal.throwIfAborted();
-          const input = { ...stamp(), kind: 'SNAPSHOT' as const, payload: { source } };
+          const input = { ...stamp(), kind: 'SNAPSHOT' as const, payload: { source, scope } };
           const ack = mainBoardAckSchema.parse(await transport.requestBoard(input, signal));
           signal.throwIfAborted();
           if (input.expectedPolicyRevision !== revision.current) continue;
@@ -97,7 +130,7 @@ export function useMainBoard(
             if (ack.error.code !== 'SERVER_BUSY' && ack.error.code !== 'CONFLICT') {
               wanted = 0;
               view = { busy: view.busy ?? false, status: 'Bảng vẽ chưa sẵn sàng.' };
-              setState(view);
+              setState({ ...view, bindingKey });
               return false;
             }
             timedOut = true;
@@ -124,6 +157,12 @@ export function useMainBoard(
           )
             return true;
           apply({ snapshot: ack.data, preview: undefined, status: undefined });
+          clearTimeout(expiryTimer);
+          if (ack.data.intent)
+            expiryTimer = setTimeout(
+              () => void resync(),
+              Math.max(0, Date.parse(ack.data.intent.expiresAt) - Date.now()) + 50,
+            );
           return true;
         }
         timedOut = true;
@@ -179,11 +218,27 @@ export function useMainBoard(
           ? [...current.strokes, event.stroke]
           : event.kind === 'UNDO'
             ? current.strokes.filter(({ id }) => id !== event.strokeId)
-            : [];
+            : event.kind === 'CLEAR'
+              ? []
+              : current.strokes;
       apply({
-        snapshot: { ...current, strokes, sequence: event.sequence, version: event.version },
+        snapshot: {
+          ...current,
+          strokes,
+          sequence: event.sequence,
+          version: event.version,
+          ...(event.kind === 'INTENT' && { intent: event.intent }),
+        },
         preview: undefined,
       });
+      if (event.kind === 'INTENT') {
+        clearTimeout(expiryTimer);
+        if (event.intent)
+          expiryTimer = setTimeout(
+            () => void resync(),
+            Math.max(0, Date.parse(event.intent.expiresAt) - Date.now()) + 50,
+          );
+      }
     };
     const unsubscribe = transport.subscribeBoard(receive);
     async function mutate(kind: 'COMMIT' | 'UNDO' | 'CLEAR', stroke?: Brush) {
@@ -249,10 +304,57 @@ export function useMainBoard(
         }
       }
     }
+    async function freeze(kind: 'BEGIN' | 'CANCEL') {
+      const snapshot = view.snapshot;
+      const request = transport.requestFreeze;
+      if (
+        !canDraw ||
+        !request ||
+        !snapshot ||
+        scope.type !== 'GROUP' ||
+        view.busy ||
+        signal.aborted
+      )
+        return;
+      const board = boardFrameContextSchema.safeParse(snapshot.context);
+      if (!board.success) return;
+      const intent = snapshot.intent;
+      if (kind === 'CANCEL' && !intent) return;
+      const command: BoardIntentCommand =
+        kind === 'BEGIN'
+          ? { ...stamp(), kind, payload: { board: board.data, baseVersion: snapshot.version } }
+          : { ...stamp(), kind, payload: { board: board.data, intentId: intent!.intentId } };
+      apply({ busy: true });
+      try {
+        await snapshotTask;
+        await previewTask;
+        signal.throwIfAborted();
+        const ack = boardIntentAckSchema.parse(await request(command, signal));
+        signal.throwIfAborted();
+        if (ack.requestId !== command.requestId || 'error' in ack)
+          apply({ status: 'Chưa giữ được chỗ tạm dừng hình. Đang đồng bộ lại.' });
+        else
+          apply({
+            status:
+              ack.data.kind === 'BEGIN'
+                ? 'Đã giữ chỗ; hình vẫn đang trực tiếp.'
+                : 'Đã hủy giữ chỗ.',
+          });
+      } catch {
+        if (!signal.aborted) apply({ status: 'Chưa xác định kết quả giữ chỗ. Đang đồng bộ lại.' });
+      } finally {
+        if (!signal.aborted) {
+          apply({ busy: false });
+          resync();
+        }
+      }
+    }
     actions.current = {
       commit: (stroke) => void mutate('COMMIT', stroke),
       undo: () => void mutate('UNDO'),
       clear: () => void mutate('CLEAR'),
+      begin: () => void freeze('BEGIN'),
+      cancel: () => void freeze('CANCEL'),
       preview(stroke) {
         if (
           !canDraw ||
@@ -290,6 +392,7 @@ export function useMainBoard(
       clearInterval(refresh);
       clearTimeout(retry);
       clearTimeout(previewTimer);
+      clearTimeout(expiryTimer);
     };
   }, [
     transport,
@@ -300,8 +403,11 @@ export function useMainBoard(
     sourceId,
     sourceGeneration,
     sourceRevision,
+    sourceScopeKey,
+    boardScopeKey,
     canDraw,
+    bindingKey,
   ]);
   useEffect(() => refreshSnapshot.current?.(), [policyRevision]);
-  return { state, actions };
+  return { state: state.bindingKey === bindingKey ? state : {}, actions };
 }

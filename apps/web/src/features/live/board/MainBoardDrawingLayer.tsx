@@ -11,6 +11,7 @@ export type MainBoardView = {
   source: MainBoardSource;
   projection: SessionProjection;
   canDraw: boolean;
+  canClear?: boolean;
 };
 
 export function MainBoardDrawingLayer({
@@ -20,6 +21,7 @@ export function MainBoardDrawingLayer({
   source,
   projection,
   canDraw,
+  canClear = canDraw,
 }: MainBoardView & { rect: StageVideoContentRect | null; ready: boolean }) {
   const { state, actions } = useMainBoard(transport, source, projection, canDraw);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -29,6 +31,7 @@ export function MainBoardDrawingLayer({
   const [color, setColor] = useState('#ff4655');
   const [width, setWidth] = useState(0.008);
   const [renderStatus, setRenderStatus] = useState<'ready' | 'full' | 'error'>('ready');
+  const [clock, setClock] = useState(Date.now);
   const brush = useRef({ color, width });
   const enabled = Boolean(
     canDraw && drawing && rect && state.snapshot && !state.busy && renderStatus !== 'error',
@@ -62,8 +65,18 @@ export function MainBoardDrawingLayer({
     };
   }, [actions]);
   useLayoutEffect(() => {
-    renderer.current?.project(state.snapshot?.strokes ?? [], state.preview);
-  }, [state.snapshot, state.preview]);
+    renderer.current?.project(
+      state.snapshot?.strokes.filter(
+        (stroke) => !stroke.expiresAt || Date.parse(stroke.expiresAt) > clock,
+      ) ?? [],
+      state.preview,
+    );
+  }, [state.snapshot, state.preview, clock]);
+  useLayoutEffect(() => {
+    if (projection.viewer.scope.type !== 'GROUP') return;
+    const timer = setInterval(() => setClock(Date.now()), 100);
+    return () => clearInterval(timer);
+  }, [projection.viewer.scope.type]);
   useLayoutEffect(
     () => renderer.current?.enable(enabled && ready, enabled && !ready),
     [enabled, ready],
@@ -80,6 +93,11 @@ export function MainBoardDrawingLayer({
         }
       }}
     >
+      {!ready && (
+        <span role="status" className="absolute left-2 top-2 text-xs text-white">
+          Đang chờ nguồn chia sẻ sẵn sàng.
+        </span>
+      )}
       <canvas
         ref={canvas}
         aria-hidden="true"
@@ -130,7 +148,7 @@ export function MainBoardDrawingLayer({
           </button>
           <button
             type="button"
-            disabled={!state.snapshot?.strokes.length || state.busy}
+            disabled={!canClear || !state.snapshot?.strokes.length || state.busy}
             className="rounded px-2 py-1 hover:bg-white/20 disabled:opacity-50"
             onClick={() => {
               const clear = actions.current?.clear;
@@ -139,6 +157,36 @@ export function MainBoardDrawingLayer({
           >
             Xóa nét vẽ
           </button>
+          {projection.viewer.scope.type === 'GROUP' &&
+            projection.permissions.freezeBoard &&
+            transport.requestFreeze && (
+              <>
+                <button
+                  type="button"
+                  className="rounded px-2 py-1 hover:bg-white/20 disabled:opacity-50"
+                  disabled={!state.snapshot || state.busy || Boolean(state.snapshot.intent)}
+                  onClick={() => actions.current?.begin()}
+                >
+                  Chuẩn bị tạm dừng hình
+                </button>
+                {state.snapshot?.intent && (
+                  <span role="status" className="self-center px-2">
+                    Đang giữ chỗ; hình vẫn trực tiếp.
+                  </span>
+                )}
+                {state.snapshot?.intent?.owner.participantId ===
+                  projection.viewer.participantId && (
+                  <button
+                    type="button"
+                    className="rounded px-2 py-1 hover:bg-white/20 disabled:opacity-50"
+                    disabled={state.busy}
+                    onClick={() => actions.current?.cancel()}
+                  >
+                    Hủy giữ chỗ
+                  </button>
+                )}
+              </>
+            )}
           {(renderStatus === 'error' || state.status) && (
             <span role="status" className="self-center px-2">
               {renderStatus === 'error' ? 'Không thể mở vùng vẽ.' : state.status}
