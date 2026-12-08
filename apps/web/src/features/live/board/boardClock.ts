@@ -10,7 +10,9 @@ export function observeBoardTime(
   observedAt: number,
 ): BoardClock | undefined {
   if (!serverTime) return previous;
-  // A delayed packet cannot move an established server clock backwards.
+  // observedAt is the monotonic RECEIPT time, never the request's send time.
+  // Compare both estimates at this same instant before re-anchoring. Queue wait
+  // before the server stamp is not part of the age of that sample.
   return {
     serverTime: Math.max(Date.parse(serverTime), previous ? boardTime(previous, observedAt) : 0),
     observedAt,

@@ -140,8 +140,9 @@ export function useMainBoard(
         for (let attempt = 0; attempt < 4; attempt++) {
           signal.throwIfAborted();
           const input = { ...stamp(), kind: 'SNAPSHOT' as const, payload: { source, scope } };
-          const started = performance.now();
-          const ack = mainBoardAckSchema.parse(await transport.requestBoard(input, signal));
+          const raw = await transport.requestBoard(input, signal);
+          const receivedAt = performance.now();
+          const ack = mainBoardAckSchema.parse(raw);
           signal.throwIfAborted();
           if (input.expectedPolicyRevision !== revision.current) continue;
           if (ack.requestId !== input.requestId) return false;
@@ -177,7 +178,7 @@ export function useMainBoard(
             return true;
           apply({
             snapshot: ack.data,
-            clock: observeBoardTime(view.clock, ack.data.serverTime, started),
+            clock: observeBoardTime(view.clock, ack.data.serverTime, receivedAt),
             preview: undefined,
             status: undefined,
           });

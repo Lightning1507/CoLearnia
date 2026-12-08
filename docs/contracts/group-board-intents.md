@@ -29,9 +29,11 @@ Snapshot và mutation event mang `serverTime` (ISO UTC) do runtime server cấp.
 Packet chứa stroke `expiresAt` hoặc intent khác null bắt buộc có mốc này;
 packet MAIN không TTL vẫn đọc được khi thiếu trường bổ sung. Client không so
 `expiresAt` với `Date.now()`: neo mốc server vào `performance.now()` rồi đếm thời
-gian đã trôi. Snapshot neo tại lúc bắt đầu request để không cộng thêm RTT vào
-TTL; delivery neo lúc nhận. Độ trễ fanout có thể làm thời điểm ẩn cục bộ trễ theo
-độ trễ nhận; server vẫn là nguồn quyết định hết hạn/quyền. Packet trễ không kéo
+gian đã trôi. Snapshot và delivery đều neo lúc nhận, không neo mốc server vào
+lúc gửi request: chờ Workspace gate trước khi đóng dấu không được cộng vào tuổi
+của mẫu. Khi so với clock trước, quy đổi clock trước về cùng mốc nhận monotonic
+rồi mới chọn mốc không lùi. Độ trễ từ server stamp tới lúc nhận có thể làm thời
+điểm ẩn cục bộ trễ tương ứng; server vẫn quyết định hết hạn/quyền. Packet trễ không kéo
 đồng hồ đã neo lùi lại. Mỗi intent chỉ kích hoạt một expiry snapshot; nếu bản
 đọc đó còn intent cũ, chu kỳ repair 15 giây hiện có xử lý tiếp, không poll 50 ms.
 
