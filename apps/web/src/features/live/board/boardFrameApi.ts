@@ -80,12 +80,36 @@ export function createBoardFrameApi(base: string, socketId: () => string) {
       }
     },
     async download(fileId: string, request: FrameRequest, signal: AbortSignal) {
-      const response = await fetch(`${url}/${encodeURIComponent(fileId)}/content`, {
-        credentials: 'include',
-        cache: 'no-store',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-        headers: { 'X-Board-Context': JSON.stringify({ ...request, socketId: socketId() }) },
-      });
+      const readSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+      let response: Response;
+      for (let attempt = 0; ; attempt++) {
+        readSignal.throwIfAborted();
+        response = await fetch(`${url}/${encodeURIComponent(fileId)}/content`, {
+          credentials: 'include',
+          cache: 'no-store',
+          signal: readSignal,
+          headers: { 'X-Board-Context': JSON.stringify({ ...request, socketId: socketId() }) },
+        });
+        // Concurrent groups may temporarily occupy the shared FRAME slots. Retry
+        // reads only, within one deadline; denied/stale contexts fail immediately.
+        if (response.status !== 503 || attempt >= 2) break;
+        await response.body?.cancel();
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => {
+            clearTimeout(timer);
+            reject(readSignal.reason);
+          };
+          const timer = setTimeout(
+            () => {
+              readSignal.removeEventListener('abort', abort);
+              resolve();
+            },
+            250 * (attempt + 1),
+          );
+          readSignal.addEventListener('abort', abort, { once: true });
+          if (readSignal.aborted) abort();
+        });
+      }
       const size = Number(response.headers.get('Content-Length'));
       if (
         !response.ok ||

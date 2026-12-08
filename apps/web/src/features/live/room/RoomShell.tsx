@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef } from 'react';
+import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { MediaSourceDescriptor, SessionProjection } from '@colearnia/contracts';
 import { sameSessionScope } from '@colearnia/contracts';
 import type { FocusEvent, ReactNode } from 'react';
@@ -67,11 +67,13 @@ function StageVideo({
   onContentRect,
   boardKey,
   board,
+  onFrozenChange,
 }: {
   stream: MediaStream | undefined;
   onContentRect: RoomShellProps['onStageVideoContentRect'];
   boardKey: string | undefined;
   board: MainBoardView | undefined;
+  onFrozenChange(frozen: boolean): void;
 }) {
   const video = useRef<HTMLVideoElement>(null);
 
@@ -102,7 +104,13 @@ function StageVideo({
         playsInline
       />
       {boardKey && board && (
-        <StageCanvasOverlay key={boardKey} video={video} stream={stream} board={board} />
+        <StageCanvasOverlay
+          key={boardKey}
+          video={video}
+          stream={stream}
+          board={board}
+          onFrozenChange={onFrozenChange}
+        />
       )}
     </div>
   );
@@ -213,10 +221,9 @@ export function RoomShell({
   const board: MainBoardView | undefined =
     boardTransport &&
     identity &&
-    ((projection?.viewer.scope.type === 'GROUP' && projection.viewer.scope.mode === 'DISCUSSION') ||
-      source?.sourceKind === 'SCREEN') &&
+    (projection?.viewer.scope.type === 'GROUP' || source?.sourceKind === 'SCREEN') &&
     (projection?.viewer.scope.type === 'GROUP' && projection.viewer.scope.mode === 'ACTIVITY'
-      ? source && sameSessionScope(source.scope, projection.viewer.scope)
+      ? !source || sameSessionScope(source.scope, projection.viewer.scope)
       : !source || source.scope.type === 'MAIN') &&
     (!source || source.publicationState === 'PUBLISHING') &&
     projection?.sessionId === identity.sessionId &&
@@ -260,7 +267,17 @@ export function RoomShell({
         ? []
         : [source?.sourceId, source?.sourceGeneration, source?.sourceRevision]),
     ]);
-  const sharedStage = !error && roomCall?.status === 'active' && Boolean(stage || stream || board);
+  const [frozenBoard, setFrozenBoard] = useState<{ key: string; frozen: boolean }>();
+  const onFrozenChange = useCallback(
+    (frozen: boolean) => {
+      if (boardKey) setFrozenBoard({ key: boardKey, frozen });
+    },
+    [boardKey],
+  );
+  const hasFrozenFrame = Boolean(boardKey && frozenBoard?.key === boardKey && frozenBoard.frozen);
+  // Read access keeps the board mounted, but only visual content selects the share layout.
+  const sharedStage =
+    !error && roomCall?.status === 'active' && Boolean(stage || stream || hasFrozenFrame);
   const meetingTiles = meetingLayout && roomCall?.status === 'active' && (
     <MeetingTiles
       snapshot={cameras}
@@ -309,8 +326,13 @@ export function RoomShell({
               role={showCameraStage ? 'region' : undefined}
               aria-label={showCameraStage ? 'Sân khấu cuộc gọi' : undefined}
             >
-              {!showCameraStage && (
-                <section className="live-call-stage" aria-label="Sân khấu cuộc gọi">
+              {(!showCameraStage || board) && (
+                <section
+                  className="live-call-stage"
+                  aria-label="Sân khấu cuộc gọi"
+                  hidden={showCameraStage}
+                  style={showCameraStage ? { display: 'none' } : undefined}
+                >
                   {sharedStage && shareLabel && <p className="live-share-status">{shareLabel}</p>}
                   {error ? (
                     <p role="alert">{error}</p>
@@ -322,6 +344,7 @@ export function RoomShell({
                         onContentRect={onStageVideoContentRect}
                         boardKey={boardKey}
                         board={board}
+                        onFrozenChange={onFrozenChange}
                       />
                     ) : roomCall?.status === 'active' ? (
                       <CameraTiles snapshot={cameras} participantNames={participantNames} />

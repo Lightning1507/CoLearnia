@@ -54,6 +54,83 @@ const stroke = {
   points: [{ x: 0.2, y: 0.3 }],
 };
 
+it('drops ACTIVITY cache and an in-flight snapshot when the round changes, without replaying writes', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const board: MainBoardContext = {
+    ...context,
+    scope: { type: 'GROUP', groupId: a, mode: 'ACTIVITY' },
+    source: { ...context.source, scope: { type: 'GROUP', groupId: a } },
+  };
+  const first: SessionProjection = {
+    ...projection,
+    phase: 'ACTIVITY',
+    viewer: {
+      ...projection.viewer,
+      scope: {
+        type: 'GROUP',
+        groupId: a,
+        mode: 'ACTIVITY',
+        roundId: crypto.randomUUID(),
+        deadline: '2099-01-01T00:00:00Z',
+      },
+    },
+  };
+  let release: (() => void) | undefined;
+  let count = 0;
+  const signals: AbortSignal[] = [];
+  const transport: MainBoardTransport = {
+    subscribeBoard: () => () => {},
+    async requestBoard(input, signal): Promise<MainBoardAck> {
+      expect(input.kind).toBe('SNAPSHOT');
+      signals.push(signal);
+      count++;
+      if (count === 1) {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return {
+          requestId: input.requestId,
+          data: { kind: 'SNAPSHOT', context: board, sequence: 1, version: 1, strokes: [stroke] },
+        };
+      }
+      return {
+        requestId: input.requestId,
+        error: { code: 'SOURCE_CHANGED', message: 'No source' },
+      };
+    },
+  };
+  function View({ value }: { value: SessionProjection }) {
+    const { state } = useMainBoard(transport, undefined, value, true);
+    return createElement('output', null, JSON.stringify(state.snapshot?.strokes ?? []));
+  }
+  const rootElement = document.createElement('div');
+  const root = createRoot(rootElement);
+  try {
+    await act(async () => root.render(createElement(View, { value: first })));
+    const next: SessionProjection = {
+      ...first,
+      viewer: {
+        ...first.viewer,
+        scope: {
+          type: 'GROUP',
+          groupId: a,
+          mode: 'ACTIVITY',
+          roundId: crypto.randomUUID(),
+          deadline: '2099-01-01T01:00:00Z',
+        },
+      },
+    };
+    await act(async () => root.render(createElement(View, { value: next })));
+    expect(signals[0]?.aborted).toBe(true);
+    await act(async () => release?.());
+    expect(rootElement.textContent).toBe('[]');
+    expect(count).toBe(2);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 it('clears private cache on a scope change, ignores late packets and balances StrictMode subscriptions', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const listeners = new Set<(raw: unknown) => void>();
