@@ -1,5 +1,9 @@
 # Đề xuất schema recordings — bàn giao M2 từ M3
 
+**Đối chiếu implementation SCRUM-123:** provider hiện có ở `apps/server/src/recording`; phần dưới giữ nội dung đề xuất để truy vết, không là bằng chứng runtime. Delta này thêm index `ix_recording_session_history` và `ix_recording_recovery`, cùng failure kind `CAPTURE_FAILED` cho byte tạm đã xác nhận dừng. FAILED/DELETE_PENDING giữ binding, operation, closedAt và reservation tới khi cleanup xác nhận deletedAt; worker dùng cùng finalizer M2 để retry. Không thêm collection, TTL video hoặc đường READY riêng. Xem [runbook và điều kiện nghiệm thu](../runbooks/main-recording.md).
+
+Slot toàn process được ràng buộc thêm bằng `files.uq_recording_process_slot` (unique purpose RECORDING, partial temporary.deletedAt kiểu null). Index giữ slot qua commit ACK chưa rõ và cả READY chưa cleanup; không thay index START/session/file. Phải review backlog và áp index theo runbook, không tự migrate/xóa dữ liệu để bật feature.
+
 **Trạng thái 05/11/2026:** đề xuất delta để M2 review và sở hữu repository/storage; chưa tạo Mongoose/Zod schema, collection, index hoặc migration. Không thay 13 collection baseline chỉ bằng tài liệu này. M3 cung cấp kết quả pipeline, M4 cấp quyền điều khiển và vòng đời phiên, M1 cung cấp ACL hiện hành. Chỉ M2 ghi metadata recording/file qua application service.
 
 Nguồn đã đối chiếu: [model](model.md), [collection design §2, §3.10–3.12](collection-design.md), [integrity §2–5](integrity-and-migrations.md), [lifecycle](lifecycle.md), [UC-LIVE-11–12](uc-data-map.md#uc-recording--dữ-liệu-mới), [recording](../product/recording.md), [contract M3–M2](../proposals/m3-media.md#631-contract-bàn-giao-video-m3m2-không-phụ-thuộc-nhà-cung-cấp). Host/join/socket theo mốc PR #28 được ghi ở đầu proposal M3. Các nguồn DB cũ chưa có recording và vẫn ghi retention/schema mở; quyết định 3 tiếng/READY vô thời hạn tại nguồn recording là đầu vào mới của delta này.

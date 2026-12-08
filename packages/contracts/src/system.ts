@@ -5,6 +5,7 @@ export const systemStatusSchema = z.strictObject({
   name: z.literal('CoLearnia'),
   database: dependencyStateSchema,
   media: dependencyStateSchema,
+  recording: dependencyStateSchema.optional(),
   ready: z.boolean(),
 });
 

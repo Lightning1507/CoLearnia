@@ -100,6 +100,24 @@ không bỏ assertion hoặc tăng deadline để làm xanh. Lượt chạy riê
   snapshot. Media smoke PASS. pnpm check vẫn dừng ở
   format runtime hook ignored ngoài task, đã giữ nguyên file và gate.
 
+### Ghép main 6a5c3c1 sau SCRUM-123
+
+- Resolve ba conflict, giữ FRAME và recording inspector/readiness trong upload
+  runtime; giữ cả cấu hình FRAME/recording trong harness, await runtime close
+  trước khi dừng provider; export board-frame, recording và recording-playback.
+- Cập nhật test startup với double cho recording inspector mới, kiểm inspector
+  được gọi và recordingReady vẫn true khi preflight FRAME lỗi.
+- `pnpm typecheck`, ESLint/Prettier bốn file code liên quan và
+  `git diff --check`: PASS. Test tập trung: 31/31 PASS; `pnpm test`:
+  144 file / 1686 test PASS. `pnpm media:smoke`: PASS native Opus/VP8.
+- `COLEARNIA_DB_TEST_PORT=27135 pnpm exec vitest run --config
+vitest.database.config.ts apps/server/test/group-board.integration.ts`:
+  7/7 PASS trên Mongo replica test, gồm FRAME PNG/ACL/source race/cleanup;
+  object storage là double. Không chạy lại browser hoặc R2 thật trong lượt này.
+- `pnpm check`: harness PASS 55, skip 1 Windows, 169 nguồn; dừng ở format
+  `.github/modernize/.runtime/agent-hooks/guardModernizeDelegation.mjs` ngoài
+  task như trước. Giữ nguyên file đó và các gate.
+
 ### Phần acceptance còn mở
 
 **Chưa đủ nghiệm thu SCRUM-136 Done.** Chưa có test private R2 bucket thật,

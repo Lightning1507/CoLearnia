@@ -17,6 +17,15 @@ const probeSchema = z.object({
 
 export class InvalidRecordingMediaError extends Error {}
 
+export async function preflightRecordingInspector(executable: string) {
+  const { stdout } = await promisify(execFile)(executable, ['-version'], {
+    timeout: 5000,
+    maxBuffer: 16 * 1024,
+    windowsHide: true,
+  });
+  if (!stdout.startsWith('ffprobe version ')) throw new Error('Recording inspector unavailable');
+}
+
 export async function inspectRecordingMedia(
   ffprobeExecutable: string,
   path: string,

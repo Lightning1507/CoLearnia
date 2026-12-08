@@ -66,6 +66,8 @@ import {
   boardFrameIndexes,
   boardFrameFileValidator,
 } from '../src/files/board-frame-service.js';
+import { recordingIndexes } from '../src/recording/recording-model.js';
+import { recordingFinalizationIndex } from '../src/recording/recording-finalization-worker.js';
 import { createTextSyncRegistry } from '../src/messaging/text-sync.js';
 import { createMainJoinRegistry } from '../src/live/session-manager/main-join-registry.js';
 import { attachMainJoinSocket } from '../src/live/session-manager/main-join-signaling.js';
@@ -179,6 +181,7 @@ export async function setup(
   options: {
     productionRuntime?: boolean;
     boardFrames?: Omit<Parameters<typeof createBoardFrameService>[0], 'database' | 'ready'>;
+    recordingRoot?: string;
     boardConfig?: { liveStrokeTtlMs: number; intentTtlMs: number };
     meetingImages?: {
       scratchRoot: string;
@@ -452,7 +455,7 @@ export async function setup(
     },
     closeAdmission() {},
     report() {},
-    mountRegistry(runtime) {
+    async mountRegistry(runtime) {
       if (options.productionRuntime) {
         const messaging =
           textService?.syncRevocation ??
@@ -511,6 +514,31 @@ export async function setup(
             return value;
           },
         });
+        if (options.recordingRoot) {
+          for (const { collection, key, ...index } of [
+            ...recordingIndexes,
+            recordingFinalizationIndex,
+          ]) {
+            await database.connection.db!.collection(collection).createIndex(key, index);
+          }
+          await mainRuntime.configureRecorder({
+            coordinator,
+            finalizerReady: () => true, // Finalizer admission port only; R2 is NOT exercised by this harness.
+            env: {
+              RECORDING_SCRATCH_ROOT: options.recordingRoot,
+              RECORDING_RUNTIME_CONFIG_JSON: JSON.stringify({
+                pythonPath: '/usr/bin/python3',
+                helperPath: '/repo/scripts/recording-helper.py',
+                processBytes: 64 * 1024 * 1024,
+                reservedBytes: 32 * 1024 * 1024,
+                maxChunkBytes: 1024 * 1024,
+                sourceLimit: 16,
+                leaseMs: 10_860_000,
+                queryMs: 4000,
+              }),
+            },
+          });
+        }
         registry = mainRuntime.registry;
         mediaRouter.use(mainRuntime.mediaRouter);
         liveChannelRouter.use(mainRuntime.channelRouter);
@@ -636,7 +664,7 @@ export async function setup(
     connections.stop();
     await new Promise<void>((resolve) => io.close(() => resolve()));
     registry.close();
-    mainRuntime?.close();
+    await mainRuntime?.close();
     await Promise.all([upload?.stop(), download?.stop(), frames?.stop()]);
     media.close();
     // Worker.close sends shutdown asynchronously. Wait for the native child to

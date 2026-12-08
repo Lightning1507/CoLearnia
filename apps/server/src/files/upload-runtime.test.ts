@@ -13,6 +13,7 @@ import { createUploadRouter } from './upload-router.js';
 import { createMeetingArtifactSweeper } from './meeting-artifact-sweeper.js';
 import { createBoardFrameService, boardFrameFileValidator } from './board-frame-service.js';
 import { createRecordingFinalizationWorker } from '../recording/recording-finalization-worker.js';
+import { preflightRecordingInspector } from '../recording/recording-media.js';
 import { verifyPrivateUploadBucket } from './upload-privacy.js';
 import { logger } from '../lib/logger.js';
 
@@ -24,6 +25,7 @@ vi.mock('./download-router.js');
 vi.mock('./upload-router.js');
 vi.mock('./meeting-artifact-sweeper.js');
 vi.mock('./upload-privacy.js');
+vi.mock('../recording/recording-media.js');
 vi.mock('../lib/logger.js', () => ({ logger: { warn: vi.fn() } }));
 vi.mock('./board-frame-service.js', async (original) => ({
   ...(await original<typeof import('./board-frame-service.js')>()),
@@ -78,6 +80,7 @@ it.each(['indexes reject', 'validator lookup rejects', 'success'] as const)(
     });
     vi.mocked(prepareUploadScratch).mockResolvedValue(undefined);
     vi.mocked(preflightUpload).mockResolvedValue(true);
+    vi.mocked(preflightRecordingInspector).mockResolvedValue(undefined);
     vi.mocked(verifyPrivateUploadBucket).mockResolvedValue(undefined);
     vi.mocked(preflightIndexes).mockImplementation(async (_connection, indexes) => {
       if (
@@ -148,6 +151,8 @@ it.each(['indexes reject', 'validator lookup rejects', 'success'] as const)(
       expect(downloadReady?.()).toBe(true);
       expect(frameReady?.()).toBe(failure === 'success');
       expect(createRecordingFinalizationWorker).toHaveBeenCalledOnce();
+      expect(preflightRecordingInspector).toHaveBeenCalledWith(ffprobe);
+      expect(runtime.recordingReady()).toBe(true);
       if (failure !== 'success')
         expect(logger.warn).toHaveBeenCalledWith(
           'Board FRAME preflight failed. FRAME admission remains closed.',

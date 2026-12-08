@@ -18,7 +18,7 @@ import { mkdtemp, readFile, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Types } from 'mongoose';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { createDatabase } from '../src/lib/database.js';
 import { createOperationCoordinator } from '../src/lib/operation-coordinator.js';
 import {
@@ -57,6 +57,14 @@ afterAll(async () => {
     await database.close();
     if (root) await rm(root, { recursive: true });
   }
+});
+
+afterEach(async () => {
+  // Independent cases own a UUID test DB; do not retain its global recording slot.
+  if (!ownsDatabase) return;
+  const { recordings, files } = recordingCollections(database);
+  await recordings.deleteMany({});
+  await files.deleteMany({ purpose: 'RECORDING' });
 });
 
 it('deduplicates Start, fences an expired writer, and releases its quota after cleanup', async () => {

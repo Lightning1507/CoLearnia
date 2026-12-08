@@ -30,4 +30,5 @@ export * from './board.js';
 export * from './main-board.js';
 export * from './board-intent.js';
 export * from './board-frame.js';
+export * from './recording.js';
 export * from './recording-playback.js';
