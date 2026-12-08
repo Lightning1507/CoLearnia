@@ -1,3 +1,4 @@
+import { RecordingPlayback } from './RecordingPlayback';
 import {
   Fragment,
   useCallback,
@@ -506,6 +507,13 @@ export function WorkspaceShell({
                     {selected.type === 'TEXT' ? 'Kênh chữ' : 'Họp trực tiếp'}
                   </p>
                   <h3>{selected.name}</h3>
+                  {selected.type === 'LIVE' && (
+                    <RecordingPlayback
+                      key={workspace.id + ':' + selected.id}
+                      workspaceId={workspace.id}
+                      channelId={selected.id}
+                    />
+                  )}
                   <p>
                     {selected.accessMode === 'PRIVATE'
                       ? 'Chỉ thành viên được cấp quyền truy cập.'
