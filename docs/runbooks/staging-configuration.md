@@ -170,6 +170,12 @@ Khi rollback, đóng admission và giữ nguyên metadata. Hàng `WRITING` vẫn
 
 Chạy DB và fault test với `pnpm exec vitest run --config vitest.database.config.ts apps/server/test/attachment-upload.integration.ts` sau khi build contracts. Chỉ khi đã cấp bucket test riêng thì đặt thêm `COLEARNIA_UPLOAD_TEST_BUCKET` trùng tên bucket test trong cấu hình R2 để chạy ca R2 thật. Ca đó kiểm privacy trước khi ghi, dùng dữ liệu synthetic và chạy dọn qua service.
 
+### Playback bản ghi MAIN (SCRUM-116)
+
+- Giữ `RECORDING_PLAYBACK_ENABLED=false` cho đến khi môi trường tích hợp có cấu hình upload, `ATTACHMENT_DOWNLOAD_BUDGET_JSON` và bucket R2 riêng theo mục trên. Playback dùng chung giới hạn download và registry thu stream với attachment.
+- Provision hai index của [`playbackIndexes`](../../apps/server/src/recording/recording-model.ts) qua migration đã review. Trong đúng DB ứng dụng, dùng `db.recordings.getIndexes()` để đối chiếu tên, thứ tự key và `partialFilterExpression` của `ix_recording_channel_ready` và `ix_recording_session_ready`. Runtime chỉ kiểm index khi khởi động.
+- Sau khi bật trên bản tích hợp và khởi động lại API, kiểm danh sách bằng tài khoản còn quyền LIVE. Qua browser/proxy, phát clip READY thật từ R2 có hình và tiếng, tua nhận 206, kiểm người ngoài hoặc thiếu grant PRIVATE bị từ chối, thu quyền hoặc logout khi đang phát, rồi kiểm request tiếp theo và xác nhận kênh khác vẫn phát. Ghi SHA/image, cấu hình admission đã lược bí mật và kết quả từng ca.
+
 ### Board LIVE và giữ chỗ freeze intent (SCRUM-135)
 
 Compose staging chuyển `MAIN_BOARD_ENABLED`, `GROUP_BOARD_CONFIG_JSON` và `BOARD_INTENT_CONFIG_JSON` vào container server. Đặt hai biến JSON trong file môi trường staging riêng sau khi người phụ trách duyệt TTL:

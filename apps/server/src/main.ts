@@ -319,6 +319,9 @@ accessRevocations.bindUploadFence(async (target) => {
     }),
   ]);
 });
+if (workspaceRouter && attachmentUpload?.recordingRouter) {
+  workspaceRouter.use(attachmentUpload.recordingRouter);
+}
 if (workspaceRouter && httpAuth && directChat) {
   workspaceRouter.use(createDirectChatRouter(httpAuth, directChat));
   if (attachmentUpload) workspaceRouter.use(attachmentUpload.directRouter);
