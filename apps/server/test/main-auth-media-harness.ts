@@ -375,6 +375,9 @@ export async function setup(
         resolve: createDirectAccess(database, access, () => true),
         ready: () => true,
         sendReady: () => true,
+        bind: options.meetingImages
+          ? (...args) => upload!.bindDirectAttachmentsHeld(...args)
+          : undefined,
         ledger: directLedger,
         budget: directBudget,
         syncLimits: { subscriptions: 16, perUser: 4, leaseMs: 60_000, revocationRecords: 16 },
@@ -415,6 +418,7 @@ export async function setup(
       access,
       bucket: 'test-meeting-images',
       storage: options.meetingImages.storage,
+      ...(options.direct && { direct: createDirectAccess(database, access, () => true) }),
       ready: () => true,
       budget: {
         scratchRoot: options.meetingImages.scratchRoot,
@@ -436,6 +440,7 @@ export async function setup(
       access,
       bucket: 'test-meeting-images',
       storage: options.meetingImages.storage,
+      ...(options.direct && { direct: createDirectAccess(database, access, () => true) }),
       ready: () => true,
       processLimit: 2,
       workspaceLimit: 2,
@@ -457,6 +462,21 @@ export async function setup(
     );
   if (download)
     uploadRouter!.get('/:channelId/files/:fileId/content', httpAuth.requireAuth, download.handle);
+  if (upload && download && options.direct && workspaces) {
+    const router = createUploadRouter(
+      httpAuth,
+      () => upload,
+      () => true,
+      undefined,
+      true,
+    );
+    router.get(
+      '/:workspaceId/direct-conversations/:conversationId/files/:fileId/content',
+      httpAuth.requireAuth,
+      download.handle,
+    );
+    workspaces.use(router);
+  }
   const server = createServer(
     createApp(
       config,

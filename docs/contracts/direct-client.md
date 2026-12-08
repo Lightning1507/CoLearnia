@@ -20,7 +20,7 @@ Danh sách/picker cache trong QueryClient theo user, expiresAt và Workspace, d�
 
 Danh sách DM refresh mỗi 15 giây; revoke event và server ACL có hiệu lực độc lập polling. Mở picker có loading, lỗi và phân trang; server vẫn kiểm lại recipient sau khi chọn. Đóng picker hủy request mở đang chờ; response muộn không điều hướng. Tên hiển thị lấy từ danh sách thành viên, không tự tạo danh tính mẫu.
 
-Timeline/composer tái sử dụng của M2, thêm nhánh schema DIRECT cho tin chỉ ảnh/file. File dùng `/workspaces/:workspaceId/direct-conversations/:conversationId/uploads/:uploadId` và `.../files/:fileId/content`; giữ nguyên multipart, receipt upload, hash, hạn STAGED và giới hạn tải. `/health/uploads` kiểm readiness cấu hình; không báo upload sẵn sàng khi provider chưa mở. History/subscribe, bind và download vẫn kiểm cả hai membership. Không tự áp dụng index/validator/kho private từ task UI.
+Timeline/composer tái sử dụng của M2, thêm nhánh schema DIRECT cho tin chỉ ảnh/file. File dùng `/workspaces/:workspaceId/direct-conversations/:conversationId/uploads/:uploadId` và `.../files/:fileId/content`; giữ nguyên multipart, receipt upload, hash, hạn STAGED và giới hạn tải. Composer kiểm `GET /api/v1/workspaces/:workspaceId/direct-conversations/:conversationId/uploads` bằng cookie xác thực, response `Cache-Control: no-store`, `{ data: { ready: boolean }, requestId }`. Capability này chỉ phản ánh preflight kho/scratch/file DIRECT và readiness hội thoại, không đọc hay tiết lộ sự tồn tại của hội thoại trong URL, không cấp quyền tệp. History/subscribe, upload/status, bind và download vẫn kiểm cả hai membership. `/health/` giữ nội bộ, proxy staging tiếp tục trả 404. Không tự áp dụng index/validator/kho private từ task UI.
 
 ## Kiểm tra và vận hành
 

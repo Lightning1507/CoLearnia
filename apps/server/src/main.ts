@@ -192,6 +192,7 @@ const attachmentUpload =
     coordinator: operationCoordinator,
     access: workspaceAccess,
     direct: directAccess,
+    directReady,
     authReady: () => authIndexesReady && workspaceIndexesReady && !stopping,
     poolSize: config.MONGO_MAX_POOL_SIZE,
     env: process.env,

@@ -14,6 +14,12 @@ Ngày 08/12/2026, Windows, Node theo pin repo, pnpm 11.5.2, MongoDB replica set 
 
 ## Giới hạn
 
-Browser gate dùng backend DIRECT thật cho text; fixture này không cấu hình kho upload, UI báo tệp chưa khả dụng. Ảnh/file được nối qua provider DIRECT hiện hành và có unit/provider integration; chưa có bằng chứng browser upload/download với kho private staging. Cần M2 xác nhận cấu hình, validator/index và G09 trên build tích hợp trước kết luận MS2 đầy đủ. Không deploy, seed/reset DB người dùng hoặc đóng task Jira thay người phụ trách.
+Browser gate dùng backend DIRECT thật và storage test trong bộ nhớ cho tệp; chưa có bằng chứng browser upload/download với kho private staging. Cần M2 xác nhận cấu hình, validator/index và G09 trên build tích hợp trước kết luận MS2 đầy đủ. Không deploy, seed/reset DB người dùng hoặc đóng task Jira thay người phụ trách.
 
 Lượt đầu browser/worker gặp thiếu bộ nhớ và timeout khởi động. Chạy một Chromium process với hai browser context độc lập, Vitest một worker khi cần; không giảm assertion hoặc tăng timeout nghiệp vụ để làm xanh.
+
+## Bổ sung theo review ngày 09/12/2026
+
+Đường capability chuyển sang API có auth; không mở `/health` trên Nginx. Unit tái hiện client cũ nhận 404 rồi kiểm đường API mới; runtime kiểm capability đóng trước preflight, khi DIRECT preflight thất bại hoặc hội thoại chưa ready. DB integration kiểm GET không cookie bị 401, ready true/false, đồng thời giữ các ca ACL người thứ ba và thu membership trên thao tác tệp.
+
+Browser chạy Vite proxy với middleware mô phỏng ranh giới staging: `/health/uploads` trả 404, `/api` và socket chuyển tiếp tới backend thật. Với provider tệp bật, input đính kèm mở; chọn tệp qua DOM chạy XHR PUT đến DIRECT, backend spool/hash và ghi storage test; tin gửi kèm tệp xuất hiện ở browser nhận. Đây là phép kiểm hành vi proxy tương đương, không phải chạy Nginx hoặc R2 thật.

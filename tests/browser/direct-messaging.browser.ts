@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import {
@@ -18,7 +19,41 @@ afterEach(disposeFixtures);
 afterAll(closeDatabase);
 it('opens the member picker, exchanges DIRECT messages across browsers and reopens the same conversation', async () => {
   const origin = 'http://127.0.0.1:5297';
-  const f = await setup({ direct: true, text: true, members: true, origin });
+  const scratchRoot = await mkdtemp(join(tmpdir(), 'colearnia-direct-upload-'));
+  const cleanScratch = async () => {
+    const inside =
+      resolve(scratchRoot).startsWith(
+        resolve(tmpdir()) + (process.platform === 'win32' ? '\\' : '/'),
+      ) && scratchRoot.includes('colearnia-direct-upload-');
+    if (!inside) throw new Error('Unexpected upload scratch path');
+    await rm(scratchRoot, { recursive: true, force: true });
+  };
+  const objects = new Map<string, Buffer>();
+  const f = await setup({
+    direct: true,
+    text: true,
+    members: true,
+    origin,
+    meetingImages: {
+      scratchRoot,
+      storage: {
+        async put(key, stream) {
+          const chunks: Buffer[] = [];
+          for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+          objects.set(key, Buffer.concat(chunks));
+        },
+        async delete(key) {
+          objects.delete(key);
+        },
+        async matchesAttachment() {
+          return false;
+        },
+        async readTo(key, output) {
+          output.end(objects.get(key));
+        },
+      },
+    },
+  });
   const peer = await f.signUp('Bạn nhận DM');
   await f.member(peer);
   const require = createRequire(resolve('apps/web/package.json'));
@@ -26,6 +61,8 @@ it('opens the member picker, exchanges DIRECT messages across browsers and reope
     process.execPath,
     [
       join(dirname(require.resolve('vite/package.json')), 'bin/vite.js'),
+      '--config',
+      resolve('apps/web/vite.direct-test.config.ts'),
       '--host',
       '127.0.0.1',
       '--port',
@@ -84,6 +121,20 @@ it('opens the member picker, exchanges DIRECT messages across browsers and reope
     await click(a, 'Bắt đầu trò chuyện riêng');
     await click(a, 'Bạn nhận DM');
     await wait(a, 'Đã kết nối');
+    expect((await fetch(origin + '/health/uploads')).status).toBe(404);
+    await vi.waitFor(async () =>
+      expect(
+        await a.evaluate<boolean>(
+          "!document.querySelector('.direct-panel input[type=file]').disabled",
+        ),
+      ).toBe(true),
+    );
+    // Real DOM change -> XHR -> Vite proxy -> authenticated DIRECT upload service.
+    await a.evaluate(
+      `(() => { const el=document.querySelector('.direct-panel input[type=file]'); const dt=new DataTransfer(); dt.items.add(new File(['DIRECT upload through proxy'], 'direct-proxy.txt', {type:'text/plain'})); el.files=dt.files; el.dispatchEvent(new Event('change',{bubbles:true})); })()`,
+    );
+    await wait(a, 'direct-proxy.txt');
+    await vi.waitFor(() => expect(objects.size).toBe(1));
     const route = await a.evaluate<string>('location.pathname');
     expect(route).toContain('/direct/');
     await type(a, 'DM thử từ người gửi');
@@ -97,6 +148,7 @@ it('opens the member picker, exchanges DIRECT messages across browsers and reope
     );
     await b.evaluate(`location.assign(${JSON.stringify(origin)}+${JSON.stringify(route)})`);
     await wait(b, 'DM thử từ người gửi');
+    await wait(b, 'direct-proxy.txt');
     await wait(b, 'Đã kết nối');
     await type(b, 'DM trả lời');
     await click(b, 'Gửi tin');
@@ -202,5 +254,6 @@ it('opens the member picker, exchanges DIRECT messages across browsers and reope
   } finally {
     for (const browser of browsers) await browser.close();
     vite.kill();
+    await cleanScratch();
   }
 });

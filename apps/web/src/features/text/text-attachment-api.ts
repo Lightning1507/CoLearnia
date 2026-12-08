@@ -71,16 +71,12 @@ export function createTextAttachmentApi(
     },
     async available(signal: AbortSignal) {
       // Readiness is capability only; each DIRECT request still checks both memberships.
-      const response = await fetch(
-        directScope
-          ? new URL('/health/uploads', new URL(base, window.location.href)).href
-          : uploads,
-        {
-          credentials: 'include',
-          cache: 'no-store',
-          signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
-        },
-      );
+      const response = await fetch(uploads, {
+        ...(headers && { headers }),
+        credentials: 'include',
+        cache: 'no-store',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+      });
       const body: unknown = response.ok ? await response.json() : null;
       return Boolean(
         body &&

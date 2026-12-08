@@ -108,3 +108,23 @@ it('downloads DIRECT attachments through its own ACL endpoint', async () => {
     vi.unstubAllGlobals();
   }
 });
+it('checks DIRECT capability through the authenticated API when proxy blocks health', async () => {
+  const path = `/api/v1/workspaces/${'a'.repeat(24)}/direct-conversations/${'b'.repeat(24)}/uploads`;
+  const fetcher = vi.fn<typeof fetch>(async (url) =>
+    String(url).includes('/health/')
+      ? new Response(null, { status: 404 })
+      : Response.json({ data: { ready: true } }),
+  );
+  vi.stubGlobal('fetch', fetcher);
+  try {
+    const api = createTextAttachmentApi('/api/v1', '', 'csrf', undefined, {
+      workspaceId: 'a'.repeat(24),
+      conversationId: 'b'.repeat(24),
+    });
+    expect(await api.available(new AbortController().signal)).toBe(true);
+    expect(fetcher.mock.calls[0]![0]).toBe(path);
+    expect(fetcher.mock.calls[0]![1]).toMatchObject({ credentials: 'include', cache: 'no-store' });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
