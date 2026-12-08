@@ -99,6 +99,13 @@ Invalidation cũ cho intent chưa công bố trả `CONFLICT` nếu publish đã
 Cold invalidation cho frame đã công bố cần xác nhận context đã hết hiệu lực.
 Kết quả chỉ rút đúng ref. Provider phải đối soát các ref còn lại trước khi dọn byte.
 
-Phần này chạy ở mức unit. Bước gọi helper phải dùng trạng thái đọc trong cùng
-transaction hoặc gate với publish. Nối upload/bind/download và adapter thu quyền
-cần resolver intent/source thật của SCRUM-135.
+SCRUM-135 đã bàn giao [resolver intent/source và closer cho reservation LIVE](group-board-intents.md)
+trong PR #214. Consumer FRAME dùng `resolveBoardIntent` với socket và auth từ
+server trước khi cấp quyền upload, rồi kiểm lại sau I/O và trước khi bind hoặc
+publish. Quyết định thu ref vẫn đọc trạng thái đã lưu trong cùng transaction
+hoặc gate với publish.
+
+Các ca policy của SCRUM-111 kiểm quyết định thu ref ở mức unit. Nối provider
+upload/bind/download và adapter thu quyền FRAME, cùng kiểm MongoDB/R2, là phần
+tích hợp tiếp theo. Closer của SCRUM-135 thu reservation LIVE. Cleanup ref hoặc
+byte của FRAME cần provider xử lý theo kết quả đối soát riêng.
