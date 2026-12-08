@@ -15,11 +15,17 @@ RUN pnpm --filter @colearnia/contracts build && pnpm --filter @colearnia/server 
 RUN pnpm --filter @colearnia/server deploy --legacy --prod /out/server
 
 FROM node:26.13.1-bookworm-slim AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates python3 python3-gi gir1.2-gstreamer-1.0 \
+    gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+    gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3001
 WORKDIR /app
 COPY --from=build --chown=node:node /out/server ./
+COPY --chown=node:node scripts/recording-helper.py scripts/recording_capture.py /app/recording/
 RUN mkdir -p /app/storage && chown node:node /app/storage
+RUN install -d -m 0700 -o node -g node /app/storage/recordings
 USER node
 EXPOSE 3001 40000/udp 40000/tcp
 CMD ["node", "dist/main.js"]

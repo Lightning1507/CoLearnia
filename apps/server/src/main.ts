@@ -110,6 +110,11 @@ const status = (): SystemStatus => ({
   name: 'CoLearnia',
   database: database.isConnected() ? 'connected' : 'disconnected',
   media: config.MEDIA_ENABLED ? (media?.isReady() ? 'connected' : 'disconnected') : 'disabled',
+  recording: process.env.RECORDING_RUNTIME_CONFIG_JSON
+    ? mainRuntime?.recordingReady()
+      ? 'connected'
+      : 'disconnected'
+    : 'disabled',
   ready:
     !stopping &&
     sessionBootstrap.isReady() &&
@@ -532,6 +537,11 @@ async function start() {
                   isAuthCurrent: (auth) => !accessRevocations.isSessionDenied(auth),
                   report: (code) => logger.warn({ code }, 'MAIN lifecycle requires reconciliation'),
                 });
+                await mainRuntime.configureRecorder({
+                  env: process.env,
+                  coordinator: operationCoordinator,
+                  finalizerReady: () => attachmentUpload?.recordingReady() ?? false,
+                });
                 mediaRouter.use(mainRuntime.mediaRouter);
                 liveChannelRouter.use(mainRuntime.channelRouter);
                 for (const socket of io.sockets.sockets.values()) mainRuntime.attach(socket);
@@ -568,9 +578,9 @@ async function shutdown() {
   privateAccess?.stop();
   textService?.stop();
   directChat?.stop();
-  const deadline = setTimeout(() => process.exit(1), 10_000).unref();
+  const deadline = setTimeout(() => process.exit(1), 45_000).unref();
   connections.stop();
-  mainRuntime?.close();
+  await mainRuntime?.close();
   media?.close();
   await attachmentUpload?.stop();
   await new Promise<void>((resolve) => io.close(() => resolve()));

@@ -3192,6 +3192,68 @@ export function createMainJoinRegistry(options: {
       });
     },
 
+    async withRecordingSession<T>(
+      sessionId: string,
+      epoch: string,
+      use: (router: MediaTypes.Router) => T,
+    ): Promise<T> {
+      const room = [...rooms.values()].find(
+        (value) => value.state.sessionId === sessionId && value.state.epoch === epoch,
+      );
+      if (!room) throw new MainJoinError('CONFLICT');
+      return options.coordinator.run({ workspaceId: room.state.workspaceId }, async (held) => {
+        usable(room);
+        await refreshPeers(room, held);
+        fencePeers(room, held);
+        usable(room);
+        if (room.state.state !== 'ACTIVE') throw new MainJoinError('CONFLICT');
+        return use(room.router);
+      });
+    },
+
+    // M2 invokes this under the SAME User/Workspace gate when reserving an attempt.
+    async verifyRecordingHost(
+      socketId: string,
+      input: {
+        sessionId: string;
+        epoch: string;
+        callGeneration: number;
+        expectedPolicyRevision: number;
+        actorId: string;
+      },
+      held: CoordinationContext,
+    ) {
+      const owner = ownerships.get(input.actorId);
+      if (
+        !owner ||
+        owner.binding.socketId !== socketId ||
+        !owner.binding.isConnected() ||
+        owner.transfer ||
+        owner.reconnect
+      )
+        throw new MainJoinError('CONFLICT');
+      held.assertHeld({ workspaceId: owner.room.state.workspaceId });
+      const current = await authority(
+        owner.participant.auth,
+        {
+          workspaceId: owner.room.state.workspaceId,
+          channelId: owner.room.state.channelId,
+        },
+        held,
+      );
+      usable(owner.room);
+      const resolved = resolveSessionPolicyContext(policyInput(owner, current));
+      if (
+        !resolved.ok ||
+        resolved.context.sessionId !== input.sessionId ||
+        resolved.context.epoch !== input.epoch ||
+        resolved.context.callGeneration !== input.callGeneration ||
+        resolved.context.policyRevision !== input.expectedPolicyRevision
+      )
+        throw new MainJoinError('CONFLICT');
+      if (resolved.context.role !== 'HOST') throw new MainJoinError('FORBIDDEN');
+    },
+
     async withContext<T>(
       socketId: string,
       input: Omit<LiveContextRequest, 'auth'>,

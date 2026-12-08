@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { access as checkPath, lstat, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { preflightIndexes } from '../lib/database-preflight.js';
+import { preflightRecordingInspector } from '../recording/recording-media.js';
 import {
   createRecordingFinalizationWorker,
   recordingFinalizationIndex,
@@ -182,6 +183,7 @@ export function createUploadRuntime(input: {
   }
   return {
     ready,
+    recordingReady: () => !!recordingWorker && ready(),
     router,
     directRouter,
     recordingRouter,
@@ -236,6 +238,7 @@ export function createUploadRuntime(input: {
               throw new Error('Recording scratch must be separate');
             }
             await checkPath(ffprobe, constants.X_OK);
+            await preflightRecordingInspector(ffprobe);
             recordingWorker = createRecordingFinalizationWorker({
               ...input,
               storage,

@@ -1,5 +1,7 @@
 # Bàn giao bản ghi MAIN giữa M3 và M2 (SCRUM-37)
 
+**Delta runtime SCRUM-123:** [runbook triển khai](../runbooks/main-recording.md). Entry dùng `recording.command` với START/STOP/CANCEL/STATUS; khóa START vẫn là actor/requestId. Pipeline chung SCRUM-122 có nhánh MP4 fragmented streaming qua fd 3 vào writer M2 tuần tự, thay vì cấp đường ghi seekable cho helper. Profile này cần bằng chứng streaming/giải mã/seek riêng; không suy từ kết quả filesink PoC. `stopRecording(identity, revision, inputStoppedAt?)` nhận mốc cut đã xác nhận; handoff giữ mốc đó. Stop ACK chỉ chốt sau input cut và CAS STOPPING, không đợi EOS/READY. Cold recovery thuộc provider recording, chỉ fail capture cũ sau bootstrap session ENDED; `CAPTURE_FAILED` và operation ổn định cho phép worker M2 tiếp tục dọn temp đã đóng. Không xóa output chưa rõ transfer/receipt.
+
 Bản đề xuất để M2, M3 và M1 review cho RECORD-01. M4 xác minh quyền host và quyết định thời điểm cắt đầu vào MAIN. M3 sở hữu attempt và tiến trình ghi. M2 cấp tài nguyên tạm, giữ quota, xác minh byte và là bên duy nhất ghi trạng thái lưu trữ. SCRUM-51 nhận contract này để thử output cố định của M3. [Vòng đời recording](../product/recording.md) · [Proposal M3](../proposals/m3-media.md#631-contract-bàn-giao-video-m3m2-không-phụ-thuộc-nhà-cung-cấp) · [Đề xuất schema](../database/recordings-schema.md)
 
 ## Định danh và thao tác

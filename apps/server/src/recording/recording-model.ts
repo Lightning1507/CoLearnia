@@ -4,6 +4,22 @@ import type { IndexRequirement } from '../lib/database-preflight.js';
 
 export const recordingIndexes: IndexRequirement[] = [
   {
+    collection: 'files',
+    name: 'uq_recording_process_slot',
+    key: { purpose: 1 },
+    unique: true,
+    partialFilterExpression: {
+      purpose: 'RECORDING',
+      'recordingArtifact.temporary.deletedAt': { $type: 'null' },
+    },
+  },
+  { collection: 'recordings', name: 'ix_recording_recovery', key: { state: 1, _id: 1 } },
+  {
+    collection: 'recordings',
+    name: 'ix_recording_session_history',
+    key: { sessionId: 1, epoch: 1, createdAt: -1 },
+  },
+  {
     collection: 'recordings',
     name: 'uq_recording_start',
     key: { sessionId: 1, startedByUserId: 1, startRequestId: 1 },
@@ -81,7 +97,7 @@ export type Recording = {
   commitOperationId?: string;
   transferBucket?: string;
   transferStarted?: boolean;
-  finalizationFailure?: 'INVALID_ARTIFACT';
+  finalizationFailure?: 'INVALID_ARTIFACT' | 'CAPTURE_FAILED';
   readyAt?: Date;
   storedReceipt?: RecordingReceipt;
 };
@@ -110,6 +126,7 @@ export type RecordingFile = {
       byteSize: number | null;
       leaseExpiresAt: Date;
       writerClaimedAt: Date | null;
+      writerClaimId?: string;
       closedAt: Date | null;
       deletedAt: Date | null;
     };

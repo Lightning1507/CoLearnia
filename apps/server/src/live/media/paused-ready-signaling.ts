@@ -866,6 +866,23 @@ export function createPausedReadySignaling({
   }
 
   return {
+    // Internal application recorder only; never serialized into a roster or client packet.
+    // Scope cleanup closes these native producers before granting another audience.
+    recordingSources(sessionId: string, epoch: string) {
+      return [...sources.values()]
+        .filter(
+          (source) =>
+            source.owner.sessionId === sessionId &&
+            source.owner.epoch === epoch &&
+            source.owner.scope.type === 'MAIN' &&
+            source.descriptor.scope.type === 'MAIN' &&
+            !source.native.closed &&
+            !source.native.paused &&
+            source.descriptor.publicationState === 'PUBLISHING' &&
+            !source.publication?.stopped,
+        )
+        .map(({ native, descriptor }) => ({ native, descriptor }));
+    },
     cleanupHostRole(request: SessionCleanupRequest): boolean {
       if (request.target.type !== 'HOST_ROLE' || !('callGeneration' in request)) return false;
       const target = request.target;
