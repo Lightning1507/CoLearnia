@@ -5,6 +5,8 @@ import {
   createRecordingFinalizationWorker,
   recordingFinalizationIndex,
 } from '../recording/recording-finalization-worker.js';
+import { createRecordingPlayback } from '../recording/recording-playback.js';
+import { playbackIndexes } from '../recording/recording-model.js';
 import type { createHttpAuth } from '../auth/http-auth.js';
 import { z } from 'zod';
 import { boardFrameConfigSchema } from '@colearnia/contracts';
@@ -50,6 +52,7 @@ export function createUploadRuntime(input: {
   let validUntil = 0;
   let directFilesReady = false;
   let recordingWorker: ReturnType<typeof createRecordingFinalizationWorker> | undefined;
+  let playbackReady = false;
   let scratchFailure = false;
   let tick: Promise<void> | undefined;
   let framesReady = false;
@@ -166,6 +169,23 @@ export function createUploadRuntime(input: {
       }),
   );
 
+  const recordingRouter =
+    input.env.RECORDING_PLAYBACK_ENABLED === 'true' &&
+    config &&
+    storage &&
+    download &&
+    downloadBudget
+      ? createRecordingPlayback({
+          ...input,
+          register: download.register,
+          ready: () => playbackReady && ready(),
+          bucket: config.r2.bucket,
+          storage,
+          queryMs: config.budget.queryMs,
+          processLimit: downloadBudget.processInFlight,
+        })
+      : undefined;
+
   const directRouter = createUploadRouter(input.httpAuth, () => service, ready, undefined, true);
   directRouter.get(
     '/:workspaceId/direct-conversations/:conversationId/files/:fileId/content',
@@ -204,6 +224,7 @@ export function createUploadRuntime(input: {
     ready,
     router,
     directRouter,
+    recordingRouter,
     bindDirectAttachmentsHeld:
       service &&
       ((...args: Parameters<typeof service.bindDirectAttachmentsHeld>) => {
@@ -286,6 +307,14 @@ export function createUploadRuntime(input: {
             });
           } catch {
             logger.warn('Recording finalization configuration or preflight failed.');
+          }
+        }
+        if (recordingRouter) {
+          try {
+            playbackReady = (await preflightIndexes(input.database.connection, playbackIndexes))
+              .ready;
+          } catch {
+            playbackReady = false;
           }
         }
         if (lifetime.signal.aborted) return;

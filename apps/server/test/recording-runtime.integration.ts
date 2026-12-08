@@ -3,10 +3,16 @@ import {
   recordingFinalizationIndex,
 } from '../src/recording/recording-finalization-worker.js';
 import { InvalidRecordingMediaError } from '../src/recording/recording-media.js';
+import express from 'express';
+import request from 'supertest';
+import { createRecordingPlayback } from '../src/recording/recording-playback.js';
+import { createDownloadRegistry } from '../src/files/download-registry.js';
 import { createRecordingFinalizer } from '../src/recording/recording-finalizer.js';
 import { ObjectStorageError } from '../src/object-storage/r2-storage.js';
+import { once } from 'node:events';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -15,7 +21,11 @@ import { Types } from 'mongoose';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createDatabase } from '../src/lib/database.js';
 import { createOperationCoordinator } from '../src/lib/operation-coordinator.js';
-import { recordingCollections, recordingIndexes } from '../src/recording/recording-model.js';
+import {
+  playbackIndexes,
+  recordingCollections,
+  recordingIndexes,
+} from '../src/recording/recording-model.js';
 import { createRecordingRuntime } from '../src/recording/recording-runtime.js';
 import { testReplicaUri } from './replica-uri.js';
 
@@ -31,7 +41,11 @@ beforeAll(async () => {
   expect(db.databaseName).toBe(name);
   ownsDatabase = true;
   root = await mkdtemp(join(tmpdir(), 'colearnia-recording-'));
-  for (const { collection, key, ...options } of [...recordingIndexes, recordingFinalizationIndex]) {
+  for (const { collection, key, ...options } of [
+    ...recordingIndexes,
+    recordingFinalizationIndex,
+    ...playbackIndexes,
+  ]) {
     await db.collection(collection).createIndex(key, options);
   }
 });
@@ -193,6 +207,172 @@ it('reads back a lost R2 response, checks authorization again and commits a stab
   await expect(readFile(join(root!, attempt.artifactRef))).rejects.toMatchObject({
     code: 'ENOENT',
   });
+  const recording = await recordingCollections(database).recordings.findOne({
+    _id: Types.ObjectId.createFromHexString(attempt.recordingId),
+  });
+  if (!recording?.readyAt) throw new Error('Expected a READY recording');
+  const actor = {
+    userId: id(),
+    authSessionId: id(),
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  const registry = createDownloadRegistry(2, 2);
+  let canReadContent = true;
+  let keepStreamOpen = false;
+  let streamingSignal: AbortSignal | undefined;
+  let reads = 0;
+  const playback = createRecordingPlayback({
+    database,
+    coordinator,
+    bucket: 'recording-fixture',
+    queryMs: 4_000,
+    processLimit: 2,
+    ready: () => true,
+    register: registry.register,
+    httpAuth: {
+      async requireAuth(_req, res, next) {
+        res.locals.auth = {
+          context: actor,
+          user: {
+            id: actor.userId,
+            email: 'fixture@example.test',
+            displayName: 'Fixture',
+            avatarUrl: null,
+          },
+        };
+        next();
+      },
+    },
+    access: {
+      async resolveChannelAccessHeld() {
+        return { channelType: 'LIVE', canReadContent };
+      },
+    },
+    storage: {
+      async readTo(_key, destination, signal, range) {
+        reads++;
+        const bytes = range ? uploaded!.subarray(range.start, range.end + 1) : uploaded!;
+        if (keepStreamOpen) {
+          streamingSignal = signal;
+          await pipeline(
+            Readable.from(
+              (async function* () {
+                yield bytes.subarray(0, 3);
+                await delay(10_000, undefined, { signal });
+                yield bytes.subarray(3);
+              })(),
+            ),
+            destination,
+            { signal },
+          );
+          return;
+        }
+        await pipeline(Readable.from([bytes]), destination, { signal });
+      },
+    },
+  });
+  const app = express().use(playback);
+  const workspaceId = recording.workspaceId.toHexString();
+  const channelId = recording.channelId.toHexString();
+  const path = '/' + workspaceId + '/channels/' + channelId + '/recordings';
+  await request(app)
+    .get(path)
+    .expect(200)
+    .expect(({ body }) => {
+      expect(body.recordings).toMatchObject([{ recordingId: attempt.recordingId }]);
+    });
+  const otherSession = new Types.ObjectId();
+  const sameTimestamp = Array.from({ length: 40 }, (_, index) => ({
+    ...recording,
+    _id: new Types.ObjectId(),
+    fileId: new Types.ObjectId(),
+    sessionId: index < 7 ? otherSession : recording.sessionId,
+    startRequestId: randomUUID(),
+  }));
+  await recordingCollections(database).recordings.insertMany(sameTimestamp);
+  const expectedIds = [recording, ...sameTimestamp]
+    .map((row) => row._id.toHexString())
+    .sort()
+    .reverse();
+  let cursor: string | null = null;
+  for (const offset of [0, 20, 40]) {
+    const page: { body: { recordings: { recordingId: string }[]; cursor: string | null } } =
+      await request(app)
+        .get(path)
+        .query(cursor ? { cursor } : {})
+        .expect(200);
+    expect(page.body.recordings.map((row) => row.recordingId)).toEqual(
+      expectedIds.slice(offset, offset + 20),
+    );
+    cursor = page.body.cursor;
+    if (offset < 40) expect(cursor).toEqual(expect.any(String));
+    else expect(cursor).toBeNull();
+  }
+  const filtered = await request(app)
+    .get(path)
+    .query({ sessionId: otherSession.toHexString() })
+    .expect(200);
+  expect(filtered.body).toEqual({
+    recordings: sameTimestamp
+      .slice(0, 7)
+      .reverse()
+      .map((row) => ({
+        recordingId: row._id.toHexString(),
+        sessionId: otherSession.toHexString(),
+        readyAt: recording.readyAt!.toISOString(),
+      })),
+    cursor: null,
+  });
+
+  const content = path + '/' + attempt.recordingId + '/content';
+  await request(app)
+    .head(content)
+    .set('Range', 'bytes=0-2')
+    .expect(200)
+    .expect('Accept-Ranges', 'bytes')
+    .expect('Content-Length', '20')
+    .expect(({ headers }) => expect(headers['content-range']).toBeUndefined());
+  expect(reads).toBe(0);
+  await request(app)
+    .get(content)
+    .set('Range', 'bytes=0-2')
+    .expect(206)
+    .expect('Content-Range', 'bytes 0-2/20')
+    .expect('Content-Length', '3');
+  await request(app)
+    .get(content)
+    .set('Range', 'bytes=0-2')
+    .set('If-Range', '"stale-version"')
+    .responseType('blob')
+    .expect(200)
+    .expect('Content-Length', '20')
+    .expect(({ headers, body }) => {
+      expect(headers['content-range']).toBeUndefined();
+      expect(body).toEqual(uploaded);
+    });
+
+  keepStreamOpen = true;
+  await using server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected a local HTTP server');
+  const response = await fetch('http://127.0.0.1:' + address.port + content);
+  const reader = response.body!.getReader();
+  try {
+    expect(response.status).toBe(200);
+    expect(await reader.read()).toEqual({
+      value: new Uint8Array(uploaded!.subarray(0, 3)),
+      done: false,
+    });
+    canReadContent = false;
+    await registry.fence({ kind: 'CHANNEL', workspaceId, channelId, userId: actor.userId });
+    expect(streamingSignal?.aborted).toBe(true);
+    await expect(reader.read()).rejects.toThrow();
+    await request(app).get(content).expect(404);
+    expect(reads).toBe(3);
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
 });
 
 it.each(['invalid', 'missing', 'unknown transfer'])(
