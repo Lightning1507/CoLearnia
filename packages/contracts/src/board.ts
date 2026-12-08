@@ -77,6 +77,7 @@ export const boardFrameInvalidationSchema = z.discriminatedUnion('target', [
       'SOURCE_CHANGED',
       'SOURCE_ENDED',
       'INTENT_EXPIRED',
+      'CANCELLED',
     ]),
   }),
   invalidation.extend({

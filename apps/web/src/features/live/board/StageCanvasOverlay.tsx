@@ -57,7 +57,10 @@ export function StageCanvasOverlay({
   }, [video, stream, hasBoard]);
 
   const ready = Boolean(stream && readyStream === stream);
-  if (board) return <MainBoardDrawingLayer rect={rect} ready={ready} {...board} />;
+  if (board)
+    return (
+      <MainBoardDrawingLayer rect={rect} ready={ready} video={video} stream={stream} {...board} />
+    );
 
   return ready ? (
     <LocalDrawingLayer rect={rect} />

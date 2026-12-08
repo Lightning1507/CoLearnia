@@ -63,6 +63,9 @@ cancel không hủy intent mới. Pending UI ghi giữ chỗ và hình vẫn tr�
 Begin **không tạo frameId, file, upload, bind, FROZEN hoặc resume**. Frame pipeline
 thuộc SCRUM-136. Nguồn/video/audio tiếp tục thuộc call runtime.
 
+Consumer SCRUM-136 nay nối [provider FRAME DISCUSSION](discussion-frames.md)
+sau BEGIN. API/UI, cấu hình, ref journal, recheck và giới hạn nghiệm thu ở nguồn này.
+
 Lỗi: FORBIDDEN cho sai actor/scope/ownership; CONFLICT cho stale stamp/version,
 reservation đang bận hoặc intent terminal; SOURCE_CHANGED khi nguồn/context
 không còn khớp; DEPENDENCY_UNAVAILABLE khi cấu hình/provider chưa bật;

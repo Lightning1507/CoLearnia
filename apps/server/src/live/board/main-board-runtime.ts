@@ -7,12 +7,18 @@ import type {
   BoardIntentConfig,
   BoardIntentResolve,
   BoardIntentAck,
+  BoardFrozenFrame,
+  BoardFrameRequest,
+  BoardFrameCommit,
+  BoardFrameResume,
+  BoardIntent,
 } from '@colearnia/contracts';
 import {
   mainBoardLimits,
   mainBoardContextSchema,
   sameSessionScope,
   groupBoardConfigSchema,
+  boardFrameContextSchema,
 } from '@colearnia/contracts';
 import { createFreezeIntents } from './freeze-intents.js';
 import type {
@@ -27,6 +33,9 @@ import type {
 
 type Receipt = { fingerprint: string; sequence: number; version: number };
 type Board = {
+  frame?: BoardFrozenFrame;
+  framePublishedAt?: string;
+  frameRetiring?: boolean;
   context: MainBoardContext;
   sequence: number;
   version: number;
@@ -43,7 +52,8 @@ type ResolvedBoard = {
 };
 type Result = { ack: MainBoardAck; event?: MainBoardEvent; preview?: MainBoardPreview };
 
-function sameSource(a: MainBoardSource, b: MainBoardSource): boolean {
+function sameSource(a: MainBoardSource | undefined, b: MainBoardSource | undefined): boolean {
+  if (!a || !b) return false;
   return (
     a.sourceId === b.sourceId &&
     a.sourceGeneration === b.sourceGeneration &&
@@ -87,6 +97,34 @@ export function createMainBoardRuntime({
   const keyOf = (sessionId: string, epoch: string, scope: LiveContext['scope']) =>
     `${sessionId}:${epoch}:${scope.type === 'MAIN' ? 'MAIN' : scope.groupId}`;
 
+  const frameBoard = (input: BoardFrameRequest, resolved: ResolvedBoard) => {
+    const { context, phase } = resolved;
+    if (!enabled || !groupConfig) throw new Error('DEPENDENCY_UNAVAILABLE');
+    if (context.scope.type !== 'GROUP' || context.scope.mode !== 'DISCUSSION')
+      throw new Error('FORBIDDEN');
+    if (
+      phase !== 'GUIDANCE' ||
+      input.sessionId !== context.sessionId ||
+      input.epoch !== context.epoch ||
+      input.callGeneration !== context.callGeneration ||
+      input.audienceEpoch !== context.audienceEpoch ||
+      input.expectedPolicyRevision !== context.policyRevision ||
+      !sameSessionScope(input.payload.board.scope, context.scope)
+    )
+      throw new Error('CONFLICT');
+    const board = boards.get(keyOf(context.sessionId, context.epoch, context.scope));
+    if (!board || !sameBoard(board.context, input.payload.board)) throw new Error('CONFLICT');
+    return board;
+  };
+  const frameEvent = (board: Board): MainBoardEvent => ({
+    kind: 'FRAME',
+    context: boardFrameContextSchema.parse(board.context),
+    version: board.version,
+    sequence: board.sequence,
+    serverTime: board.framePublishedAt ?? new Date(wallClock()).toISOString(),
+    frame: board.frame ?? null,
+  });
+
   return {
     // Composition must call this synchronously inside registry.withContext.
     // The supplied source comes from the media runtime, never from the command.
@@ -125,7 +163,8 @@ export function createMainBoardRuntime({
         if (
           kind === 'CLEAR' &&
           context.role !== 'HOST' &&
-          resolved.sourceOwnerId !== context.participantId
+          (boards.get(keyOf(context.sessionId, context.epoch, context.scope))?.frame
+            ?.ownerParticipantId ?? resolved.sourceOwnerId) !== context.participantId
         )
           return fail('FORBIDDEN');
       }
@@ -139,14 +178,14 @@ export function createMainBoardRuntime({
 
       const key = keyOf(context.sessionId, context.epoch, context.scope);
       let board = boards.get(key);
-      if (board && (!source || !sameSource(board.context.source, source))) {
+      if (board && !board.frame && (!source || !sameSource(board.context.source, source))) {
         intents.retire(board.context, source ? 'SOURCE_CHANGED' : 'SOURCE_ENDED');
         boards.delete(key);
         board = undefined;
       }
       if (
-        !source ||
-        !sameSource(source, 'board' in payload ? payload.board.source : payload.source)
+        !board?.frame &&
+        (!source || !sameSource(source, 'board' in payload ? payload.board.source : payload.source))
       )
         return fail('SOURCE_CHANGED');
 
@@ -162,8 +201,8 @@ export function createMainBoardRuntime({
                   ? { type: 'MAIN' }
                   : { type: 'GROUP', groupId: context.scope.groupId, mode: context.scope.mode },
               boardId: randomUUID(),
-              contextVersion: source.sourceRevision,
-              source,
+              contextVersion: source!.sourceRevision,
+              source: source!,
             }),
             version: 0,
             sequence: 0,
@@ -186,12 +225,14 @@ export function createMainBoardRuntime({
               strokes: [...board.strokes.values()].map(({ stroke }) => stroke),
               ...(context.scope.type === 'GROUP' && {
                 intent: intents.current(board.context.boardId),
+                frame: board.frame ?? null,
               }),
             },
           },
         };
       }
       if (!board || !sameBoard(board.context, command.payload.board)) return fail('CONFLICT');
+      if (board.frameRetiring) return fail('CONFLICT');
 
       if (kind === 'PREVIEW') {
         const time = now();
@@ -245,7 +286,9 @@ export function createMainBoardRuntime({
             ...command.payload.stroke,
             id: randomUUID(),
             authorId: context.participantId,
+            ...(board.frame && { frameId: board.frame.frameId }),
             ...(context.scope.type === 'GROUP' &&
+              !board.frame &&
               groupConfig && {
                 expiresAt: new Date(wallClock() + groupConfig.liveStrokeTtlMs).toISOString(),
               }),
@@ -295,6 +338,7 @@ export function createMainBoardRuntime({
     // A late callback for an old publication cannot delete its replacement.
     sourceChanged(sessionId: string, epoch: string, source: MainBoardSource): void {
       for (const [key, board] of boards) {
+        if (board.frame) continue;
         if (
           board.context.sessionId !== sessionId ||
           board.context.epoch !== epoch ||
@@ -308,6 +352,7 @@ export function createMainBoardRuntime({
     },
     endSource(sessionId: string, epoch: string, source: MainBoardSource): void {
       for (const [key, board] of boards) {
+        if (board.frame) continue;
         if (
           board.context.sessionId !== sessionId ||
           board.context.epoch !== epoch ||
@@ -358,6 +403,7 @@ export function createMainBoardRuntime({
       )
         return fail('CONFLICT');
       const previous = intents.current(board.context.boardId);
+      if (board.frame) return fail('CONFLICT');
       const ack = intents.execute(command, context, board.version);
       const current = intents.current(board.context.boardId);
       if ('data' in ack && previous?.intentId !== current?.intentId) {
@@ -394,6 +440,75 @@ export function createMainBoardRuntime({
       )
         return { ok: false as const, errorCode: 'CONFLICT' as const };
       return intents.resolve(input, context);
+    },
+    validateFrame(input: BoardFrameRequest, resolved: ResolvedBoard) {
+      const board = frameBoard(input, resolved);
+      return { frame: board.frame, version: board.version };
+    },
+    validateFrameCommit(input: BoardFrameCommit, resolved: ResolvedBoard): BoardIntent | undefined {
+      const board = frameBoard(input, resolved);
+      if (board.frame) {
+        if (board.frame.fileId === input.fileId && board.frame.intentId === input.intentId) return;
+        throw new Error('CONFLICT');
+      }
+      if (!sameSource(board.context.source, resolved.source)) throw new Error('SOURCE_CHANGED');
+      const intent = intents.current(board.context.boardId);
+      if (!intent || intent.intentId !== input.intentId || input.baseVersion !== board.version)
+        throw new Error('CONFLICT');
+      if (
+        intent.owner.participantId !== resolved.context.participantId ||
+        intent.owner.callGeneration !== resolved.context.callGeneration ||
+        intent.owner.audienceEpoch !== resolved.context.audienceEpoch
+      )
+        throw new Error('FORBIDDEN');
+      return intent;
+    },
+    publishFrame(input: BoardFrameCommit, resolved: ResolvedBoard, frame: BoardFrozenFrame) {
+      const intent = this.validateFrameCommit(input, resolved);
+      const board = frameBoard(input, resolved);
+      if (intent) {
+        if (board.version >= Number.MAX_SAFE_INTEGER - 1) throw new Error('SERVER_BUSY');
+        intents.retire(board.context, 'CANCELLED');
+        board.frame = frame;
+        board.framePublishedAt = new Date(wallClock()).toISOString();
+        board.strokes.clear();
+        board.bytes = 0;
+        board.receipts.clear();
+        board.version++;
+        board.sequence++;
+      }
+      return frameEvent(board);
+    },
+    resumeFrame(input: BoardFrameResume, resolved: ResolvedBoard) {
+      const board = frameBoard(input, resolved);
+      // Exact frame identity prevents a delayed retry from resuming a replacement.
+      if (
+        !board.frame ||
+        board.frame.frameId !== input.frameId ||
+        input.baseVersion !== board.version
+      )
+        throw new Error('CONFLICT');
+      const frame = board.frame;
+      delete board.frame;
+      delete board.framePublishedAt;
+      intents.retire(board.context, 'CANCELLED');
+      board.strokes.clear();
+      board.bytes = 0;
+      board.receipts.clear();
+      board.version++;
+      board.sequence++;
+      const event = frameEvent(board);
+      // Next snapshot creates a context for the current source (or shows no source).
+      boards.delete(
+        keyOf(resolved.context.sessionId, resolved.context.epoch, resolved.context.scope),
+      );
+      return { frame, event };
+    },
+    beginFrameResume(input: BoardFrameResume, resolved: ResolvedBoard) {
+      const board = frameBoard(input, resolved);
+      if (board.frame?.frameId !== input.frameId || input.baseVersion !== board.version)
+        throw new Error('CONFLICT');
+      board.frameRetiring = true;
     },
     sweep() {
       intents.sweep();

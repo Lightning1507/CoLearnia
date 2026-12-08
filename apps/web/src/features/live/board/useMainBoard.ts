@@ -17,8 +17,11 @@ import type {
 } from '@colearnia/contracts';
 import { boardTime, observeBoardTime } from './boardClock';
 import type { BoardClock } from './boardClock';
+import type { BoardFrameApi, FrameRequest } from './boardFrameApi';
+import type { BoardFrameCaptureLimits } from './captureBoardFrame';
 
 export type MainBoardTransport = {
+  frames?: BoardFrameApi;
   requestBoard(input: MainBoardCommand, signal: AbortSignal): Promise<unknown>;
   subscribeBoard(listener: (packet: unknown) => void): () => void;
   requestFreeze?(input: BoardIntentCommand, signal: AbortSignal): Promise<unknown>;
@@ -28,9 +31,11 @@ type Snapshot = Extract<Extract<MainBoardAck, { data: unknown }>['data'], { kind
 type Preview = Extract<MainBoardDelivery['board'], { kind: 'PREVIEW' }>;
 type Brush = Pick<MainBoardStroke, 'color' | 'width' | 'points'>;
 type State = {
+  frameUrl?: string | undefined;
+  frameError?: boolean;
   clock?: BoardClock | undefined;
   bindingKey?: string;
-  snapshot?: Snapshot;
+  snapshot?: Snapshot | undefined;
   preview?: Preview | undefined;
   status?: string | undefined;
   busy?: boolean;
@@ -42,13 +47,20 @@ type Operations = {
   clear(): void;
   begin(): void;
   cancel(): void;
+  resume(): void;
+  reloadFrame(): void;
 };
 
 export function useMainBoard(
   transport: MainBoardTransport,
-  source: MainBoardSource,
+  source: MainBoardSource | undefined,
   projection: SessionProjection,
   canDraw: boolean,
+  capture?: (
+    limits: BoardFrameCaptureLimits,
+    signal: AbortSignal,
+    isCurrent: () => boolean,
+  ) => Promise<{ blob: Blob }>,
 ) {
   const {
     sessionId,
@@ -56,8 +68,8 @@ export function useMainBoard(
     policyRevision,
     viewer: { callGeneration, audienceEpoch },
   } = projection;
-  const { sourceId, sourceGeneration, sourceRevision } = source;
-  const sourceScopeKey = JSON.stringify(source.scope);
+  const { sourceId, sourceGeneration, sourceRevision } = source ?? {};
+  const sourceScopeKey = JSON.stringify(source?.scope);
   const boardScopeKey = JSON.stringify(
     projection.viewer.scope.type === 'MAIN'
       ? { type: 'MAIN' }
@@ -68,10 +80,9 @@ export function useMainBoard(
     epoch,
     callGeneration,
     audienceEpoch,
-    sourceId,
-    sourceGeneration,
-    sourceRevision,
-    sourceScopeKey,
+    ...(projection.viewer.scope.type === 'GROUP'
+      ? []
+      : [sourceId, sourceGeneration, sourceRevision, sourceScopeKey]),
     boardScopeKey,
     canDraw,
   ]);
@@ -79,6 +90,12 @@ export function useMainBoard(
   const actions = useRef<Operations | undefined>(undefined);
   const refreshSnapshot = useRef<(() => void) | undefined>(undefined);
   const revision = useRef(policyRevision);
+  const liveSource = useRef(source);
+  const captureFrame = useRef(capture);
+  useLayoutEffect(() => {
+    liveSource.current = source;
+    captureFrame.current = capture;
+  }, [source, capture]);
   useLayoutEffect(() => {
     revision.current = policyRevision;
   }, [policyRevision]);
@@ -102,12 +119,7 @@ export function useMainBoard(
       audienceEpoch,
       expectedPolicyRevision: revision.current,
     });
-    const source: MainBoardSource = {
-      sourceId,
-      sourceGeneration,
-      sourceRevision,
-      scope: JSON.parse(sourceScopeKey) as MainBoardSource['scope'],
-    };
+    const source = liveSource.current;
     const apply = (update: State) => {
       view = { ...view, ...update };
       if (!signal.aborted) setState({ ...view, bindingKey });
@@ -116,10 +128,45 @@ export function useMainBoard(
       context.sessionId === sessionId &&
       context.epoch === epoch &&
       sameSessionScope(context.scope, scope) &&
-      sameSessionScope(context.source.scope, source.scope) &&
-      context.source.sourceId === sourceId &&
-      context.source.sourceGeneration === sourceGeneration &&
-      context.source.sourceRevision === sourceRevision;
+      (scope.type === 'GROUP' ||
+        (source &&
+          sameSessionScope(context.source.scope, source.scope) &&
+          context.source.sourceId === source.sourceId &&
+          context.source.sourceGeneration === source.sourceGeneration &&
+          context.source.sourceRevision === source.sourceRevision));
+    let frameUrl: string | undefined;
+    let frameLoad: AbortController | undefined;
+    const frameRequest = (): FrameRequest => ({
+      ...stamp(),
+      payload: { board: boardFrameContextSchema.parse(view.snapshot!.context) },
+    });
+    async function loadFrame() {
+      frameLoad?.abort();
+      if (frameUrl) URL.revokeObjectURL(frameUrl);
+      frameUrl = undefined;
+      apply({ frameUrl: undefined, frameError: false });
+      const frame = view.snapshot?.frame;
+      if (!frame || !transport.frames) return;
+      const loading = new AbortController();
+      frameLoad = loading;
+      try {
+        const blob = await transport.frames.download(
+          frame.fileId,
+          frameRequest(),
+          AbortSignal.any([signal, loading.signal]),
+        );
+        if (
+          signal.aborted ||
+          loading.signal.aborted ||
+          view.snapshot?.frame?.frameId !== frame.frameId
+        )
+          return;
+        frameUrl = URL.createObjectURL(blob);
+        apply({ frameUrl });
+      } catch {
+        if (!signal.aborted && !loading.signal.aborted) apply({ frameError: true });
+      }
+    }
     function scheduleIntentExpiry() {
       clearTimeout(expiryTimer);
       const intent = view.snapshot?.intent;
@@ -139,7 +186,11 @@ export function useMainBoard(
       try {
         for (let attempt = 0; attempt < 4; attempt++) {
           signal.throwIfAborted();
-          const input = { ...stamp(), kind: 'SNAPSHOT' as const, payload: { source, scope } };
+          const input = {
+            ...stamp(),
+            kind: 'SNAPSHOT' as const,
+            payload: { source: liveSource.current, scope },
+          };
           const raw = await transport.requestBoard(input, signal);
           const receivedAt = performance.now();
           const ack = mainBoardAckSchema.parse(raw);
@@ -176,6 +227,7 @@ export function useMainBoard(
             current.sequence > ack.data.sequence
           )
             return true;
+          const oldFrame = view.snapshot?.frame?.frameId;
           apply({
             snapshot: ack.data,
             clock: observeBoardTime(view.clock, ack.data.serverTime, receivedAt),
@@ -183,6 +235,7 @@ export function useMainBoard(
             status: undefined,
           });
           scheduleIntentExpiry();
+          if (oldFrame !== view.snapshot?.frame?.frameId) void loadFrame();
           return true;
         }
         timedOut = true;
@@ -215,6 +268,38 @@ export function useMainBoard(
       )
         return;
       const current = view.snapshot;
+      if (event.kind === 'FRAME') {
+        wanted = Math.max(wanted, event.sequence);
+        if (
+          current &&
+          event.context.boardId === current.context.boardId &&
+          event.sequence <= current.sequence
+        )
+          return;
+        // Publication/resume resets the stroke context. Snapshot is the source
+        // of truth even when this state event skips one or more ink events.
+        if (current && event.frame) {
+          apply({
+            snapshot: {
+              ...current,
+              frame: event.frame,
+              intent: null,
+              strokes: [],
+              context: event.context,
+              sequence: event.sequence,
+              version: event.version,
+            },
+            preview: undefined,
+          });
+          void loadFrame();
+        }
+        if (!event.frame) {
+          apply({ snapshot: undefined });
+          void loadFrame();
+        }
+        void resync();
+        return;
+      }
       if (event.kind === 'PREVIEW') {
         if (event.context.boardId !== current?.context.boardId) return;
         clearTimeout(previewTimer);
@@ -356,8 +441,54 @@ export function useMainBoard(
                 ? 'Đã giữ chỗ; hình vẫn đang trực tiếp.'
                 : 'Đã hủy giữ chỗ.',
           });
+        if (
+          'data' in ack &&
+          ack.data.kind === 'BEGIN' &&
+          transport.frames &&
+          captureFrame.current
+        ) {
+          const intent = ack.data.intent;
+          await readSnapshot();
+          if (view.snapshot?.intent?.intentId !== intent.intentId) throw new Error('CONFLICT');
+          const request = frameRequest();
+          const baseVersion = view.snapshot.version;
+          const current = () =>
+            !signal.aborted &&
+            view.snapshot?.intent?.intentId === intent.intentId &&
+            view.snapshot.version === baseVersion;
+          apply({ status: 'Đang chụp hình của nhóm…' });
+          const prepared = await transport.frames.prepare({ ...request, intent }, signal);
+          const captured = await captureFrame.current(
+            { ...prepared.limits, mimeType: 'image/png', encodeTimeoutMs: 5000 },
+            signal,
+            current,
+          );
+          if (!current()) throw new Error('CONFLICT');
+          apply({ status: 'Đang tải frame riêng tư…' });
+          await transport.frames.upload(prepared.fileId, request, captured.blob, signal);
+          if (!current()) throw new Error('CONFLICT');
+          apply({ status: 'Đang xác nhận tạm dừng hình…' });
+          const event = await transport.frames.commit(
+            {
+              ...request,
+              requestId: crypto.randomUUID(),
+              fileId: prepared.fileId,
+              intentId: intent.intentId,
+              baseVersion,
+            },
+            signal,
+          );
+          receive({
+            callGeneration,
+            audienceEpoch,
+            policyRevision: revision.current,
+            board: event,
+          });
+          apply({ status: 'Đã tạm dừng hình của nhóm. Âm thanh vẫn trực tiếp.' });
+        }
       } catch {
-        if (!signal.aborted) apply({ status: 'Chưa xác định kết quả giữ chỗ. Đang đồng bộ lại.' });
+        if (!signal.aborted)
+          apply({ status: 'Chưa xác định kết quả tạm dừng hình. Đang đồng bộ lại.' });
       } finally {
         if (!signal.aborted) {
           apply({ busy: false });
@@ -371,6 +502,28 @@ export function useMainBoard(
       clear: () => void mutate('CLEAR'),
       begin: () => void freeze('BEGIN'),
       cancel: () => void freeze('CANCEL'),
+      reloadFrame: () => void loadFrame(),
+      resume: () => {
+        const frame = view.snapshot?.frame;
+        if (!frame || !transport.frames || view.busy || signal.aborted) return;
+        const request = {
+          ...frameRequest(),
+          frameId: frame.frameId,
+          baseVersion: view.snapshot!.version,
+        };
+        apply({ busy: true, status: 'Đang trở lại hình trực tiếp…' });
+        void transport.frames
+          .resume(request, signal)
+          .catch(() => {
+            if (!signal.aborted) apply({ status: 'Chưa xác định kết quả. Đang đồng bộ lại.' });
+          })
+          .finally(() => {
+            if (!signal.aborted) {
+              apply({ busy: false });
+              resync();
+            }
+          });
+      },
       preview(stroke) {
         if (
           !canDraw ||
@@ -402,6 +555,8 @@ export function useMainBoard(
     const refresh = setInterval(resync, 15000);
     return () => {
       controller.abort();
+      frameLoad?.abort();
+      if (frameUrl) URL.revokeObjectURL(frameUrl);
       actions.current = undefined;
       refreshSnapshot.current = undefined;
       unsubscribe();
@@ -416,14 +571,11 @@ export function useMainBoard(
     epoch,
     callGeneration,
     audienceEpoch,
-    sourceId,
-    sourceGeneration,
-    sourceRevision,
-    sourceScopeKey,
     boardScopeKey,
     canDraw,
     bindingKey,
   ]);
   useEffect(() => refreshSnapshot.current?.(), [policyRevision]);
+  useEffect(() => refreshSnapshot.current?.(), [sourceId, sourceGeneration, sourceRevision]);
   return { state: state.bindingKey === bindingKey ? state : {}, actions };
 }

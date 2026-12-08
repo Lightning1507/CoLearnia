@@ -42,11 +42,14 @@ import type { createMediaRuntime } from './media/runtime.js';
 import type { AccessRevocationBarrier } from '../workspaces/access-revocation.js';
 import { createMainSocketPort } from './main-socket-port.js';
 import { createMainBoardRuntime } from './board/main-board-runtime.js';
-import { createMainBoardSignaling } from './board/main-board-signaling.js';
+import { createMainBoardSignaling, resolveBoardSource } from './board/main-board-signaling.js';
 import { createFreezeIntentSignaling } from './board/freeze-intent-signaling.js';
 import { createMeetingChatAdmission } from '../messaging/meeting-chat-admission.js';
 import type { ResolveMeetingFile } from '../files/meeting-file-context.js';
 import { UploadError } from '../files/upload-error.js';
+import { createBoardFrameRouter } from '../files/board-frame-router.js';
+import type { BoardFrameGate } from '../files/board-frame-router.js';
+import type { createBoardFrameService } from '../files/board-frame-service.js';
 import type { MeetingImageBinder } from '../messaging/meeting-send.js';
 import { createMeetingSend } from '../messaging/meeting-send.js';
 import { createMeetingHistory } from '../messaging/meeting-history.js';
@@ -70,6 +73,7 @@ export function createMainRuntime(options: {
   media: Awaited<ReturnType<typeof createMediaRuntime>>;
   bindMeetingImage?: MeetingImageBinder;
   closeRuntimeDownloads?(request: SessionCleanupRequest): Promise<void>;
+  frames?: ReturnType<typeof createBoardFrameService> | undefined;
   createRegistry(input: RegistryOptions): Registry;
   isReady(): boolean;
   isAuthCurrent(auth: AuthenticatedContext): boolean;
@@ -177,6 +181,16 @@ export function createMainRuntime(options: {
         closeBoardArtifacts(request),
         options.closeRuntimeDownloads?.(request),
       ]);
+      if (options.frames && verified.outcome.permissionRevoked) {
+        return {
+          ...verified,
+          outcome: {
+            ...verified.outcome,
+            cleanupPending:
+              verified.outcome.cleanupPending || (await options.frames.cleanupPending(request)),
+          },
+        };
+      }
       return verified;
     },
   };
@@ -293,6 +307,54 @@ export function createMainRuntime(options: {
   });
   const channelRouter = createMainTicketRouter(options.httpAuth, options.database, registry, ready);
   const mediaRouter = Router();
+  const frameGate: BoardFrameGate = async (input, actor, work) =>
+    await withContext(
+      input.socketId,
+      input,
+      async (result, _, policy, share, peers) => {
+        if (!result.ok || !policy || !share || !peers) throw new UploadError('CONFLICT');
+        const context = result.context;
+        const socket = rawSockets.get(input.socketId);
+        if (
+          !socket?.connected ||
+          !options.isAuthCurrent(actor) ||
+          context.auth.userId !== actor.userId ||
+          context.auth.authSessionId !== actor.authSessionId ||
+          Date.parse(actor.expiresAt) <= Date.now()
+        )
+          throw new UploadError('FORBIDDEN');
+        const refresh = () => ({
+          context,
+          phase: policy.session.phase,
+          ...resolveBoardSource(sources, context, policy, share),
+        });
+        return work({
+          context,
+          board,
+          resolved: refresh(),
+          refresh,
+          publish(event) {
+            for (const peer of peers())
+              publishBoard(peer.socketId, peer.context.auth, {
+                callGeneration: peer.context.callGeneration,
+                audienceEpoch: peer.context.audienceEpoch,
+                policyRevision: peer.context.policyRevision,
+                board: event,
+              });
+          },
+        });
+      },
+      'BOUNDED_MEETING_WRITE',
+    );
+  if (options.frames)
+    mediaRouter.use(
+      '/board',
+      createBoardFrameRouter({
+        auth: options.httpAuth,
+        service: options.frames,
+        gate: frameGate,
+      }),
+    );
   mediaRouter.use((_req, res, next) => {
     if (!ready()) {
       res.status(503).json({

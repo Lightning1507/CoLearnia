@@ -173,6 +173,7 @@ export function createMeetingArtifactSweeper(input: {
         .find(
           {
             purpose: 'FRAME',
+            boardFrame: { $exists: false },
             storageBucket: input.bucket,
             state: { $in: ['STAGED', 'READY', 'DELETE_PENDING'] },
             cleanupAfter: { $gte: new Date(0), $lte: now },

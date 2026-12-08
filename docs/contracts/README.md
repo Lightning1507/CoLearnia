@@ -163,7 +163,11 @@ Thống nhất cách đếm code point cho giới hạn text/tên giữa contrac
 
 ## Board: thay đổi nghiệp vụ 02/11/2026
 
-Theo [board](../product/board-collaboration.md), MAIN chỉ overlay LIVE do host hiện hành ở MAIN/hướng dẫn vẽ; deny freeze/resume và file FRAME MAIN cho mọi actor. Nhóm giữ freeze/vẽ/resume theo nguồn riêng. Contract nét phải phân biệt nét thường và nét tự biến mất tại MAIN, gắn author/context/source revision; thời gian/fade chưa chốt. Đổi/dừng nguồn MAIN dọn overlay, đổi host thu quyền cũ và kiểm lại mọi mutation đang chờ. [Port FRAME và invalidation](board-frame-port.md) cung cấp DTO review cho M2/M4. [Runtime và wire contract nét thường tại MAIN (SCRUM-134)](main-board-runtime.md) mô tả command, ACK, snapshot và vòng đời. Provider FRAME thuộc task tích hợp nhóm tiếp theo.
+[Provider và HTTP FRAME DISCUSSION — SCRUM-136](discussion-frames.md) bổ sung
+upload/bind/download, FROZEN/resume và lifecycle; xem evidence để phân biệt code
+đã nối với acceptance R2/crash còn cần kiểm.
+
+Theo [board](../product/board-collaboration.md), MAIN chỉ overlay LIVE do host hiện hành ở MAIN/hướng dẫn vẽ; deny freeze/resume và file FRAME MAIN cho mọi actor. Nhóm giữ freeze/vẽ/resume theo nguồn riêng. Contract nét phải phân biệt nét thường và nét tự biến mất tại MAIN, gắn author/context/source revision; thời gian/fade chưa chốt. Đổi/dừng nguồn MAIN dọn overlay, đổi host thu quyền cũ và kiểm lại mọi mutation đang chờ. [Port FRAME và invalidation](board-frame-port.md) cung cấp DTO review cho M2/M4. [Runtime và wire contract nét thường tại MAIN (SCRUM-134)](main-board-runtime.md) mô tả command, ACK, snapshot và vòng đời. Provider FRAME DISCUSSION được mô tả ở contract SCRUM-136 phía trên; xem evidence trước khi nghiệm thu.
 
 ## Ràng buộc nhóm cập nhật ngày 02/11/2026
 

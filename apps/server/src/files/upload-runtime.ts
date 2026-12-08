@@ -1,13 +1,20 @@
 import { constants } from 'node:fs';
 import { access as checkPath, lstat, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
-import { preflightIndexes } from '../lib/database-preflight.js';
 import {
   createRecordingFinalizationWorker,
   recordingFinalizationIndex,
 } from '../recording/recording-finalization-worker.js';
 import type { createHttpAuth } from '../auth/http-auth.js';
 import { z } from 'zod';
+import { boardFrameConfigSchema } from '@colearnia/contracts';
+import {
+  createBoardFrameService,
+  boardFrameIndexes,
+  boardFrameFileValidator,
+} from './board-frame-service.js';
+import { isDeepStrictEqual } from 'node:util';
+import { preflightIndexes } from '../lib/database-preflight.js';
 import { authFailure } from '../auth/http-auth.js';
 import { createAttachmentDownload } from './download-router.js';
 import { logger } from '../lib/logger.js';
@@ -45,6 +52,7 @@ export function createUploadRuntime(input: {
   let recordingWorker: ReturnType<typeof createRecordingFinalizationWorker> | undefined;
   let scratchFailure = false;
   let tick: Promise<void> | undefined;
+  let framesReady = false;
   let timer: NodeJS.Timeout | undefined;
   let recordingTimer: NodeJS.Timeout | undefined;
   let recordingTick: Promise<void> | undefined;
@@ -73,6 +81,36 @@ export function createUploadRuntime(input: {
         scratchFailure = true;
         logger.warn('Attachment scratch cleanup failed. Admission is closed.');
       },
+    });
+  const frameConfig = (() => {
+    if (!input.env.BOARD_FRAME_CONFIG_JSON) return;
+    try {
+      const frame = boardFrameConfigSchema.parse(JSON.parse(input.env.BOARD_FRAME_CONFIG_JSON));
+      const downloadSlots = z
+        .object({ processInFlight: z.number().int().min(1).max(8) })
+        .parse(JSON.parse(input.env.ATTACHMENT_DOWNLOAD_BUDGET_JSON ?? '')).processInFlight;
+      if (
+        !config ||
+        frame.maxBytes * frame.processInFlight > config.budget.processBytes ||
+        frame.processInFlight + config.budget.processInFlight + downloadSlots + 1 >= input.poolSize
+      )
+        throw new Error('Insufficient FRAME pool budget');
+      return frame;
+    } catch {
+      logger.warn('Board FRAME configuration is invalid; admission remains closed.');
+    }
+  })();
+  const frames =
+    config &&
+    storage &&
+    frameConfig &&
+    createBoardFrameService({
+      ...input,
+      storage,
+      config: frameConfig,
+      bucket: config.r2.bucket,
+      budget: config.budget,
+      ready: () => framesReady && ready(),
     });
   const meetingArtifacts =
     config &&
@@ -159,8 +197,10 @@ export function createUploadRuntime(input: {
     if (!ready()) return;
     await service?.sweep().catch(() => logger.warn('Attachment cleanup could not run.'));
     await meetingArtifacts?.sweep(new Date());
+    await frames?.sweep().catch(() => logger.warn('A board FRAME still requires byte cleanup.'));
   }
   return {
+    frames,
     ready,
     router,
     directRouter,
@@ -176,9 +216,10 @@ export function createUploadRuntime(input: {
     async closeRuntimeDownloads(request: SessionCleanupRequest) {
       service?.closeMeetingUploads(request);
       await download?.closeSessionResources(request);
+      await frames?.closeSessionResources(request);
     },
     async fence(target: Parameters<NonNullable<typeof service>['fence']>[0]) {
-      await Promise.all([service?.fence(target), download?.fence(target)]);
+      await Promise.all([service?.fence(target), download?.fence(target), frames?.fence(target)]);
     },
     async start() {
       if (!config || !storage || !input.authReady() || lifetime.signal.aborted) return;
@@ -190,6 +231,21 @@ export function createUploadRuntime(input: {
           storage,
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(10_000)]),
         );
+        framesReady =
+          Boolean(frames) &&
+          (await preflightIndexes(input.database.connection, boardFrameIndexes)).ready;
+        if (framesReady) {
+          const collection = await input.database.connection
+            .db!.listCollections({ name: 'files' }, { nameOnly: false })
+            .next();
+          const validator = collection?.options?.validator as { $and?: unknown[] } | undefined;
+          framesReady =
+            (collection?.options?.validationAction ?? 'error') === 'error' &&
+            (collection?.options?.validationLevel ?? 'strict') === 'strict' &&
+            (isDeepStrictEqual(validator, boardFrameFileValidator) ||
+              (validator?.$and?.some((rule) => isDeepStrictEqual(rule, boardFrameFileValidator)) ??
+                false));
+        }
         const recordingRoot = input.env.RECORDING_SCRATCH_ROOT;
         const ffprobe = input.env.RECORDING_FFPROBE_PATH;
         if (recordingRoot && ffprobe && recordingRoot !== config.budget.scratchRoot) {
@@ -263,7 +319,7 @@ export function createUploadRuntime(input: {
       lifetime.abort();
       clearInterval(timer);
       clearInterval(recordingTimer);
-      await Promise.all([service?.stop(), download?.stop()]);
+      await Promise.all([service?.stop(), download?.stop(), frames?.stop()]);
       await tick?.catch(() => {});
       await recordingTick;
       storage?.close();

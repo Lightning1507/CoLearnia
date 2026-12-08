@@ -61,6 +61,11 @@ import { createUploadRouter } from '../src/files/upload-router.js';
 import { createAttachmentDownload } from '../src/files/download-router.js';
 import type { ResolveMeetingFile } from '../src/files/meeting-file-context.js';
 import { createMainRuntime } from '../src/live/main-runtime.js';
+import {
+  createBoardFrameService,
+  boardFrameIndexes,
+  boardFrameFileValidator,
+} from '../src/files/board-frame-service.js';
 import { createTextSyncRegistry } from '../src/messaging/text-sync.js';
 import { createMainJoinRegistry } from '../src/live/session-manager/main-join-registry.js';
 import { attachMainJoinSocket } from '../src/live/session-manager/main-join-signaling.js';
@@ -173,6 +178,7 @@ async function isolatedDomainCleanup(value: SessionCleanupRequest): Promise<Sess
 export async function setup(
   options: {
     productionRuntime?: boolean;
+    boardFrames?: Omit<Parameters<typeof createBoardFrameService>[0], 'database' | 'ready'>;
     boardConfig?: { liveStrokeTtlMs: number; intentTtlMs: number };
     meetingImages?: {
       scratchRoot: string;
@@ -335,6 +341,21 @@ export async function setup(
       )
     : undefined;
   let mainRuntime: ReturnType<typeof createMainRuntime> | undefined;
+  const frames =
+    options.boardFrames &&
+    createBoardFrameService({ ...options.boardFrames, database, ready: () => true });
+  if (frames) {
+    for (const index of boardFrameIndexes) {
+      const { collection, key, ...settings } = index;
+      await database.connection.db!.collection(collection).createIndex(key, settings);
+    }
+    await database.connection.db!.command({
+      collMod: 'files',
+      validator: boardFrameFileValidator,
+      validationLevel: 'strict',
+      validationAction: 'error',
+    });
+  }
   const resolveMeetingFile: ResolveMeetingFile = (input, actor) =>
     mainRuntime?.meetingFileGate(input, actor);
   const upload =
@@ -372,9 +393,9 @@ export async function setup(
       queryMs: 750,
       resolveMeetingFile,
     });
-  if (upload)
+  if (upload || frames)
     revocations.bindUploadFence(async (target) => {
-      await Promise.all([upload.fence(target), download?.fence(target)]);
+      await Promise.all([upload?.fence(target), download?.fence(target), frames?.fence(target)]);
     });
   const uploadRouter =
     upload &&
@@ -447,11 +468,15 @@ export async function setup(
           httpAuth,
           access,
           barrier: revocations.barrier,
+          frames,
           ...(upload && { bindMeetingImage: upload.bindMeetingImage }),
-          ...(download && {
+          ...((download || frames) && {
             async closeRuntimeDownloads(request: SessionCleanupRequest) {
               upload?.closeMeetingUploads(request);
-              await download.closeSessionResources(request);
+              await Promise.all([
+                download?.closeSessionResources(request),
+                frames?.closeSessionResources(request),
+              ]);
             },
           }),
           ...(options.closeRuntimeDownloads && {
@@ -612,7 +637,7 @@ export async function setup(
     await new Promise<void>((resolve) => io.close(() => resolve()));
     registry.close();
     mainRuntime?.close();
-    await Promise.all([upload?.stop(), download?.stop()]);
+    await Promise.all([upload?.stop(), download?.stop(), frames?.stop()]);
     media.close();
     // Worker.close sends shutdown asynchronously. Wait for the native child to
     // release UDP/TCP before the next fixture reuses the fixed media test port.
@@ -745,6 +770,7 @@ export async function setup(
   };
   return {
     members,
+    frames,
     privateAccess,
     whenDisconnected(client: ClientSocket) {
       const socket = io.sockets.sockets.get(client.id!)!;

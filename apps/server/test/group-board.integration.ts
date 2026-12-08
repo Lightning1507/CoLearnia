@@ -1,4 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import sharp from 'sharp';
+import { createFrameFixtureStorage } from './board-frame-fixture.js';
+import { createSessionBootstrap } from '../src/live/session-manager/session-bootstrap.js';
+import { createStaleSessionArtifactReconciler } from '../src/files/stale-session-artifacts.js';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import {
   boardIntentAckSchema,
@@ -19,6 +23,9 @@ import {
   initializeDatabase,
   disposeFixtures,
   closeDatabase,
+  registerDisposer,
+  database,
+  origin,
 } from './main-auth-media-harness.js';
 
 beforeAll(initializeDatabase);
@@ -29,10 +36,11 @@ function data<T extends { data: unknown } | { error: { code: string } }>(ack: T)
   if ('error' in ack) throw new Error(ack.error.code);
   return ack.data as Extract<T, { data: unknown }>['data'];
 }
-async function fixture() {
+async function fixture(boardFrames?: NonNullable<Parameters<typeof setup>[0]>['boardFrames']) {
   const f = await setup({
     productionRuntime: true,
     boardConfig: { liveStrokeTtlMs: 30_000, intentTtlMs: 5000 },
+    ...(boardFrames && { boardFrames }),
   });
   async function enter(account: typeof f.host) {
     const socket = await f.connect(account, { sessionProjectionVersion: 2 });
@@ -62,7 +70,15 @@ async function fixture() {
       return value;
     };
     const send = (event: string, input: unknown) => socket.timeout(5000).emitWithAck(event, input);
-    return { socket, participantId: joined.result.participantId, context, stamp, control, send };
+    return {
+      socket,
+      account,
+      participantId: joined.result.participantId,
+      context,
+      stamp,
+      control,
+      send,
+    };
   }
   const host = await enter(f.host);
   const peers = [];
@@ -279,6 +295,88 @@ it('mounts DISCUSSION drawing, scoped delivery, concurrent intents and resolver 
   });
 }, 60_000);
 
+it('rejects a source change while FRAME storage is pending and cleans the exact staged object', async () => {
+  const {
+    f: { f, host, a, b, share, snapshot },
+    storage,
+    objects,
+  } = await frameFixture();
+  await group(a, [a, b]);
+  const source = await share(host);
+  const board = await snapshot(a, source);
+  const begin = data(
+    boardIntentAckSchema.parse(
+      await a.send('board.freeze.command', {
+        ...(await a.stamp()),
+        kind: 'BEGIN',
+        payload: { board: board.context, baseVersion: board.version },
+      }),
+    ),
+  );
+  if (begin.kind !== 'BEGIN') throw new Error('Intent required');
+  const current = await snapshot(a, source);
+  const request = {
+    ...(await a.stamp()),
+    socketId: a.socket.id!,
+    payload: { board: board.context },
+  };
+  const api = '/api/v1/live-sessions/board/frames';
+  const prepared = await f.http
+    .post(api + '/prepare')
+    .set('Origin', origin)
+    .set('Cookie', a.account.cookie)
+    .set('X-CSRF-Token', a.account.data.csrfToken)
+    .send({ ...request, intent: begin.intent })
+    .expect(200);
+  const fileId = prepared.body.data.fileId as string;
+  const bytes = await sharp({
+    create: { width: 32, height: 18, channels: 3, background: '#654321' },
+  })
+    .png()
+    .toBuffer();
+  let release!: () => void;
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const barrier = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const put = storage.put;
+  storage.put = async (...args) => {
+    await put(...args);
+    entered();
+    await barrier;
+  };
+  const uploading = f.http
+    .put(`${api}/${fileId}`)
+    .set('Origin', origin)
+    .set('Cookie', a.account.cookie)
+    .set('X-CSRF-Token', a.account.data.csrfToken)
+    .set('X-Board-Context', JSON.stringify(request))
+    .set('X-Upload-Bytes', String(bytes.length))
+    .set('X-Upload-Sha256', createHash('sha256').update(bytes).digest('hex'))
+    .attach('file', bytes, { filename: 'frame.png', contentType: 'image/png' })
+    .then((response) => response);
+  await started;
+  f.native[0]!.close();
+  release();
+  expect((await uploading).status).toBe(409);
+  await f.http
+    .post(api + '/commit')
+    .set('Origin', origin)
+    .set('Cookie', a.account.cookie)
+    .set('X-CSRF-Token', a.account.data.csrfToken)
+    .send({ ...request, fileId, intentId: begin.intent.intentId, baseVersion: current.version })
+    .expect(409);
+  const row = await database.connection
+    .db!.collection('files')
+    .findOne({ 'boardFrame.allocation.intentId': begin.intent.intentId });
+  expect(row).toMatchObject({ state: 'DELETE_PENDING', boardFrame: { references: [] } });
+  await f.frames!.sweep();
+  expect(objects.size).toBe(0);
+}, 60_000);
+
 it('calls the mounted board closer on member leave and group close while preserving shared and unrelated state', async () => {
   const { f, host, a, b, c, d, share, snapshot } = await fixture();
   const groupA = await group(a, [a, b]);
@@ -420,4 +518,317 @@ it('uses only the current ACTIVITY share and authorizes host help and source-own
   expect((await snapshot(b, source)).strokes).toHaveLength(1);
   expect((await snapshot(c, other)).strokes).toEqual([]);
   expect(f.native.some((transport) => !transport.closed)).toBe(true);
+}, 60_000);
+
+// Mongo/auth/Socket.IO/native composition are real. Object I/O is an explicit
+// test double; this is not evidence for private R2 or a decoded browser frame.
+async function frameFixture() {
+  const storage = await createFrameFixtureStorage();
+  registerDisposer(storage.dispose);
+  const f = await fixture(storage.options);
+  return { f, ...storage };
+}
+
+it('rejects non-PNG and oversize dimensions before a FRAME object can be published', async () => {
+  const {
+    f: { f, host, a, b, share, snapshot },
+    objects,
+  } = await frameFixture();
+  await group(a, [a, b]);
+  const source = await share(host);
+  for (const invalid of ['jpeg', 'wide'] as const) {
+    const before = await snapshot(a, source);
+    const begun = data(
+      boardIntentAckSchema.parse(
+        await a.send('board.freeze.command', {
+          ...(await a.stamp()),
+          kind: 'BEGIN',
+          payload: { board: before.context, baseVersion: before.version },
+        }),
+      ),
+    );
+    if (begun.kind !== 'BEGIN') throw new Error('Intent required');
+    const request = {
+      ...(await a.stamp()),
+      socketId: a.socket.id!,
+      payload: { board: before.context },
+    };
+    const api = '/api/v1/live-sessions/board/frames';
+    const prepared = await f.http
+      .post(api + '/prepare')
+      .set('Origin', origin)
+      .set('Cookie', a.account.cookie)
+      .set('X-CSRF-Token', a.account.data.csrfToken)
+      .send({ ...request, intent: begun.intent })
+      .expect(200);
+    const image = sharp({
+      create: {
+        width: invalid === 'wide' ? 2048 : 16,
+        height: 9,
+        channels: 3,
+        background: '#000000',
+      },
+    });
+    const bytes = await (invalid === 'jpeg' ? image.jpeg() : image.png()).toBuffer();
+    await f.http
+      .put(`${api}/${prepared.body.data.fileId}`)
+      .set('Origin', origin)
+      .set('Cookie', a.account.cookie)
+      .set('X-CSRF-Token', a.account.data.csrfToken)
+      .set('X-Board-Context', JSON.stringify(request))
+      .set('X-Upload-Bytes', String(bytes.length))
+      .set('X-Upload-Sha256', createHash('sha256').update(bytes).digest('hex'))
+      .attach('file', bytes, { filename: 'frame.png', contentType: 'image/png' })
+      .expect(415);
+    expect((await snapshot(a, source)).frame).toBeNull();
+    expect(objects.size).toBe(0);
+    await a.send('board.freeze.command', {
+      ...(await a.stamp()),
+      kind: 'CANCEL',
+      payload: { board: before.context, intentId: begun.intent.intentId },
+    });
+  }
+}, 60_000);
+
+it('cold-invalidates a durable FRAME allocation before reopening admission and keeps an unrelated canary', async () => {
+  const {
+    f: { f, host, a, b, share, snapshot },
+  } = await frameFixture();
+  await group(a, [a, b]);
+  const source = await share(host);
+  const initial = await snapshot(a, source);
+  const begun = data(
+    boardIntentAckSchema.parse(
+      await a.send('board.freeze.command', {
+        ...(await a.stamp()),
+        kind: 'BEGIN',
+        payload: { board: initial.context, baseVersion: initial.version },
+      }),
+    ),
+  );
+  if (begun.kind !== 'BEGIN') throw new Error('Intent required');
+  const request = {
+    ...(await a.stamp()),
+    socketId: a.socket.id!,
+    payload: { board: initial.context },
+  };
+  const api = '/api/v1/live-sessions/board/frames';
+  const prepared = await f.http
+    .post(api + '/prepare')
+    .set('Origin', origin)
+    .set('Cookie', a.account.cookie)
+    .set('X-CSRF-Token', a.account.data.csrfToken)
+    .send({ ...request, intent: begun.intent })
+    .expect(200);
+  const fileId = prepared.body.data.fileId as string;
+  const png = await sharp({ create: { width: 16, height: 9, channels: 3, background: '#123456' } })
+    .png()
+    .toBuffer();
+  await f.http
+    .put(`${api}/${fileId}`)
+    .set('Origin', origin)
+    .set('Cookie', a.account.cookie)
+    .set('X-CSRF-Token', a.account.data.csrfToken)
+    .set('X-Board-Context', JSON.stringify(request))
+    .set('X-Upload-Bytes', String(png.length))
+    .set('X-Upload-Sha256', createHash('sha256').update(png).digest('hex'))
+    .attach('file', png, { filename: 'frame.png', contentType: 'image/png' })
+    .expect(200);
+  const beforeCrash = await snapshot(a, source);
+  await f.http
+    .post(api + '/commit')
+    .set('Origin', origin)
+    .set('Cookie', a.account.cookie)
+    .set('X-CSRF-Token', a.account.data.csrfToken)
+    .send({ ...request, fileId, intentId: begun.intent.intentId, baseVersion: beforeCrash.version })
+    .expect(200);
+  const allocated = await f.frames!.row(fileId);
+  const files = database.connection.db!.collection('files');
+  const canary = await files.insertOne({ purpose: 'ATTACHMENT', canary: randomUUID() });
+  // Simulates loss of admission/RAM. This is a provider/bootstrap integration,
+  // not an OS process kill or an R2 crash-recovery acceptance claim.
+  f.setRuntimeReady(false);
+  const bootstrap = createSessionBootstrap(database, {
+    isOffline: () => true,
+    prepareStaleSession: createStaleSessionArtifactReconciler(database),
+  });
+  expect(bootstrap.isReady()).toBe(false);
+  await bootstrap.run();
+  expect(bootstrap.isReady()).toBe(true);
+  expect(await files.findOne({ _id: allocated._id })).toMatchObject({
+    purpose: 'FRAME',
+    state: 'DELETE_PENDING',
+  });
+  expect(await f.frames!.port.bind(allocated.boardFrame.bind!)).toMatchObject({
+    status: 'rejected',
+  });
+  await f.http
+    .get(`${api}/${fileId}/content`)
+    .set('Cookie', a.account.cookie)
+    .set('X-Board-Context', JSON.stringify(request))
+    .expect(503);
+  await f.frames!.sweep();
+  expect(await files.findOne({ _id: allocated._id })).toBeNull();
+  expect(await files.findOne({ _id: canary.insertedId })).toBeTruthy();
+}, 60_000);
+
+it('freezes a real PNG through the mounted FRAME API, shares it after owner leave and resumes without a source', async () => {
+  const {
+    f: { f, host, a, b, c, d, share, snapshot },
+    objects,
+  } = await frameFixture();
+  const groupA = await group(a, [a, b]);
+  await group(c, [c, d]);
+  const source = await share(host);
+  const initial = await snapshot(a, source);
+  const intent = data(
+    boardIntentAckSchema.parse(
+      await a.send('board.freeze.command', {
+        ...(await a.stamp()),
+        kind: 'BEGIN',
+        payload: { board: initial.context, baseVersion: initial.version },
+      }),
+    ),
+  );
+  if (intent.kind !== 'BEGIN') throw new Error('Intent required');
+  const current = await snapshot(a, source);
+  const request = {
+    ...(await a.stamp()),
+    socketId: a.socket.id!,
+    payload: { board: initial.context },
+  };
+  const api = '/api/v1/live-sessions/board/frames';
+  const prepare = await f.http
+    .post(api + '/prepare')
+    .set('Origin', origin)
+    .set('Cookie', a.account.cookie)
+    .set('X-CSRF-Token', a.account.data.csrfToken)
+    .send({ ...request, intent: intent.intent })
+    .expect(200);
+  const fileId = prepare.body.data.fileId as string;
+  const bytes = await sharp({
+    create: { width: 64, height: 36, channels: 3, background: '#234567' },
+  })
+    .png()
+    .toBuffer();
+  await f.http
+    .put(`${api}/${fileId}`)
+    .set('Origin', origin)
+    .set('Cookie', a.account.cookie)
+    .set('X-CSRF-Token', a.account.data.csrfToken)
+    .set('X-Board-Context', JSON.stringify(request))
+    .set('X-Upload-Bytes', String(bytes.length))
+    .set('X-Upload-Sha256', createHash('sha256').update(bytes).digest('hex'))
+    .attach('file', bytes, { filename: 'frame.png', contentType: 'image/png' })
+    .expect(200);
+  const commit = {
+    ...request,
+    requestId: randomUUID(),
+    fileId,
+    intentId: intent.intent.intentId,
+    baseVersion: current.version,
+  };
+  const post = () =>
+    f.http
+      .post(api + '/commit')
+      .set('Origin', origin)
+      .set('Cookie', a.account.cookie)
+      .set('X-CSRF-Token', a.account.data.csrfToken)
+      .send(commit);
+  const bind = f.frames!.port.bind;
+  let loseBindAck = true;
+  f.frames!.port.bind = async (command) => {
+    const ack = await bind(command);
+    if (loseBindAck && ack.status === 'completed') {
+      loseBindAck = false;
+      return { status: 'pending', command };
+    }
+    return ack;
+  };
+  await post().expect(503);
+  expect((await snapshot(a, source)).frame).toBeNull();
+  const frozen = await post().expect(200);
+  expect(frozen.body.data).toMatchObject({
+    kind: 'FRAME',
+    frame: { fileId, width: 64, height: 36 },
+  });
+  expect((await post().expect(200)).body.data).toEqual(frozen.body.data);
+  const shared = await snapshot(b, source);
+  expect(shared.frame?.frameId).toBe(frozen.body.data.frame.frameId);
+  expect((await snapshot(c, source)).frame).toBeNull();
+  expect((await snapshot(host, source)).frame).toBeUndefined();
+  const bRequest = {
+    ...(await b.stamp()),
+    socketId: b.socket.id!,
+    payload: { board: shared.context },
+  };
+  await f.http
+    .get(`${api}/${fileId}/content`)
+    .set('Cookie', b.account.cookie)
+    .set('X-Board-Context', JSON.stringify(bRequest))
+    .expect(200)
+    .expect('Cache-Control', 'no-store, private');
+  await f.http
+    .get(`${api}/${fileId}/content`)
+    .set('Cookie', c.account.cookie)
+    .set(
+      'X-Board-Context',
+      JSON.stringify({ ...bRequest, ...(await c.stamp()), socketId: c.socket.id! }),
+    )
+    .expect(409);
+  const ink = await b.send('board.main.command', {
+    ...(await b.stamp()),
+    kind: 'COMMIT',
+    payload: { board: shared.context, baseVersion: shared.version, stroke: brush },
+  });
+  expect(ink).toMatchObject({ data: { event: { stroke: { frameId: shared.frame!.frameId } } } });
+  await a.send('discussion.leave', { ...(await a.control()), payload: { groupId: groupA } });
+  expect((await snapshot(b, source)).frame?.fileId).toBe(fileId);
+  await f.http
+    .get(`${api}/${fileId}/content`)
+    .set('Cookie', a.account.cookie)
+    .set('X-Board-Context', JSON.stringify(request))
+    .expect(403);
+  // End the borrowed live transport. FRAME context must survive this callback.
+  f.native[0]!.close();
+  const retained = await snapshot(b, source);
+  expect(retained.frame?.fileId).toBe(fileId);
+  const resume = {
+    ...bRequest,
+    ...(await b.stamp()),
+    requestId: randomUUID(),
+    frameId: retained.frame!.frameId,
+    baseVersion: retained.version,
+  };
+  const resumePost = () =>
+    f.http
+      .post(api + '/resume')
+      .set('Origin', origin)
+      .set('Cookie', b.account.cookie)
+      .set('X-CSRF-Token', b.account.data.csrfToken)
+      .send(resume);
+  const release = f.frames!.port.release;
+  let loseReleaseAck = true;
+  f.frames!.port.release = async (command) => {
+    const ack = await release(command);
+    if (loseReleaseAck && ack.status === 'completed') {
+      loseReleaseAck = false;
+      return { status: 'pending', command };
+    }
+    return ack;
+  };
+  await resumePost().expect(503);
+  await resumePost().expect(200);
+  await resumePost().expect(200);
+  await f.http
+    .get(`${api}/${fileId}/content`)
+    .set('Cookie', b.account.cookie)
+    .set('X-Board-Context', JSON.stringify(bRequest))
+    .expect(409);
+  await f.frames!.sweep();
+  expect(objects.size).toBe(0);
+  const row = await database.connection
+    .db!.collection('files')
+    .findOne({ 'boardFrame.allocation.intentId': intent.intent.intentId });
+  expect(row).toMatchObject({ state: 'DELETE_PENDING', objectState: 'NONE', reservedBytes: 0 });
 }, 60_000);

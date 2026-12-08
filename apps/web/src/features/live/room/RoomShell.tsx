@@ -213,11 +213,12 @@ export function RoomShell({
   const board: MainBoardView | undefined =
     boardTransport &&
     identity &&
-    source?.sourceKind === 'SCREEN' &&
+    ((projection?.viewer.scope.type === 'GROUP' && projection.viewer.scope.mode === 'DISCUSSION') ||
+      source?.sourceKind === 'SCREEN') &&
     (projection?.viewer.scope.type === 'GROUP' && projection.viewer.scope.mode === 'ACTIVITY'
-      ? sameSessionScope(source.scope, projection.viewer.scope)
-      : source.scope.type === 'MAIN') &&
-    source.publicationState === 'PUBLISHING' &&
+      ? source && sameSessionScope(source.scope, projection.viewer.scope)
+      : !source || source.scope.type === 'MAIN') &&
+    (!source || source.publicationState === 'PUBLISHING') &&
     projection?.sessionId === identity.sessionId &&
     projection.epoch === identity.epoch &&
     projection.viewer.callGeneration === identity.callGeneration &&
@@ -226,7 +227,7 @@ export function RoomShell({
       ? {
           transport: boardTransport,
           projection,
-          source: {
+          source: source && {
             sourceId: source.sourceId,
             sourceGeneration: source.sourceGeneration,
             sourceRevision: source.sourceRevision,
@@ -242,7 +243,7 @@ export function RoomShell({
             projection.viewer.scope.type === 'MAIN'
               ? projection.viewer.role === 'HOST' &&
                 projection.hostParticipantId === identity.participantId
-              : source.ownerParticipantId === identity.participantId ||
+              : source?.ownerParticipantId === identity.participantId ||
                 projection.viewer.role === 'HOST',
         }
       : undefined;
@@ -255,9 +256,9 @@ export function RoomShell({
       projection?.viewer.audienceEpoch,
       board.canDraw,
       projection?.viewer.scope,
-      source?.sourceId,
-      source?.sourceGeneration,
-      source?.sourceRevision,
+      ...(projection?.viewer.scope.type === 'GROUP'
+        ? []
+        : [source?.sourceId, source?.sourceGeneration, source?.sourceRevision]),
     ]);
   const sharedStage = !error && roomCall?.status === 'active' && Boolean(stage || stream || board);
   const meetingTiles = meetingLayout && roomCall?.status === 'active' && (
