@@ -1,5 +1,28 @@
 # SCRUM-123 — recorder MAIN ứng dụng
 
+## Bổ sung sau review PR #216
+
+Kiểm ngày 08/12/2026, khoảng 22:26–22:35 Asia/Bangkok (+07), working tree trên `ede21b1`, chưa commit/push/deploy bản sửa. Manifest và image production bên dưới là bằng chứng trước review, không đại diện bản sửa này. Các lượt Linux dùng image integration đã ghi dưới đây, bind source hiện tại read-only.
+
+- Hai regression mới đã fail trên code trước sửa: `captureReady` commit rồi mất ACK giữ revision cũ; một lượt snapshot BUSY làm discard bản ghi.
+- Sau sửa: unit recorder 24/24; Mongo runtime/recovery 11/11; entry native Linux 5/5; Python teardown/marker 27/27; `pnpm media:smoke` đạt. Typecheck server và eslint các file TS thay đổi đạt.
+- `pnpm check` trong Linux integration đạt đầy đủ format/lint/typecheck, 1.652 tests / 142 files và build contracts/server/web. Web giữ cảnh báo chunk >500 kB như nền; giới hạn Windows ở báo cáo trước vẫn áp dụng.
+- Mongo recovery dùng DB/writer thật xác nhận stop retry revision 0 → 1, cùng recording/attempt/generation về FAILED revision 3, temp có `deletedAt`, reserved bytes bằng 0 và process slot được nhả. Helper/actor trong ca này là port giả.
+- Entry native dùng auth/Socket.IO/registry/Mongo/GStreamer/writer thật: inject một lần BUSY ở `withRecordingSession`, lượt poll sau phục hồi, giữ cùng recording ở RECORDING và STOP về PROCESSING. Finalizer admission vẫn là port giả, chưa upload R2.
+- Unit kiểm readback sai recording/attempt/generation không được nhận, export cũ bị đóng trước retry, chỉ nối nguồn sau snapshot mới hợp lệ, ba lỗi đọc liên tiếp thì cut và drain thay vì discard; terminal deny và callback muộn sau stop không làm hủy output đang drain.
+- Đã sửa blank EOF của `scripts/recording_capture.py`; `git diff --check` và `git diff origin/main --check` đạt.
+- Chưa chạy browser/mic/camera thật, TURN, R2, staging, rebuild image production hoặc soak 3 giờ cho bản sửa này. Không suy native fixture thành các bằng chứng đó.
+
+Phần bên dưới giữ nguyên báo cáo trước review.
+
+### Bổ sung writer claim trước FD
+
+Từ 22:36 cùng ngày, cùng parent `ede21b1`, chưa commit/deploy. Hai ca Mongo mới inject (1) transaction claim thật commit rồi ném `MongoNetworkError` với label `UnknownTransactionCommitResult` và (2) `open('wx')` thất bại do file fixture đã tồn tại. Cả hai xác nhận helper chưa spawn, FAILED/cleanup hội tụ, reserved bytes về 0, slot được nhả và reservation START mới được nhận sau cleanup. Dùng DB UUID riêng, file fixture riêng; không đụng dữ liệu người dùng. Bộ runtime/recovery đạt **13/13**; ca writer thực còn sống tiếp tục trả BUSY trước khi close. Typecheck server/eslint đạt; entry native Linux **5/5** và `pnpm media:smoke` đạt sau sửa claim. Các giới hạn R2/browser/staging/image production/soak ở trên vẫn giữ.
+
+Claim UUID chỉ nằm trong metadata private; proof chưa mở FD/FD đã đóng thuộc runtime sở hữu, cleanup không suy từ timeout. Manifest review riêng được ghi ở [snapshot nguồn sau review](2026-12-08-scrum-123-review-source-manifest.json); manifest cũ bên dưới giữ nguyên để truy vết lượt kiểm trước review.
+
+Sau thay đổi writer claim, `pnpm check` Linux chạy lại đạt toàn bộ cổng, **1.652 tests / 142 files** và build ba package; cảnh báo chunk web như nền. Đây là source overlay trong image integration, không phải production image đã rebuild/deploy.
+
 Ngày 08/12/2026, Asia/Bangkok (+07). Working tree `feat/SCRUM-123-main-recorder-runtime`, base `8f9081c31299bed6133d135d5820c1b80dc8bc2a`, chưa commit/push/deploy. [Manifest SHA-256 nguồn](2026-12-08-scrum-123-source-manifest.json) phân biệt mã mới với base; không coi HEAD cũ là SHA đã triển khai.
 
 Nguồn task S2-M3-07 / marker `source-s2-m3-07`. [Runbook, protocol và cấu hình](../runbooks/main-recording.md). UI SCRUM-124, nghiệm thu staging/R2/browser và xác nhận bàn giao M2/M4 còn riêng; tài liệu này không tự đánh dấu Jira Done.

@@ -14,6 +14,7 @@ import {
 } from './main-auth-media-harness.js';
 import { recordingCollections } from '../src/recording/recording-model.js';
 import { inspectRecordingMedia } from '../src/recording/recording-media.js';
+import { CoordinationError } from '../src/lib/operation-coordinator.js';
 function completed(ack: ReturnType<typeof recordingCommandAckSchema.parse>) {
   if ('error' in ack) throw new Error(ack.error.code);
   if (ack.data.status !== 'completed' || !ack.data.result)
@@ -227,6 +228,34 @@ describe.runIf(process.env.COLEARNIA_RECORDING_NATIVE_TEST === '1')(
         .toMatchObject({ state: 'PROCESSING' });
       const stored = await recordings.findOne(selector);
       expect(stored!.inputStoppedAt!.getTime()).toBeLessThanOrEqual(acknowledgedAt);
+    });
+    it('keeps recording through one real registry gate failure and finalizes after a healthy poll', async () => {
+      const t = await fixture();
+      const identity = completed((await t.command(t.a, t.host, 'START')).result);
+      await expect
+        .poll(async () => (await t.command()).result, { timeout: 10_000 })
+        .toMatchObject({ data: { result: { state: 'RECORDING' } } });
+      const snapshot = vi
+        .spyOn(t.f.registry, 'withRecordingSession')
+        .mockRejectedValueOnce(new CoordinationError('BUSY'));
+      try {
+        await expect
+          .poll(() => snapshot.mock.calls.length, { timeout: 5000 })
+          .toBeGreaterThanOrEqual(2);
+        expect((await t.command()).result).toMatchObject({
+          data: { result: { recordingId: identity.recordingId, state: 'RECORDING' } },
+        });
+        await t.command(t.a, t.host, 'STOP', {
+          recordingId: identity.recordingId,
+          attemptId: identity.attemptId,
+          generation: identity.generation,
+        });
+        await expect
+          .poll(async () => (await t.command()).result, { timeout: 10_000 })
+          .toMatchObject({ data: { result: { state: 'PROCESSING' } } });
+      } finally {
+        snapshot.mockRestore();
+      }
     });
     it('exports a MAIN producer but never allocates an export transport for DISCUSSION media', async () => {
       const t = await fixture();

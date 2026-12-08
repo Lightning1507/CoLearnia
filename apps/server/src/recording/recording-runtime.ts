@@ -71,6 +71,28 @@ export async function createRecordingRuntime(options: Options) {
   const { recordings, files } = recordingCollections(database);
   const query = { timeoutMS: queryMs };
   let allocating = false;
+  // Only this process can prove that its own claim never opened an FD or closed it.
+  const writerProofs = new Map<string, { claimId: string; ioClosed: boolean }>();
+
+  async function reconcileClosedWriter(identity: RecordingIdentity) {
+    const proof = writerProofs.get(identity.artifactRef);
+    if (!proof?.ioClosed) return;
+    await files.updateOne(
+      {
+        ...locator(identity),
+        state: 'STAGED',
+        'recordingArtifact.temporary.writerClaimId': proof.claimId,
+        'recordingArtifact.temporary.closedAt': null,
+      },
+      {
+        $set: {
+          'recordingArtifact.temporary.closedAt': new Date(now()),
+          'recordingArtifact.temporary.byteSize': null,
+        },
+      },
+      query,
+    );
+  }
 
   function locator(identity: RecordingIdentity) {
     if (!uuid.test(identity.artifactRef) || !uuid.test(identity.attemptId)) fail('STALE');
@@ -251,52 +273,78 @@ export async function createRecordingRuntime(options: Options) {
 
   async function openRecordingSink(identity: RecordingIdentity) {
     const file = await findFile(identity);
+    if (writerProofs.has(identity.artifactRef)) fail('STALE');
+    const proof = { claimId: randomUUID(), ioClosed: false };
+    writerProofs.set(identity.artifactRef, proof);
     const at = new Date(now());
     const filter = locator(identity);
-    await database.transaction(async (session) => {
-      const recordingClaim = await recordings.updateOne(
-        { ...recordingSelector(identity), state: 'STARTING', writerClaimedAt: null },
-        { $set: { writerClaimedAt: at } },
-        { ...query, session },
-      );
-      if (recordingClaim.modifiedCount !== 1) fail('STALE');
-      const claimed = await files.updateOne(
-        {
-          ...filter,
-          state: 'STAGED',
-          'recordingArtifact.temporary.writerClaimedAt': null,
-          'recordingArtifact.temporary.deletedAt': null,
-          'recordingArtifact.temporary.leaseExpiresAt': { $gt: at },
-        },
-        { $set: { 'recordingArtifact.temporary.writerClaimedAt': at } },
-        { ...query, session },
-      );
-      if (claimed.modifiedCount !== 1) fail('STALE');
-    });
-    const writer = await openRecordingWriter({
-      path: join(root, identity.artifactRef),
-      reservedBytes: file.recordingArtifact.temporary.reservedBytes,
-      maxChunkBytes: options.maxChunkBytes,
-      leaseExpiresAt: file.recordingArtifact.temporary.leaseExpiresAt.getTime(),
-      now,
-      async onClosed(bytes, complete) {
-        await files.updateOne(
+    try {
+      await database.transaction(async (session) => {
+        const recordingClaim = await recordings.updateOne(
+          { ...recordingSelector(identity), state: 'STARTING', writerClaimedAt: null },
+          { $set: { writerClaimedAt: at } },
+          { ...query, session },
+        );
+        if (recordingClaim.modifiedCount !== 1) fail('STALE');
+        const claimed = await files.updateOne(
           {
             ...filter,
             state: 'STAGED',
-            'recordingArtifact.temporary.writerClaimedAt': at,
-            'recordingArtifact.temporary.closedAt': null,
+            'recordingArtifact.temporary.writerClaimedAt': null,
+            'recordingArtifact.temporary.deletedAt': null,
+            'recordingArtifact.temporary.leaseExpiresAt': { $gt: at },
           },
           {
             $set: {
-              'recordingArtifact.temporary.closedAt': new Date(now()),
-              'recordingArtifact.temporary.byteSize': complete ? bytes : null,
+              'recordingArtifact.temporary.writerClaimedAt': at,
+              'recordingArtifact.temporary.writerClaimId': proof.claimId,
             },
           },
-          query,
+          { ...query, session },
         );
-      },
-    });
+        if (claimed.modifiedCount !== 1) fail('STALE');
+      });
+    } catch (error) {
+      // Awaited transaction settled; this invocation has never attempted open().
+      proof.ioClosed = true;
+      await reconcileClosedWriter(identity).catch(() => {});
+      throw error;
+    }
+    let writer: Awaited<ReturnType<typeof openRecordingWriter>>;
+    try {
+      writer = await openRecordingWriter({
+        path: join(root, identity.artifactRef),
+        reservedBytes: file.recordingArtifact.temporary.reservedBytes,
+        maxChunkBytes: options.maxChunkBytes,
+        leaseExpiresAt: file.recordingArtifact.temporary.leaseExpiresAt.getTime(),
+        now,
+        async onClosed(bytes, complete) {
+          // openRecordingWriter invokes this only after file.close() succeeds.
+          proof.ioClosed = true;
+          await files.updateOne(
+            {
+              ...filter,
+              state: 'STAGED',
+              'recordingArtifact.temporary.writerClaimedAt': at,
+              'recordingArtifact.temporary.writerClaimId': proof.claimId,
+              'recordingArtifact.temporary.closedAt': null,
+            },
+            {
+              $set: {
+                'recordingArtifact.temporary.closedAt': new Date(now()),
+                'recordingArtifact.temporary.byteSize': complete ? bytes : null,
+              },
+            },
+            query,
+          );
+          writerProofs.delete(identity.artifactRef);
+        },
+      });
+    } catch (error) {
+      proof.ioClosed = true; // open() rejected: no FD was returned.
+      await reconcileClosedWriter(identity).catch(() => {});
+      throw error;
+    }
     try {
       if (
         !(await recordings.findOne({ ...recordingSelector(identity), state: 'STARTING' }, query))
@@ -405,6 +453,7 @@ export async function createRecordingRuntime(options: Options) {
   }
 
   async function discardStoppedRecording(identity: RecordingIdentity, revision: number) {
+    await reconcileClosedWriter(identity);
     const file = await findFile(identity);
     const filter = locator(identity);
     const temp = file.recordingArtifact.temporary;
@@ -447,6 +496,7 @@ export async function createRecordingRuntime(options: Options) {
       if (fenced.modifiedCount !== 1) fail('STALE');
     });
     await cleanDiscardedRecording(identity);
+    writerProofs.delete(identity.artifactRef);
   }
 
   async function cleanDiscardedRecording(identity: RecordingIdentity) {

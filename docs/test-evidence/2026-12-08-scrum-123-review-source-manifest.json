@@ -1,0 +1,141 @@
+{
+  "task": "SCRUM-123",
+  "branch": "feat/SCRUM-123-main-recorder-runtime",
+  "parentSha": "ede21b12ff258c724fe126a162f553a176f84fc6",
+  "state": "uncommitted review fixes; not deployed",
+  "generatedAt": "2026-12-08T15:42:49.7140167Z",
+  "files": [
+    {
+      "path": "apps/server/Dockerfile",
+      "sha256": "57e76ef0272f1c3f100e5255e1a3a1f0dc871b04a25a2995afc9864eacda5102"
+    },
+    {
+      "path": "apps/server/scripts/recording-preflight.ts",
+      "sha256": "28e4d5433ad5906dc74fa1612cd831dab90d8c6f60bdb7786984cb836f1d3230"
+    },
+    {
+      "path": "apps/server/src/files/upload-runtime.ts",
+      "sha256": "b2fd2c79739a3124b30ef357e79a3029d910f55731ed0c47b2c93016d765e2af"
+    },
+    {
+      "path": "apps/server/src/live/main-runtime.ts",
+      "sha256": "691c74ce8f30952b222bd21656556295c833590de2166cdc251a7102baf21a1a"
+    },
+    {
+      "path": "apps/server/src/live/media/paused-ready-signaling.ts",
+      "sha256": "ef75edba153437707193845648caff70061479f69b2900cc92b4a14ed1dcf187"
+    },
+    {
+      "path": "apps/server/src/live/session-manager/main-join-registry.ts",
+      "sha256": "f79558384bc064161539dfabde3f26989ef5c5ecddcd62df1e4412241397c0cd"
+    },
+    {
+      "path": "apps/server/src/main.ts",
+      "sha256": "3fbab3929cd931ab1d5fa15b69cb43cfe0e49c8d49c98359fed72c0b980825e7"
+    },
+    {
+      "path": "apps/server/src/recording/main-recorder.test.ts",
+      "sha256": "c37ac771a040bd1ff45a70a3419a1aa41b950d3e65df929b78926d530b68de15"
+    },
+    {
+      "path": "apps/server/src/recording/main-recorder.ts",
+      "sha256": "8c6ac36a0730a9662ab4a4a5f9abfb2bc0030f87b9f5fdba96aa33a09f4d7d57"
+    },
+    {
+      "path": "apps/server/src/recording/recording-admission.ts",
+      "sha256": "4e026014c4975841f44e9f41b4d80c01dbb24da4eb2a330869e856957068ed0c"
+    },
+    {
+      "path": "apps/server/src/recording/recording-finalization-worker.ts",
+      "sha256": "ec98fe9d9858a87e87538eeb61a6d0a521dfc6f566465da4479c8f76d4d077f2"
+    },
+    {
+      "path": "apps/server/src/recording/recording-helper.ts",
+      "sha256": "c039a24ee6aa2cdec7340291c31f2165fff3905a47db6c1f85ec5c7c70ec979b"
+    },
+    {
+      "path": "apps/server/src/recording/recording-media.ts",
+      "sha256": "99dbd2a43948b6d73609dec1f0245e8854f64c7e446063682aeb73ee2beca052"
+    },
+    {
+      "path": "apps/server/src/recording/recording-model.ts",
+      "sha256": "c7e958d5118f7794d586c3c2d74ccab2a4c5457579251c7d97959d13810de026"
+    },
+    {
+      "path": "apps/server/src/recording/recording-recovery.ts",
+      "sha256": "41d773a718733478c6d11d03819130a8ed406147eba39e81840f66481ea83fc4"
+    },
+    {
+      "path": "apps/server/src/recording/recording-runtime.ts",
+      "sha256": "5b0752b5cbb33fb44dafcbad20dac0ebd9e27933bd1efa9c974ced55359fe099"
+    },
+    {
+      "path": "apps/server/test/main-auth-media-harness.ts",
+      "sha256": "6487f11b30381ef66ef95ec48844a61cbfc5429dd01de99babbdc9b2cebd37c0"
+    },
+    {
+      "path": "apps/server/test/main-recording.integration.ts",
+      "sha256": "35204b87b4584697f4e49cf75239e962a3c09c2e69aeddc89f1e561062ee9cbd"
+    },
+    {
+      "path": "apps/server/test/recording-recovery.integration.ts",
+      "sha256": "0984a787136a7d4d20e69a0ee758926a28a5766647b0ee8414367e4450078907"
+    },
+    {
+      "path": "apps/server/test/recording-runtime.integration.ts",
+      "sha256": "e7f742caad38d8ce16b5d81dd96d5c491659eff896dc63565a6764b867163738"
+    },
+    {
+      "path": "docker-compose.staging.yml",
+      "sha256": "74cee021c7e50ffe2d311eadbcd67e5dfc586a299fb00663e4c236f3a0efb75e"
+    },
+    {
+      "path": "docs/runbooks/main-recording.md",
+      "sha256": "d6f496bd64d38e706106cba1975474134af63e655f0bec1f6baef47af74c44a6"
+    },
+    {
+      "path": "docs/test-evidence/2026-12-08-scrum-123-main-recorder.md",
+      "sha256": "ca4e436ef82d6a51248a01c10d3df85bcdb7ea0aa3e19b55867e7a77fbc0043e"
+    },
+    {
+      "path": "infra/recording-runtime/Dockerfile.test",
+      "sha256": "39cf308b0bd3752b9bb4f1924e8efe3e468889e09ef066b159b945427827fe63"
+    },
+    {
+      "path": "packages/contracts/src/index.ts",
+      "sha256": "39cfd69320619e326f034ddcc2e66890f6574c618a508462509900f1f9f2dbd1"
+    },
+    {
+      "path": "packages/contracts/src/recording.test.ts",
+      "sha256": "f532dfa6917ad820d874aa651de205d463bff4d1766b656dd9e9808850c03c44"
+    },
+    {
+      "path": "packages/contracts/src/recording.ts",
+      "sha256": "1d21ee00026cbf9c80b42ebdb4b9975ceeb7c7ce18a9aa471fc88a498f0d2846"
+    },
+    {
+      "path": "packages/contracts/src/system.ts",
+      "sha256": "084c8eda30faeb7bad3a24bee57a4a081559008910e9375edaf3b1a69a6401b4"
+    },
+    {
+      "path": "scripts/recording_capture.py",
+      "sha256": "e8685dac57e476f29127e7f3e4376c3fca0bd43f2e4880d0d236ea7d0a20d56b"
+    },
+    {
+      "path": "scripts/recording-helper.py",
+      "sha256": "e579d04bbeba57ae19f6fe1b263cfe2bc634ace31dae16fb26b461b491836149"
+    },
+    {
+      "path": "scripts/spike-recording-dynamic.py",
+      "sha256": "0336d72bc354ecf28b4e977376bee33d11fa1470e8656944a7c8306df43d7b1d"
+    },
+    {
+      "path": "scripts/test_recording_dynamic.py",
+      "sha256": "bfa106128fe9efdc289fc20a36f9c1146e2b5e70041cb488a2c9c7e65fb0ee03"
+    },
+    {
+      "path": "scripts/test-recording-helper.native.mjs",
+      "sha256": "2c7fc1df44fbf8d3170eb7f9c7505108463b6887137106b5b2fb6d5664bb8404"
+    }
+  ]
+}

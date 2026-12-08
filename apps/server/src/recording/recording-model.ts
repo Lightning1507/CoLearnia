@@ -126,6 +126,7 @@ export type RecordingFile = {
       byteSize: number | null;
       leaseExpiresAt: Date;
       writerClaimedAt: Date | null;
+      writerClaimId?: string;
       closedAt: Date | null;
       deletedAt: Date | null;
     };

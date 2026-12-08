@@ -13,6 +13,15 @@ import type { RecordingIdentity } from './recording-model.js';
 import { openRecordingHelper } from './recording-helper.js';
 
 type Store = Awaited<ReturnType<typeof createRecordingRuntime>>;
+const sourceReadFailureLimit = 3;
+
+// The composition classifies a confirmed authority/session denial separately
+// from a dependency failure. Neither case authorizes reuse of an old snapshot.
+export class RecorderSnapshotError extends Error {
+  constructor(readonly retryable: boolean) {
+    super('Recorder source authority unavailable');
+  }
+}
 type Source = {
   native: Media.Producer;
   descriptor: {
@@ -64,6 +73,7 @@ type Attempt = {
   handingOff?: boolean;
   startInput?: Parameters<Store['reserveRecording']>[0];
   uncertainStart?: boolean;
+  sourceReadFailures?: number;
   helper?: ReturnType<typeof openRecordingHelper>;
   pipes: Map<string, Pipe>;
   pending: Set<Pipe>;
@@ -147,31 +157,39 @@ export function createMainRecorder(options: {
       await attempt.allocation?.catch(() => {});
       await attempt.startup?.catch(() => {});
       if (!attempt.identity) return;
-      try {
-        await options.store.stopRecording(
-          attempt.identity,
-          attempt.revision,
-          attempt.inputStoppedAt,
-        );
-        attempt.revision++;
-      } catch (error) {
-        const current = await options.status(
-          attempt.sessionId,
-          attempt.epoch,
-          attempt.identity.recordingId,
-        );
-        if (
-          !current ||
-          current.attemptId !== attempt.identity.attemptId ||
-          current.generation !== attempt.identity.generation
-        )
-          throw error;
-        if (['PROCESSING', 'READY', 'FAILED'].includes(current.state)) {
-          attempt.terminal = true;
+      for (let tries = 0; tries < 2; tries++) {
+        try {
+          await options.store.stopRecording(
+            attempt.identity,
+            attempt.revision,
+            attempt.inputStoppedAt,
+          );
+          attempt.revision++;
           return;
+        } catch (error) {
+          const current = await options.status(
+            attempt.sessionId,
+            attempt.epoch,
+            attempt.identity.recordingId,
+          );
+          if (
+            !current ||
+            current.recordingId !== attempt.identity.recordingId ||
+            current.attemptId !== attempt.identity.attemptId ||
+            current.generation !== attempt.identity.generation
+          )
+            throw error;
+          if (['PROCESSING', 'READY', 'FAILED'].includes(current.state)) {
+            attempt.terminal = true;
+            return;
+          }
+          if (current.revision < attempt.revision) throw error;
+          attempt.revision = current.revision;
+          if (current.state === 'STOPPING') return;
+          // captureReady may have committed before its ACK was lost. Only the
+          // same identity's confirmed writable revision may be used for a retry.
+          if (!['STARTING', 'RECORDING'].includes(current.state) || tries === 1) throw error;
         }
-        if (current.state !== 'STOPPING') throw error;
-        attempt.revision = current.revision;
       }
     })();
     attempt.finishing ??= (async () => {
@@ -205,6 +223,24 @@ export function createMainRecorder(options: {
     return attempt.cut;
   }
   const sinkFor = new WeakMap<Attempt, Awaited<ReturnType<Store['openRecordingSink']>>>();
+
+  async function readSnapshot(attempt: Attempt) {
+    try {
+      return await options.snapshot(attempt.sessionId, attempt.epoch);
+    } catch (error) {
+      if (error instanceof RecorderSnapshotError) throw error;
+      throw new RecorderSnapshotError(true);
+    }
+  }
+
+  function quarantineInputs(attempt: Attempt) {
+    // Revoke native exports synchronously, then remove their helper branches
+    // (including cached frames). Keep only black/silent fallback until a fresh
+    // authorized snapshot succeeds; do not cut the capture clock or writer.
+    for (const pipe of [...attempt.pipes.values(), ...attempt.pending]) pipe.close();
+    attempt.pipes.clear();
+    attempt.pending.clear();
+  }
 
   async function attach(attempt: Attempt, router: Media.Router, source: Source) {
     const key = source.native.id;
@@ -268,7 +304,7 @@ export function createMainRecorder(options: {
         sourceKind: source.descriptor.sourceKind,
       });
       // ACK can cross a source revoke, host help or a scope transition.
-      const current = await options.snapshot(attempt.sessionId, attempt.epoch);
+      const current = await readSnapshot(attempt);
       if (
         attempt.stopping ||
         removed ||
@@ -285,9 +321,9 @@ export function createMainRecorder(options: {
       attempt.pending.delete(pipe);
       attempt.pipes.set(key, pipe);
       if (consumer.kind === 'video') await boundedNative(consumer.requestKeyFrame());
-    } catch {
+    } catch (error) {
       close();
-      throw new Error('Recorder source unavailable');
+      throw error;
     }
   }
 
@@ -322,7 +358,7 @@ export function createMainRecorder(options: {
     if (!attempt || attempt.stopping || !attempt.helper || syncing) return;
     syncing = true;
     try {
-      const snapshot = await options.snapshot(attempt.sessionId, attempt.epoch);
+      const snapshot = await readSnapshot(attempt);
       const wanted = new Set(snapshot.sources.map((source) => source.native.id));
       for (const [key, pipe] of attempt.pipes) if (!wanted.has(key)) pipe.close();
       if (snapshot.sources.length > options.sourceLimit) throw new Error('Recording source budget');
@@ -330,8 +366,18 @@ export function createMainRecorder(options: {
         if (attempt.stopping) break;
         if (!attempt.pipes.has(source.native.id)) await attach(attempt, snapshot.router, source);
       }
-    } catch {
-      if (!attempt.stopping) void stopInputs(attempt, true);
+      attempt.sourceReadFailures = 0;
+    } catch (error) {
+      if (!attempt.stopping) {
+        if (error instanceof RecorderSnapshotError) {
+          quarantineInputs(attempt);
+          attempt.sourceReadFailures = (attempt.sourceReadFailures ?? 0) + 1;
+          if (!error.retryable || attempt.sourceReadFailures >= sourceReadFailureLimit) {
+            // Input is denied, but already captured media is still valid.
+            void stopInputs(attempt);
+          } else options.report();
+        } else void stopInputs(attempt, true); // Native/helper/writer failure.
+      }
     } finally {
       syncing = false;
     }

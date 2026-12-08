@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LiveContext, RecordingCommand, SessionCleanupRequest } from '@colearnia/contracts';
-import { createMainRecorder } from './main-recorder.js';
+import { createMainRecorder, RecorderSnapshotError } from './main-recorder.js';
 import { openRecordingHelper } from './recording-helper.js';
 import { RecordingStartUncertainError } from './recording-runtime.js';
+import { CoordinationError } from '../lib/operation-coordinator.js';
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -140,6 +141,141 @@ function fixture(
 }
 
 describe('MAIN recorder attempt lifecycle (ports, not browser/R2 evidence)', () => {
+  it('reconciles captureReady committed without ACK and stops using the confirmed revision', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.store.captureReady.mockRejectedValueOnce(new Error('Lost capture-ready commit ACK'));
+    f.store.stopRecording.mockImplementation(async (...args: unknown[]) => {
+      if (args[1] !== 1) throw new Error('Stale revision');
+    });
+    vi.mocked(f.options.status).mockResolvedValue({
+      ...identity,
+      state: 'RECORDING',
+      revision: 1,
+      captureStartedAt: new Date().toISOString(),
+      captureDeadlineAt: new Date(Date.now() + 10_800_000).toISOString(),
+      inputStoppedAt: null,
+      cleanupPending: true,
+    });
+    await f.recorder.command('socket', start);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.store.stopRecording).toHaveBeenCalledWith(
+      expect.objectContaining(identity),
+      1,
+      expect.any(Date),
+    );
+    expect(f.store.discardStoppedRecording).toHaveBeenCalledWith(
+      expect.objectContaining(identity),
+      2,
+    );
+    expect(f.sink.cancel).toHaveBeenCalled();
+    expect(f.store.reserveRecording).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers from a busy source poll without discarding or restarting the recording', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    vi.mocked(f.options.snapshot)
+      .mockRejectedValueOnce(new CoordinationError('BUSY'))
+      .mockResolvedValue({
+        router: {} as Awaited<ReturnType<typeof f.options.snapshot>>['router'],
+        sources: [],
+      });
+    await f.recorder.command('socket', start);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.options.snapshot).toHaveBeenCalledTimes(4);
+    expect(f.store.discardStoppedRecording).not.toHaveBeenCalled();
+    expect(f.store.stopRecording).not.toHaveBeenCalled();
+    expect(f.helper.kill).not.toHaveBeenCalled();
+    expect(f.helperFactory).toHaveBeenCalledTimes(1);
+    expect(f.store.openRecordingSink).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['recordingId', 'attemptId', 'generation'] as const)(
+    'does not adopt a read-back %s from another identity',
+    async (field) => {
+      vi.useFakeTimers();
+      const f = fixture();
+      f.store.captureReady.mockRejectedValueOnce(new Error('Lost ACK'));
+      f.store.stopRecording.mockRejectedValue(new Error('Stale revision'));
+      vi.mocked(f.options.status).mockResolvedValue({
+        ...identity,
+        state: 'RECORDING',
+        revision: 1,
+        [field]:
+          field === 'generation'
+            ? 2
+            : field === 'attemptId'
+              ? randomUUID()
+              : '444444444444444444444444',
+        captureStartedAt: new Date().toISOString(),
+        captureDeadlineAt: new Date().toISOString(),
+        inputStoppedAt: null,
+        cleanupPending: true,
+      });
+      await f.recorder.command('socket', start);
+      await vi.advanceTimersByTimeAsync(750);
+      expect(f.store.stopRecording.mock.calls.every((call) => (call as unknown[])[1] === 0)).toBe(
+        true,
+      );
+      expect(f.store.discardStoppedRecording).not.toHaveBeenCalled();
+    },
+  );
+
+  it('removes old exports on a failed read and only reattaches sources from a fresh successful snapshot', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const old = sourceFixture(f);
+    await f.recorder.command('socket', start);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(old.consumer.resume).toHaveBeenCalledTimes(1);
+    const unavailable = deferred<Awaited<ReturnType<typeof f.options.snapshot>>>();
+    vi.mocked(f.options.snapshot)
+      .mockRejectedValueOnce(new CoordinationError('BUSY'))
+      .mockImplementation(() => unavailable.promise);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(old.transport.closed).toBe(true);
+    expect(f.helper.remove).toHaveBeenCalledTimes(1);
+    expect(f.store.stopRecording).not.toHaveBeenCalled();
+    expect(old.consumer.resume).toHaveBeenCalledTimes(1);
+    unavailable.resolve({
+      router: old.router as unknown as Awaited<ReturnType<typeof f.options.snapshot>>['router'],
+      sources: [],
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    const fresh = sourceFixture(f);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(fresh.consumer.resume).toHaveBeenCalledTimes(1);
+    expect(f.helperFactory).toHaveBeenCalledTimes(1);
+    expect(f.store.openRecordingSink).toHaveBeenCalledTimes(1);
+    expect(f.store.discardStoppedRecording).not.toHaveBeenCalled();
+  });
+
+  it('stops after three failed snapshots and drains valid output instead of discarding it', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    vi.mocked(f.options.snapshot).mockRejectedValue(new RecorderSnapshotError(true));
+    await f.recorder.command('socket', start);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(f.options.snapshot).toHaveBeenCalledTimes(3);
+    expect(f.helper.drain).toHaveBeenCalledTimes(1);
+    f.drain.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.store.handoffClosedRecording).toHaveBeenCalledTimes(1);
+    expect(f.store.discardStoppedRecording).not.toHaveBeenCalled();
+  });
+
+  it('stops immediately after a confirmed session/authority denial', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    vi.mocked(f.options.snapshot).mockRejectedValue(new RecorderSnapshotError(false));
+    await f.recorder.command('socket', start);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.options.snapshot).toHaveBeenCalledTimes(1);
+    expect(f.helper.cut).toHaveBeenCalledTimes(1);
+    expect(f.helper.drain).toHaveBeenCalledTimes(1);
+    expect(f.store.discardStoppedRecording).not.toHaveBeenCalled();
+  });
   it('retains an ambiguous Start, blocks replacement and reconciles only the same unclaimed reservation', async () => {
     vi.useFakeTimers();
     const f = fixture();

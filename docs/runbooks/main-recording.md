@@ -61,7 +61,13 @@ STOP đóng native input giữ/pending, xác nhận helper cut (hoặc process c
 
 MP4 streaming: `mp4mux fragment-duration=1000 streamable=true` → fd 3 → writer M2 tuần tự. Đây là delta từ filesink seekable của PoC; cần kiểm media/seek trên build tích hợp. EOS không là READY: chỉ M2 kiểm byte/media/private R2 rồi commit receipt. Slot giữ cả khi READY/FAILED mà temp chưa dọn. DB lỗi giữ identity và đọc lại cùng attempt, không mở writer mới hoặc xóa artifact chưa phân giải.
 
+Writer claim mất ACK trước khi mở file: runtime lưu `recordingArtifact.temporary.writerClaimId` UUID nội bộ trong cùng transaction claim, gắn với recording/attempt/generation/artifact. Process giữ bằng chứng riêng rằng invocation đã kết thúc mà chưa nhận FD, hoặc `file.close()` đã thành công. Chỉ bằng chứng đó và CAS đúng claim mới được ghi `closedAt` để retry discard/cleanup và trả quota. Không đặt `closedAt` theo timeout; claim khác hoặc writer còn sống vẫn BUSY. Lỗi ghi xác nhận đóng giữ proof cho lần retry sau. Field là optional, không đổi public schema/index và không migrate dữ liệu; claim cũ thiếu ID không được suy là an toàn, tiếp tục theo cold recovery sau khi xác nhận process đã dừng.
+
 Capture-ready mang mốc frame thực của helper, được kiểm lại ở Node/M2. Helper tự chặn RTP/decoded/fallback qua monotonic deadline, kể cả Node đang chờ DB hoặc event loop trễ; timer Node không reset hạn. Stop cắt native input và gate helper, giữ buffer đã nhận để EOS drain ngoài gate; thu từng source vẫn xóa branch/cache của source đó.
+
+Nếu capture-ready đã commit nhưng mất ACK, stop đọc lại đúng recordingId/attemptId/generation và revision không lùi; STARTING/RECORDING được CAS lại bằng revision đã xác nhận (tối đa hai lần trong một lượt đối soát). Không ép revision hoặc nhả slot khi chưa xác định được kết quả.
+
+Lỗi poll Workspace/DB tạm thời thu toàn bộ native export và branch/cache đang giữ, chỉ còn fallback đen/im lặng. Retry tối đa ba lượt lỗi liên tiếp; snapshot mới hợp lệ mới được nối lại nguồn và reset bộ đếm, giữ nguyên attempt/writer/deadline. Hết retry hoặc xác nhận session/quyền đã kết thúc thì stop và drain phần đã ghi hợp lệ, không discard chỉ vì một lượt đọc nguồn lỗi. Lỗi helper/writer/native thực và CANCEL vẫn đi theo nhánh abort/cleanup. Snapshot lỗi đến sau khi stop đã thắng không được hủy output đang drain.
 
 Helper dùng Linux PDEATHSIG và kiểm parent PID. Sau cold bootstrap, provider chỉ fail capture cũ khi session đúng epoch đã ENDED; không resume capture hoặc coi MP4 dở là READY. PROCESSING vẫn finalize. CAPTURE_FAILED giữ DELETE_PENDING/closedAt/ref/quota để M2 sweep idempotent. Recovery giới hạn 32/cold pass; thiếu proof thì admission đóng, đối soát offline.
 

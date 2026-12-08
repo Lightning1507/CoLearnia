@@ -51,7 +51,11 @@ import { UploadError } from '../files/upload-error.js';
 import type { MeetingImageBinder } from '../messaging/meeting-send.js';
 import { createMeetingSend } from '../messaging/meeting-send.js';
 import { createMeetingHistory } from '../messaging/meeting-history.js';
-import { createMainRecorder, RecorderError } from '../recording/main-recorder.js';
+import {
+  createMainRecorder,
+  RecorderError,
+  RecorderSnapshotError,
+} from '../recording/main-recorder.js';
 import { createRecordingRuntime } from '../recording/recording-runtime.js';
 import { preflightRecordingHelper } from '../recording/recording-helper.js';
 import {
@@ -395,11 +399,19 @@ export function createMainRuntime(options: {
               use?.();
               return context;
             }),
-          snapshot: (sessionId, epoch) =>
-            registry.withRecordingSession(sessionId, epoch, (router) => ({
-              router,
-              sources: sources.recordingSources(sessionId, epoch),
-            })),
+          snapshot: async (sessionId, epoch) => {
+            try {
+              return await registry.withRecordingSession(sessionId, epoch, (router) => ({
+                router,
+                sources: sources.recordingSources(sessionId, epoch),
+              }));
+            } catch (error) {
+              const denied =
+                error instanceof MainJoinError &&
+                ['CONFLICT', 'FORBIDDEN', 'AUTH_REQUIRED'].includes(error.code);
+              throw new RecorderSnapshotError(!denied);
+            }
+          },
         });
         recorderReady = input.finalizerReady;
       } catch {

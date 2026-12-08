@@ -289,5 +289,3 @@ class Capture:
         self.probes.clear()
         self.queues.clear()
         self.closed = True
-
-
