@@ -15,6 +15,7 @@ RUN pnpm --filter @colearnia/contracts build && pnpm --filter @colearnia/server 
 RUN pnpm --filter @colearnia/server deploy --legacy --prod /out/server
 
 FROM node:26.13.1-bookworm-slim AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3001
 WORKDIR /app
 COPY --from=build --chown=node:node /out/server ./

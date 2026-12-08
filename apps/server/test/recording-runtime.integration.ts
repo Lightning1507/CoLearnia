@@ -1,5 +1,14 @@
+import {
+  findRecordingFinalizationWork,
+  recordingFinalizationIndex,
+} from '../src/recording/recording-finalization-worker.js';
+import { InvalidRecordingMediaError } from '../src/recording/recording-media.js';
+import { createRecordingFinalizer } from '../src/recording/recording-finalizer.js';
+import { ObjectStorageError } from '../src/object-storage/r2-storage.js';
+import { pipeline } from 'node:stream/promises';
+import { Readable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Types } from 'mongoose';
@@ -22,7 +31,7 @@ beforeAll(async () => {
   expect(db.databaseName).toBe(name);
   ownsDatabase = true;
   root = await mkdtemp(join(tmpdir(), 'colearnia-recording-'));
-  for (const { collection, key, ...options } of recordingIndexes) {
+  for (const { collection, key, ...options } of [...recordingIndexes, recordingFinalizationIndex]) {
     await db.collection(collection).createIndex(key, options);
   }
 });
@@ -102,4 +111,238 @@ it('deduplicates Start, fences an expired writer, and releases its quota after c
   } finally {
     await writer.cancel();
   }
+});
+
+it('reads back a lost R2 response, checks authorization again and commits a stable receipt', async () => {
+  const coordinator = createOperationCoordinator();
+  const runtime = await createRecordingRuntime({
+    root: root!,
+    database,
+    coordinator,
+    leaseMs: 60_000,
+    queryMs: 4_000,
+    processBytes: 1024,
+    maxRecordingBytes: 1024,
+    maxChunkBytes: 64,
+    verifyStart: async () => undefined,
+  });
+  const id = () => new Types.ObjectId().toHexString();
+  const attempt = await runtime.reserveRecording({
+    workspaceId: id(),
+    channelId: id(),
+    sessionId: id(),
+    actorId: id(),
+    epoch: randomUUID(),
+    startRequestId: randomUUID(),
+    reservedBytes: 64,
+  });
+  const writer = await runtime.openRecordingSink(attempt);
+  await runtime.captureReady(attempt, 0, new Date());
+  await writer.write(Buffer.from('closed media fixture'));
+  await runtime.stopRecording(attempt, 1);
+  await writer.close();
+  const { revision } = await runtime.handoffClosedRecording(attempt, 2);
+  let uploaded: Buffer | undefined;
+  let uploads = 0;
+  let allowed = true;
+  const finalizer = createRecordingFinalizer({
+    database,
+    coordinator,
+    scratchRoot: root!,
+    bucket: 'recording-fixture',
+    maxBytes: 1024,
+    deadlineMs: 4_000,
+    queryMs: 4_000,
+    async verifyPublish() {
+      if (!allowed) throw new Error('Publish denied');
+    },
+    async inspectMedia() {
+      return {
+        container: 'MP4',
+        videoCodec: 'H264',
+        audioCodec: 'AAC',
+        durationMs: 1000,
+        width: 1280,
+        height: 720,
+      };
+    },
+    storage: {
+      async put(_key, input) {
+        if (input instanceof Uint8Array) throw new Error('Expected a streamed upload');
+        const chunks: Buffer[] = [];
+        for await (const chunk of input) chunks.push(Buffer.from(chunk));
+        uploaded = Buffer.concat(chunks);
+        uploads++;
+        allowed = false;
+        throw new ObjectStorageError('TIMEOUT');
+      },
+      async readTo(_key, destination) {
+        if (!uploaded) throw new ObjectStorageError('NOT_FOUND');
+        await pipeline(Readable.from([uploaded]), destination);
+      },
+    },
+  });
+  const operation = randomUUID();
+  expect(await finalizer.finalize(attempt, operation, revision)).toEqual({ status: 'PENDING' });
+  expect(await readFile(join(root!, attempt.artifactRef), 'utf8')).toBe('closed media fixture');
+  allowed = true;
+  const ready = await finalizer.finalize(attempt, operation, revision);
+  expect(ready).toMatchObject({ status: 'READY', cleanupPending: false });
+  expect(await finalizer.finalize(attempt, operation, revision)).toEqual(ready);
+  expect(uploads).toBe(1);
+  await expect(readFile(join(root!, attempt.artifactRef))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+});
+
+it.each(['invalid', 'missing', 'unknown transfer'])(
+  'reconciles a %s recording',
+  async (failure) => {
+    const coordinator = createOperationCoordinator();
+    const runtime = await createRecordingRuntime({
+      root: root!,
+      database,
+      coordinator,
+      leaseMs: 60_000,
+      queryMs: 4_000,
+      processBytes: 1024,
+      maxRecordingBytes: 1024,
+      maxChunkBytes: 64,
+      verifyStart: async () => undefined,
+    });
+    const id = () => new Types.ObjectId().toHexString();
+    const start = {
+      workspaceId: id(),
+      channelId: id(),
+      sessionId: id(),
+      actorId: id(),
+      epoch: randomUUID(),
+      startRequestId: randomUUID(),
+      reservedBytes: 64,
+    };
+    const attempt = await runtime.reserveRecording(start);
+    const writer = await runtime.openRecordingSink(attempt);
+    await runtime.captureReady(attempt, 0, new Date());
+    await writer.write(Buffer.from('invalid media'));
+    await runtime.stopRecording(attempt, 1);
+    await writer.close();
+    const { revision } = await runtime.handoffClosedRecording(attempt, 2);
+    if (failure !== 'invalid') await unlink(join(root!, attempt.artifactRef));
+    const operation = randomUUID();
+    if (failure === 'unknown transfer') {
+      await recordingCollections(database).recordings.updateOne(
+        { _id: new Types.ObjectId(attempt.recordingId) },
+        {
+          $set: {
+            commitOperationId: operation,
+            transferBucket: 'recording-fixture',
+            transferStarted: true,
+          },
+        },
+      );
+    }
+    const finalizer = createRecordingFinalizer({
+      database,
+      coordinator,
+      scratchRoot: root!,
+      bucket: 'recording-fixture',
+      maxBytes: 1024,
+      deadlineMs: 4_000,
+      queryMs: 4_000,
+      verifyPublish: async () => undefined,
+      async inspectMedia() {
+        throw new InvalidRecordingMediaError('invalid media');
+      },
+      storage: {
+        async put() {
+          throw new Error('Unexpected upload');
+        },
+        async readTo() {
+          throw new Error('Unexpected object read');
+        },
+      },
+    });
+    if (failure === 'unknown transfer') {
+      expect(await finalizer.finalize(attempt, operation, revision)).toEqual({ status: 'PENDING' });
+      const persisted = await recordingCollections(database).recordings.findOne({
+        _id: new Types.ObjectId(attempt.recordingId),
+      });
+      expect(persisted).toMatchObject({ state: 'PROCESSING', transferStarted: true });
+      const file = await recordingCollections(database).files.findOne({ _id: persisted!.fileId });
+      expect(file).toMatchObject({ state: 'STAGED', reservedBytes: 64 });
+      return;
+    }
+    const failed = { status: 'FAILED', cleanupPending: false };
+    expect(await finalizer.finalize(attempt, operation, revision)).toEqual(failed);
+    expect(await finalizer.finalize(attempt, operation, revision)).toEqual(failed);
+    const { recordings, files } = recordingCollections(database);
+    const persisted = await recordings.findOne({ _id: new Types.ObjectId(attempt.recordingId) });
+    expect(persisted).toMatchObject({ state: 'FAILED' });
+    const file = await files.findOne({ _id: persisted!.fileId });
+    expect(file).toMatchObject({
+      state: 'DELETE_PENDING',
+      reservedBytes: 0,
+      recordingArtifact: { temporary: { reservedBytes: 0 } },
+    });
+    await expect(readFile(join(root!, attempt.artifactRef))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await expect(
+      runtime.reserveRecording({ ...start, startRequestId: randomUUID() }),
+    ).resolves.toMatchObject({ state: 'STARTING' });
+  },
+);
+
+it('selects pending finalization ahead of hundreds of cleaned recordings', async () => {
+  const db = database.connection.db!;
+  const recordings = db.collection('recordings');
+  const files = db.collection('files');
+  const history = Array.from({ length: 500 }, () => ({
+    _id: new Types.ObjectId(),
+    fileId: new Types.ObjectId(),
+    attemptId: randomUUID(),
+    sessionId: new Types.ObjectId(),
+    startedByUserId: new Types.ObjectId(),
+    startRequestId: randomUUID(),
+    generation: 1,
+    state: 'READY',
+  }));
+  await recordings.insertMany(history);
+  await files.insertMany(
+    history.map((row) => ({
+      _id: row.fileId,
+      purpose: 'RECORDING',
+      state: 'READY',
+      binding: { recordingId: row._id, attemptId: row.attemptId, generation: row.generation },
+      recordingArtifact: { temporary: { closedAt: new Date(), deletedAt: new Date() } },
+    })),
+  );
+  const current = {
+    _id: new Types.ObjectId(),
+    fileId: new Types.ObjectId(),
+    attemptId: randomUUID(),
+    sessionId: new Types.ObjectId(),
+    startedByUserId: new Types.ObjectId(),
+    startRequestId: randomUUID(),
+    generation: 1,
+    state: 'PROCESSING',
+    revision: 3,
+  };
+  await recordings.insertOne(current);
+  const artifactRef = randomUUID();
+  await files.insertOne({
+    _id: current.fileId,
+    purpose: 'RECORDING',
+    state: 'STAGED',
+    binding: { recordingId: current._id, attemptId: current.attemptId, generation: 1 },
+    recordingArtifact: { temporary: { closedAt: new Date(), deletedAt: null, key: artifactRef } },
+  });
+  const batch = await findRecordingFinalizationWork(recordingCollections(database).files, 4000);
+  expect(batch).toContainEqual(
+    expect.objectContaining({
+      artifactRef,
+      recording: expect.objectContaining({ _id: current._id }),
+    }),
+  );
+  expect(batch.some(({ _id }) => history.some((row) => row.fileId.equals(_id)))).toBe(false);
 });

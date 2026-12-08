@@ -1,3 +1,11 @@
+import { constants } from 'node:fs';
+import { access as checkPath, lstat, realpath } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
+import { preflightIndexes } from '../lib/database-preflight.js';
+import {
+  createRecordingFinalizationWorker,
+  recordingFinalizationIndex,
+} from '../recording/recording-finalization-worker.js';
 import type { createHttpAuth } from '../auth/http-auth.js';
 import { z } from 'zod';
 import { authFailure } from '../auth/http-auth.js';
@@ -34,9 +42,12 @@ export function createUploadRuntime(input: {
   const lifetime = new AbortController();
   let validUntil = 0;
   let directFilesReady = false;
+  let recordingWorker: ReturnType<typeof createRecordingFinalizationWorker> | undefined;
   let scratchFailure = false;
   let tick: Promise<void> | undefined;
   let timer: NodeJS.Timeout | undefined;
+  let recordingTimer: NodeJS.Timeout | undefined;
+  let recordingTick: Promise<void> | undefined;
   const ready = () =>
     !lifetime.signal.aborted &&
     !scratchFailure &&
@@ -179,7 +190,62 @@ export function createUploadRuntime(input: {
           storage,
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(10_000)]),
         );
+        const recordingRoot = input.env.RECORDING_SCRATCH_ROOT;
+        const ffprobe = input.env.RECORDING_FFPROBE_PATH;
+        if (recordingRoot && ffprobe && recordingRoot !== config.budget.scratchRoot) {
+          try {
+            if (
+              !(await preflightIndexes(input.database.connection, [recordingFinalizationIndex]))
+                .ready
+            ) {
+              throw new Error('Recording finalization index unavailable');
+            }
+            if (!isAbsolute(recordingRoot) || !isAbsolute(ffprobe)) {
+              throw new Error('Recording paths must be absolute');
+            }
+            const scratch = await lstat(recordingRoot);
+            if (
+              !scratch.isDirectory() ||
+              (process.platform !== 'win32' && (scratch.mode & 0o077) !== 0)
+            ) {
+              throw new Error('Recording scratch must be a private directory');
+            }
+            const canonicalPath = await realpath(recordingRoot);
+            if (canonicalPath === (await realpath(config.budget.scratchRoot))) {
+              throw new Error('Recording scratch must be separate');
+            }
+            await checkPath(ffprobe, constants.X_OK);
+            recordingWorker = createRecordingFinalizationWorker({
+              ...input,
+              storage,
+              scratchRoot: canonicalPath,
+              ffprobe,
+              signal: lifetime.signal,
+              bucket: config.r2.bucket,
+              queryMs: config.budget.queryMs,
+              maxBytes: 5_000_000_000,
+              deadlineMs: 10 * 60 * 1000,
+              reportFailure: () =>
+                logger.warn('A recording still requires finalization or cleanup.'),
+            });
+          } catch {
+            logger.warn('Recording finalization configuration or preflight failed.');
+          }
+        }
         if (lifetime.signal.aborted) return;
+        if (recordingWorker) {
+          const worker = recordingWorker;
+          const runRecordingSweep = () => {
+            if (!ready()) return;
+            recordingTick ??= worker
+              .sweep()
+              .catch(() => logger.warn('Recording finalization sweep could not run.'))
+              .finally(() => {
+                recordingTick = undefined;
+              });
+          };
+          recordingTimer = setInterval(runRecordingSweep, 5_000).unref();
+        }
         validUntil = Date.now() + 80_000;
         timer = setInterval(() => {
           tick ??= refresh().finally(() => {
@@ -196,8 +262,10 @@ export function createUploadRuntime(input: {
     async stop() {
       lifetime.abort();
       clearInterval(timer);
+      clearInterval(recordingTimer);
       await Promise.all([service?.stop(), download?.stop()]);
       await tick?.catch(() => {});
+      await recordingTick;
       storage?.close();
     },
   };

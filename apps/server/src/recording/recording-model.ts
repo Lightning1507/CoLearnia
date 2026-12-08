@@ -40,6 +40,24 @@ export type RecordingIdentity = {
   artifactRef: string;
 };
 
+export type RecordingMedia = {
+  container: 'MP4';
+  videoCodec: 'H264';
+  audioCodec: 'AAC';
+  durationMs: number;
+  width: number;
+  height: number;
+};
+
+export type RecordingReceipt = {
+  receiptId: string;
+  operationId: string;
+  attemptId: string;
+  generation: number;
+  fileId: Types.ObjectId;
+  committedAt: Date;
+};
+
 export type Recording = {
   _id: Types.ObjectId;
   workspaceId: Types.ObjectId;
@@ -60,6 +78,12 @@ export type Recording = {
   captureStartedAt: Date | null;
   captureDeadlineAt: Date | null;
   inputStoppedAt: Date | null;
+  commitOperationId?: string;
+  transferBucket?: string;
+  transferStarted?: boolean;
+  finalizationFailure?: 'INVALID_ARTIFACT';
+  readyAt?: Date;
+  storedReceipt?: RecordingReceipt;
 };
 
 export type RecordingFile = {
@@ -69,6 +93,7 @@ export type RecordingFile = {
   state: 'STAGED' | 'READY' | 'DELETE_PENDING';
   binding: { recordingId: Types.ObjectId; attemptId: string; generation: number };
   storageKey: string;
+  storageBucket?: string;
   mimeType: 'video/mp4' | null;
   byteSize: number | null;
   reservedBytes: number;
@@ -76,6 +101,8 @@ export type RecordingFile = {
   cleanupAfter: Date | null;
   createdAt: Date;
   updatedAt: Date;
+  media?: RecordingMedia;
+  integrity?: { algorithm: 'SHA256'; digest: string };
   recordingArtifact: {
     temporary: {
       key: string;
