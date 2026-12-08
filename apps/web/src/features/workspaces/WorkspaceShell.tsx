@@ -18,6 +18,7 @@ import { WorkspaceSearch } from './WorkspaceSearch';
 import { useWorkspaceDrawer, useWorkspaceTheme, workspaceInitials } from './workspace-appearance';
 import './workspace-shell.css';
 import { CallDockRegistration, MeetingNavigation } from './meeting-navigation';
+import { DirectNavigationContext } from '../direct/direct-navigation';
 
 const roleNames = { OWNER: 'Chủ Workspace', ADMIN: 'Quản trị viên', MEMBER: 'Thành viên' };
 
@@ -124,6 +125,7 @@ export function WorkspaceShell({
   persistentCallControls,
   sidebarControls,
   sidebarStatus,
+  directSidebar,
   contentOverride,
 }: WorkspaceShellProps) {
   const accessible = readableSidebarChannels(channels, workspace.id).map(({ channel }) => channel);
@@ -296,21 +298,27 @@ export function WorkspaceShell({
           live
           onSelect={select}
         />
-        <section className="ws-channel-group" aria-label="Trò chuyện riêng">
-          <div className="ws-section-heading">
-            <h2>Trò chuyện</h2>
-            <button
-              type="button"
-              className="ws-icon-button ws-small"
-              aria-label="Bắt đầu trò chuyện riêng"
-              aria-haspopup="dialog"
-              onClick={() => dm.current?.showModal()}
-            >
-              <WorkspaceIcon name="plus" />
-            </button>
-          </div>
-          <p className="ws-section-empty">Trò chuyện riêng chưa khả dụng.</p>
-        </section>
+        {directSidebar ? (
+          <DirectNavigationContext.Provider value={closeDrawer}>
+            {directSidebar}
+          </DirectNavigationContext.Provider>
+        ) : (
+          <section className="ws-channel-group" aria-label="Trò chuyện riêng">
+            <div className="ws-section-heading">
+              <h2>Trò chuyện</h2>
+              <button
+                type="button"
+                className="ws-icon-button ws-small"
+                aria-label="Bắt đầu trò chuyện riêng"
+                aria-haspopup="dialog"
+                onClick={() => dm.current?.showModal()}
+              >
+                <WorkspaceIcon name="plus" />
+              </button>
+            </div>
+            <p className="ws-section-empty">Trò chuyện riêng chưa khả dụng.</p>
+          </section>
+        )}
         {sidebarControls}
         {sidebarStatus}
       </nav>

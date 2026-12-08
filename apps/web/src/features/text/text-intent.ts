@@ -3,6 +3,7 @@ import {
   textMessageSendBodySchema,
   type TextHistoryMessage,
   type TextMessageSendBody,
+  directMessageSendBodySchema,
 } from '@colearnia/contracts';
 
 export type OutgoingText = {
@@ -15,9 +16,10 @@ export type OutgoingText = {
 export function newTextIntent(
   text: string,
   attachments: readonly { fileId: string; originalName: string }[] = [],
+  direct = false,
 ): OutgoingText {
   return {
-    payload: textMessageSendBodySchema.parse({
+    payload: (direct ? directMessageSendBodySchema : textMessageSendBodySchema).parse({
       clientMessageId: crypto.randomUUID(),
       text,
       ...(attachments.length && { attachmentIds: attachments.map((file) => file.fileId) }),

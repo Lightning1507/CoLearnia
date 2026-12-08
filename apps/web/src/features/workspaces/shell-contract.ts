@@ -45,6 +45,7 @@ export type WorkspaceShellProps = {
   persistentCallControls: ReactNode;
   sidebarControls?: ReactNode;
   sidebarStatus?: ReactNode;
+  directSidebar?: ReactNode;
   contentOverride?: ReactNode;
 };
 

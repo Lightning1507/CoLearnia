@@ -29,6 +29,10 @@ export function App() {
               <Route path="/workspaces" element={<AuthBoundary />} />
               <Route path="/workspaces/:workspaceId" element={<AuthBoundary />} />
               <Route
+                path="/workspaces/:workspaceId/direct/:conversationId"
+                element={<AuthBoundary />}
+              />
+              <Route
                 path="/workspaces/:workspaceId/channels/:channelId"
                 element={<AuthBoundary />}
               />

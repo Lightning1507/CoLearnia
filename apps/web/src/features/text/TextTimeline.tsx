@@ -3,6 +3,7 @@ import {
   textMessageMaxCodePoints,
   textAttachmentMaxCount,
   textMessageSendBodySchema,
+  directMessageSendBodySchema,
   type TextHistoryMessage,
 } from '@colearnia/contracts';
 import {
@@ -42,8 +43,10 @@ export function TextTimeline({
   scope = 'fixture',
   onLoadOlder,
   attachmentApi,
+  direct = false,
 }: {
   port: TextPort;
+  direct?: boolean;
   senderId: string;
   displayName: string;
   projection?: TextHistoryMessage[];
@@ -211,16 +214,17 @@ export function TextTimeline({
       setValidation('Tệp tạm đã hết hạn. Hãy bỏ tệp hết hạn và chọn lại.');
       return;
     }
-    const valid = textMessageSendBodySchema.safeParse({
+    const valid = (direct ? directMessageSendBodySchema : textMessageSendBodySchema).safeParse({
       text: draft,
       clientMessageId: '00000000-0000-4000-8000-000000000001',
+      ...(staged.length && { attachmentIds: staged.map((file) => file.fileId) }),
     });
     if (!valid.success) {
       setValidation('Nhập nội dung từ 1 đến 4.000 ký tự, gồm ít nhất một ký tự có nghĩa.');
       input.current?.focus();
       return;
     }
-    const intent = newTextIntent(draft, staged);
+    const intent = newTextIntent(draft, staged, direct);
     conversation.update(scope, (current) => ({ draft: '', outbox: [...current.outbox, intent] }));
     setDraftNotice('');
     setValidation('');
@@ -293,7 +297,11 @@ export function TextTimeline({
             {displayed.length === 0 && outbox.length === 0 && (
               <div className="text-chat-state">
                 <h2>Bắt đầu cuộc trò chuyện</h2>
-                <p>Gửi lời chào hoặc chia sẻ một câu hỏi với nhóm.</p>
+                <p>
+                  {direct
+                    ? 'Gửi tin nhắn hoặc chia sẻ tài liệu với người này.'
+                    : 'Gửi lời chào hoặc chia sẻ một câu hỏi với nhóm.'}
+                </p>
               </div>
             )}
             <ol className="text-message-list" aria-label="Lịch sử tin nhắn">
@@ -503,7 +511,13 @@ export function TextTimeline({
             disabled={state !== 'ready' || !connected}
             aria-invalid={!!validation}
             aria-describedby={validation ? `${composerId}-validation` : `${composerId}-help`}
-            placeholder={channelName ? `Nhắn vào #${channelName}…` : 'Viết tin nhắn cho nhóm…'}
+            placeholder={
+              direct
+                ? `Nhắn cho ${channelName ?? 'người nhận'}…`
+                : channelName
+                  ? `Nhắn vào #${channelName}…`
+                  : 'Viết tin nhắn cho nhóm…'
+            }
             onChange={(event) => {
               const characters = [...event.target.value];
               setDraft(characters.slice(0, textMessageMaxCodePoints).join(''));
@@ -524,7 +538,12 @@ export function TextTimeline({
           <button
             type="submit"
             aria-label="Gửi tin nhắn"
-            disabled={state !== 'ready' || !connected || !draft.trim() || !attachmentsReady}
+            disabled={
+              state !== 'ready' ||
+              !connected ||
+              (!draft.trim() && !(direct && attachments.entries.length > 0)) ||
+              !attachmentsReady
+            }
           >
             Gửi tin
           </button>
