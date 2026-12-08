@@ -57,6 +57,12 @@ FRAME indexes/validator và private R2 preflight theo
 DB hiện có. Browser test dùng object double có thể bật `COLEARNIA_BOARD_FRAMES=1`
 khi chạy kịch bản `syncs DISCUSSION` bên dưới; không phải evidence R2 thật.
 
+ACTIVITY dùng cùng config/provider theo [contract SCRUM-137](../contracts/activity-boards.md).
+Chạy kịch bản hai nhóm bằng `COLEARNIA_BOARD_ACTIVITY=1` và filter
+`-t 'syncs ACTIVITY'` trong cùng browser test dưới đây. Flag tự bật frame fixture;
+không là config production. Hai nhóm share/freeze riêng, kiểm ink/MAIN isolation,
+video tiếp tục dưới FROZEN, source dừng giữ frame và resume không ảnh hưởng nhóm kia.
+
 `MAIN_BOARD_ENABLED` là kill switch chung của board; tắt board không dừng media.
 Board nhóm cần `GROUP_BOARD_CONFIG_JSON={"liveStrokeTtlMs":number}` (100–120000 ms).
 Giữ chỗ freeze cần thêm `BOARD_INTENT_CONFIG_JSON={"ttlMs":number}` (1000–120000 ms).

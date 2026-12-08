@@ -213,10 +213,9 @@ export function RoomShell({
   const board: MainBoardView | undefined =
     boardTransport &&
     identity &&
-    ((projection?.viewer.scope.type === 'GROUP' && projection.viewer.scope.mode === 'DISCUSSION') ||
-      source?.sourceKind === 'SCREEN') &&
+    (projection?.viewer.scope.type === 'GROUP' || source?.sourceKind === 'SCREEN') &&
     (projection?.viewer.scope.type === 'GROUP' && projection.viewer.scope.mode === 'ACTIVITY'
-      ? source && sameSessionScope(source.scope, projection.viewer.scope)
+      ? !source || sameSessionScope(source.scope, projection.viewer.scope)
       : !source || source.scope.type === 'MAIN') &&
     (!source || source.publicationState === 'PUBLISHING') &&
     projection?.sessionId === identity.sessionId &&

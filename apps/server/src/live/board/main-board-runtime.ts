@@ -100,10 +100,11 @@ export function createMainBoardRuntime({
   const frameBoard = (input: BoardFrameRequest, resolved: ResolvedBoard) => {
     const { context, phase } = resolved;
     if (!enabled || !groupConfig) throw new Error('DEPENDENCY_UNAVAILABLE');
-    if (context.scope.type !== 'GROUP' || context.scope.mode !== 'DISCUSSION')
-      throw new Error('FORBIDDEN');
+    if (context.scope.type !== 'GROUP') throw new Error('FORBIDDEN');
     if (
-      phase !== 'GUIDANCE' ||
+      (context.scope.mode === 'DISCUSSION' && phase !== 'GUIDANCE') ||
+      (context.scope.mode === 'ACTIVITY' &&
+        (phase !== 'ACTIVITY' || Date.parse(context.scope.deadline) <= wallClock())) ||
       input.sessionId !== context.sessionId ||
       input.epoch !== context.epoch ||
       input.callGeneration !== context.callGeneration ||

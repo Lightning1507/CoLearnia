@@ -18,7 +18,8 @@ import {
 
 const chrome = process.env.COLEARNIA_BOARD_BROWSER;
 const manual = process.env.COLEARNIA_BOARD_MANUAL === '1';
-const frameMode = process.env.COLEARNIA_BOARD_FRAMES === '1';
+const activityMode = process.env.COLEARNIA_BOARD_ACTIVITY === '1';
+const frameMode = activityMode || process.env.COLEARNIA_BOARD_FRAMES === '1';
 const manualActivity = manual && process.env.COLEARNIA_BOARD_MANUAL_ACTIVITY === '1';
 const origin = 'http://127.0.0.1:5188';
 const backendPort = 3108;
@@ -105,11 +106,26 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[], sl
     const result = JSON.parse(String(data)) as {
       id?: number;
       method?: string;
-      params?: { response?: { payloadData?: string } };
+      params?: { response?: { payloadData?: string; url?: string; status?: number } };
       result?: unknown;
       error?: { message: string };
     };
     if (result.method === 'Page.javascriptDialogOpening') dialogOpen = true;
+    if (
+      result.method === 'Network.responseReceived' &&
+      result.params?.response?.url?.includes('/board/frames')
+    ) {
+      const response = result.params.response;
+      boardTiming.push({
+        kind: 'FRAME_HTTP',
+        status: response.status,
+        operation: response.url
+          ?.split('/')
+          .at(-1)
+          ?.replace(/^[a-f0-9]{24}$/, 'upload'),
+      });
+      if (boardTiming.length > 10) boardTiming.shift();
+    }
     if (result.method === 'Network.webSocketFrameSent') {
       const frame = result.params?.response?.payloadData;
       if (frame?.startsWith('42')) {
@@ -572,7 +588,7 @@ it.skipIf(!chrome)(
 );
 
 it.skipIf(!chrome)(
-  'syncs DISCUSSION ink and intent state across real browsers without leaking into another group or MAIN',
+  `syncs ${activityMode ? 'ACTIVITY' : 'DISCUSSION'} ink and intent state across real browsers without leaking into another group or MAIN`,
   async () => {
     console.info('SCRUM-135 browser: preparing isolated fixture');
     await disposeFixtures();
@@ -756,7 +772,7 @@ it.skipIf(!chrome)(
         }
         await browser.click('Người tham gia');
       }
-      if (manualActivity) {
+      if (manualActivity || activityMode) {
         await host.click('Người tham gia');
         await until(
           () => host.evaluate<boolean>("Boolean(document.querySelector('.activity-draft'))"),
@@ -788,13 +804,120 @@ it.skipIf(!chrome)(
             ),
           'Activity Alpha not entered',
         );
+        if (activityMode) {
+          assert(
+            await a.evaluate<boolean>(
+              `!document.querySelector('${canvas}')?.dataset.mainBoardSequence`,
+            ),
+            'ACTIVITY borrowed MAIN before its own share',
+          );
+        }
         await a.click('Chia sẻ màn hình');
         await Promise.all(
           [a, b].map((browser) =>
             until(() => browser.evaluate<boolean>(hasSequence(0)), 'Activity board missing'),
           ),
         );
-        await reviewManually([host, a, b, c]);
+        if (manual) {
+          await reviewManually([host, a, b, c]);
+          return;
+        }
+        await c.click('Chia sẻ màn hình');
+        await until(() => c.evaluate<boolean>(hasSequence(0)), 'Activity Beta board missing');
+        await Promise.all(
+          [a, c].map((peer) =>
+            until(
+              () =>
+                peer.evaluate<boolean>(
+                  `(() => { const v = document.querySelector('video[aria-label="Hình ảnh sân khấu"]'); return v?.readyState >= 2 && v.videoWidth > 0; })()`,
+                ),
+              'ACTIVITY source not decoded',
+            ),
+          ),
+        );
+        const videoTime = () =>
+          a.evaluate<number>(
+            `document.querySelector('video[aria-label="Hình ảnh sân khấu"]').currentTime`,
+          );
+        const beforeFreeze = await videoTime();
+        await Promise.all([a.click('Tạm dừng hình của nhóm'), c.click('Tạm dừng hình của nhóm')]);
+        const frozen = `Boolean(document.querySelector('[data-board-frame-id]')?.dataset.boardFrameId && document.querySelector('img[alt="Hình đã tạm dừng của nhóm"]')?.naturalWidth)`;
+        await Promise.all(
+          [a, b, c].map((peer) =>
+            until(() => peer.evaluate<boolean>(frozen), 'ACTIVITY frame missing'),
+          ),
+        ).catch(async (error) => {
+          for (const [index, peer] of [a, b, c].entries())
+            console.info(
+              'ACTIVITY freeze diagnostic',
+              index,
+              peer.errors(),
+              peer.boardTiming(),
+              await peer.evaluate(
+                `[...document.querySelectorAll('[role=status]')].map(el => el.textContent)`,
+              ),
+            );
+          throw error;
+        });
+        const frameId = `document.querySelector('[data-board-frame-id]').dataset.boardFrameId`;
+        assert.equal(await a.evaluate<string>(frameId), await b.evaluate<string>(frameId));
+        assert.notEqual(await a.evaluate<string>(frameId), await c.evaluate<string>(frameId));
+        await draw(a, 3);
+        await until(
+          () => b.evaluate<boolean>(`${hasSequence(3)} && ${hasInk}`),
+          'ACTIVITY ink missing at peer',
+        );
+        assert(
+          await c.evaluate<boolean>(`${hasSequence(2)} && !${hasInk}`),
+          'ACTIVITY ink leaked to Beta',
+        );
+        assert(
+          await host.evaluate<boolean>(`${hasSequence(0)} && !${hasInk}`),
+          'ACTIVITY ink leaked to MAIN',
+        );
+        await until(
+          async () => (await videoTime()) > beforeFreeze,
+          'ACTIVITY video stopped behind frame',
+        );
+        await a.click('Dừng chia sẻ màn hình');
+        await until(
+          () =>
+            a.evaluate<boolean>(
+              `[...document.querySelectorAll('button')].some(b => b.getAttribute('aria-label') === 'Chia sẻ màn hình' && !b.disabled)`,
+            ),
+          'ACTIVITY source did not stop',
+        );
+        await Promise.all(
+          [a, b].map((peer) =>
+            until(
+              () => peer.evaluate<boolean>(frozen),
+              'Stopping ACTIVITY source lost frozen frame',
+            ),
+          ),
+        );
+        await mkdir('test-results/scrum137-frame-browser', { recursive: true });
+        for (const [label, peer] of [
+          ['alpha', a],
+          ['beta', c],
+        ] as const) {
+          const screenshot = await peer.cdp<{ data: string }>('Page.captureScreenshot', {
+            format: 'png',
+          });
+          await writeFile(
+            `test-results/scrum137-frame-browser/${label}.png`,
+            Buffer.from(screenshot.data, 'base64'),
+          );
+        }
+        await b.click('Cho nhóm trở lại trực tiếp');
+        await until(() => b.evaluate<boolean>(`!${frozen}`), 'ACTIVITY resume kept old frame');
+        await until(
+          () =>
+            b.evaluate<boolean>(
+              `document.body.innerText.includes('Chưa có nguồn chia sẻ sẵn sàng.')`,
+            ),
+          'ACTIVITY resume did not show no-source',
+        );
+        assert(await c.evaluate<boolean>(frozen), 'ACTIVITY resume disturbed Beta');
         return;
       }
       await createGroup(a, 'Board Alpha', ['Board Alice', 'Board Bob']);
