@@ -48,7 +48,13 @@ const stroke = strokeDraft.extend({
   authorId: sessionParticipantIdSchema,
   expiresAt: z.iso.datetime().optional(),
 });
-const sequence = { context: mainBoardContextSchema, sequence: revision, version: revision };
+const sequence = {
+  context: mainBoardContextSchema,
+  sequence: revision,
+  version: revision,
+  // Additive for non-expiring MAIN packets; required below when a TTL is present.
+  serverTime: z.iso.datetime().optional(),
+};
 const mutationContext = { board: mainBoardContextSchema, baseVersion: revision };
 
 export const mainBoardCommandSchema = z.discriminatedUnion('kind', [
@@ -82,10 +88,14 @@ export const mainBoardCommandSchema = z.discriminatedUnion('kind', [
 ]);
 
 export const mainBoardEventSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('COMMIT'), ...sequence, stroke }),
+  z
+    .strictObject({ kind: z.literal('COMMIT'), ...sequence, stroke })
+    .refine((event) => !event.stroke.expiresAt || Boolean(event.serverTime)),
   z.strictObject({ kind: z.literal('UNDO'), ...sequence, strokeId: z.uuid() }),
   z.strictObject({ kind: z.literal('CLEAR'), ...sequence }),
-  z.strictObject({ kind: z.literal('INTENT'), ...sequence, intent: boardIntentSchema.nullable() }),
+  z
+    .strictObject({ kind: z.literal('INTENT'), ...sequence, intent: boardIntentSchema.nullable() })
+    .refine((event) => !event.intent || Boolean(event.serverTime)),
 ]);
 export const mainBoardPreviewSchema = z.strictObject({
   context: mainBoardContextSchema,
@@ -96,12 +106,18 @@ export const mainBoardPreviewSchema = z.strictObject({
 });
 export const mainBoardAckSchema = commandAckSchema(
   z.discriminatedUnion('kind', [
-    z.strictObject({
-      kind: z.literal('SNAPSHOT'),
-      ...sequence,
-      strokes: z.array(stroke).max(mainBoardLimits.strokes),
-      intent: boardIntentSchema.nullable().optional(),
-    }),
+    z
+      .strictObject({
+        kind: z.literal('SNAPSHOT'),
+        ...sequence,
+        strokes: z.array(stroke).max(mainBoardLimits.strokes),
+        intent: boardIntentSchema.nullable().optional(),
+      })
+      .refine(
+        (snapshot) =>
+          Boolean(snapshot.serverTime) ||
+          (!snapshot.intent && snapshot.strokes.every((stroke) => !stroke.expiresAt)),
+      ),
     z.strictObject({
       kind: z.literal('MUTATION'),
       duplicate: z.boolean(),

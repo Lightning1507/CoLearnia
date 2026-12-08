@@ -5,6 +5,7 @@ import { attachLocalBoard } from './localBoard';
 import { useMainBoard } from './useMainBoard';
 import type { MainBoardTransport } from './useMainBoard';
 import type { StageVideoContentRect } from '../room/stageVideoContentRect';
+import { boardTime } from './boardClock';
 
 export type MainBoardView = {
   transport: MainBoardTransport;
@@ -31,7 +32,7 @@ export function MainBoardDrawingLayer({
   const [color, setColor] = useState('#ff4655');
   const [width, setWidth] = useState(0.008);
   const [renderStatus, setRenderStatus] = useState<'ready' | 'full' | 'error'>('ready');
-  const [clock, setClock] = useState(Date.now);
+  const [clock, setClock] = useState(() => performance.now());
   const brush = useRef({ color, width });
   const enabled = Boolean(
     canDraw && drawing && rect && state.snapshot && !state.busy && renderStatus !== 'error',
@@ -67,14 +68,16 @@ export function MainBoardDrawingLayer({
   useLayoutEffect(() => {
     renderer.current?.project(
       state.snapshot?.strokes.filter(
-        (stroke) => !stroke.expiresAt || Date.parse(stroke.expiresAt) > clock,
+        (stroke) =>
+          !stroke.expiresAt ||
+          (state.clock && Date.parse(stroke.expiresAt) > boardTime(state.clock, performance.now())),
       ) ?? [],
       state.preview,
     );
-  }, [state.snapshot, state.preview, clock]);
+  }, [state.snapshot, state.preview, state.clock, clock]);
   useLayoutEffect(() => {
     if (projection.viewer.scope.type !== 'GROUP') return;
-    const timer = setInterval(() => setClock(Date.now()), 100);
+    const timer = setInterval(() => setClock(performance.now()), 100);
     return () => clearInterval(timer);
   }, [projection.viewer.scope.type]);
   useLayoutEffect(

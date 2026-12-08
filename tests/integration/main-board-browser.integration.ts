@@ -92,6 +92,8 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[], sl
   let id = 0;
   let dialogOpen = false;
   let policyRevision = -1;
+  let boardSnapshots = 0;
+  const boardTiming: unknown[] = [];
   const errors: string[] = [];
   const pending = new Map<
     number,
@@ -106,12 +108,42 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[], sl
       error?: { message: string };
     };
     if (result.method === 'Page.javascriptDialogOpening') dialogOpen = true;
+    if (result.method === 'Network.webSocketFrameSent') {
+      const frame = result.params?.response?.payloadData;
+      if (frame?.startsWith('42')) {
+        const start = frame.indexOf('[');
+        if (start >= 0) {
+          const [event, command] = JSON.parse(frame.slice(start)) as [string, { kind?: string }];
+          if (event === 'board.main.command' && command?.kind === 'SNAPSHOT') boardSnapshots++;
+        }
+      }
+    }
     if (result.method === 'Network.webSocketFrameReceived') {
       const frame = result.params?.response?.payloadData;
       if (frame?.startsWith('43')) {
         const start = frame.indexOf('[');
         if (start >= 0) {
-          const [ack] = JSON.parse(frame.slice(start)) as [{ error?: { code?: string } }];
+          const [ack] = JSON.parse(frame.slice(start)) as [
+            {
+              error?: { code?: string };
+              data?: {
+                kind?: string;
+                serverTime?: string;
+                sequence?: number;
+                event?: { serverTime?: string; stroke?: { expiresAt?: string } };
+              };
+            },
+          ];
+          if (ack.data?.kind === 'SNAPSHOT' || ack.data?.kind === 'MUTATION') {
+            boardTiming.push({
+              kind: ack.data.kind,
+              sequence: ack.data.sequence,
+              serverTime: ack.data.serverTime,
+              eventTime: ack.data.event?.serverTime,
+              expiresAt: ack.data.event?.stroke?.expiresAt,
+            });
+            if (boardTiming.length > 10) boardTiming.shift();
+          }
           if (ack?.error?.code) {
             errors.push(ack.error.code);
             if (errors.length > 20) errors.shift();
@@ -225,6 +257,8 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[], sl
     click,
     policyRevision: () => policyRevision,
     errors: () => errors,
+    boardSnapshots: () => boardSnapshots,
+    boardTiming: () => boardTiming,
     async confirmClear(accept: boolean) {
       dialogOpen = false;
       await evaluate(
@@ -599,6 +633,12 @@ it.skipIf(!chrome)(
       console.info('SCRUM-135 browser: host joined');
       for (const account of accounts) {
         const browser = await startBrowser(account.cookie, closers, members.length + 1);
+        // Establish each device's fixed wall-clock skew before Socket.IO creates
+        // heartbeat deadlines. Jumping it after join tests connection recovery too.
+        if (!manual && members.length < 2)
+          await browser.cdp('Page.addScriptToEvaluateOnNewDocument', {
+            source: `const realNow = Date.now.bind(Date); Date.now = () => realNow() + ${members.length === 0 ? 60_000 : -60_000};`,
+          });
         await browser.cdp('Page.navigate', { url });
         await browser.click('Tham gia cuộc họp');
         let retries = 0;
@@ -828,7 +868,16 @@ it.skipIf(!chrome)(
         await until(
           () => browser.evaluate<boolean>(`${hasSequence(sequence)} && ${hasInk}`),
           'Own stroke missing',
-        );
+        ).catch(async (error) => {
+          console.info('SCRUM-135 draw diagnostic', {
+            errors: browser.errors(),
+            timing: browser.boardTiming(),
+            view: await browser.evaluate(
+              `({ statuses: [...document.querySelectorAll('[role=status]')].map(el => el.textContent), sequences: [...document.querySelectorAll('${canvas}')].map(el => el.dataset.mainBoardSequence) })`,
+            ),
+          });
+          throw error;
+        });
       }
       await draw(a, 1);
       await until(
@@ -880,6 +929,48 @@ it.skipIf(!chrome)(
         async () => (await time()) > before,
         'Media stopped while drawing or reserving intent',
       );
+      const expiryReads = [a.boardSnapshots(), b.boardSnapshots()];
+      assert(
+        expiryReads.every((count) => count > 0),
+        'Board snapshot instrumentation missing',
+      );
+      await a.click('Chuẩn bị tạm dừng hình');
+      await until(
+        () =>
+          b.evaluate<boolean>(
+            "document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
+          ),
+        'Second reservation not delivered',
+      );
+      await delay(2000);
+      for (const browser of [a, b]) {
+        assert(await browser.evaluate<boolean>(hasInk), 'Clock skew hid LIVE ink before its TTL');
+        assert(
+          await browser.evaluate<boolean>(
+            "document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
+          ),
+          'Clock skew expired intent early',
+        );
+      }
+      await delay(29_000);
+      for (const [index, browser] of [a, b].entries()) {
+        await until(() => browser.evaluate<boolean>(`!${hasInk}`), 'LIVE ink survived server TTL');
+        await until(
+          () =>
+            browser.evaluate<boolean>(
+              "!document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
+            ),
+          'Intent survived server TTL',
+        );
+        assert(
+          browser.boardSnapshots() - expiryReads[index]! <= 5,
+          'Intent expiry caused a snapshot loop',
+        );
+      }
+      console.info(
+        'SCRUM-135 clock skew: +60000/-60000 ms, LIVE/intent expiry PASS; snapshot deltas',
+        [a.boardSnapshots() - expiryReads[0]!, b.boardSnapshots() - expiryReads[1]!],
+      );
       await b.click('Người tham gia');
       await b.evaluate("document.querySelector('.discussion-controls').open = true; true");
       await b.click('Về phòng chung');
@@ -905,5 +996,5 @@ it.skipIf(!chrome)(
       for (const close of closers.reverse()) await close();
     }
   },
-  manual ? 1_300_000 : 120_000,
+  manual ? 1_300_000 : 180_000,
 );

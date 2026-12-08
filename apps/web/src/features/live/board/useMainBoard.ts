@@ -15,6 +15,8 @@ import type {
   SessionProjection,
   BoardIntentCommand,
 } from '@colearnia/contracts';
+import { boardTime, observeBoardTime } from './boardClock';
+import type { BoardClock } from './boardClock';
 
 export type MainBoardTransport = {
   requestBoard(input: MainBoardCommand, signal: AbortSignal): Promise<unknown>;
@@ -26,6 +28,7 @@ type Snapshot = Extract<Extract<MainBoardAck, { data: unknown }>['data'], { kind
 type Preview = Extract<MainBoardDelivery['board'], { kind: 'PREVIEW' }>;
 type Brush = Pick<MainBoardStroke, 'color' | 'width' | 'points'>;
 type State = {
+  clock?: BoardClock | undefined;
   bindingKey?: string;
   snapshot?: Snapshot;
   preview?: Preview | undefined;
@@ -88,6 +91,7 @@ export function useMainBoard(
     let previewTimer: ReturnType<typeof setTimeout> | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    let expiryReadIntentId: string | undefined;
     const scope = JSON.parse(boardScopeKey) as SessionProjection['viewer']['scope'];
     let wanted = 0;
     const stamp = () => ({
@@ -116,12 +120,27 @@ export function useMainBoard(
       context.source.sourceId === sourceId &&
       context.source.sourceGeneration === sourceGeneration &&
       context.source.sourceRevision === sourceRevision;
+    function scheduleIntentExpiry() {
+      clearTimeout(expiryTimer);
+      const intent = view.snapshot?.intent;
+      if (!intent || !view.clock || intent.intentId === expiryReadIntentId) return;
+      expiryTimer = setTimeout(
+        () => {
+          // One expiry read per intent, even if a delayed snapshot still contains it.
+          // The existing periodic repair handles a dropped terminal delivery.
+          expiryReadIntentId = intent.intentId;
+          resync();
+        },
+        Math.max(0, Date.parse(intent.expiresAt) - boardTime(view.clock)) + 50,
+      );
+    }
     async function readSnapshot() {
       let timedOut = false;
       try {
         for (let attempt = 0; attempt < 4; attempt++) {
           signal.throwIfAborted();
           const input = { ...stamp(), kind: 'SNAPSHOT' as const, payload: { source, scope } };
+          const started = performance.now();
           const ack = mainBoardAckSchema.parse(await transport.requestBoard(input, signal));
           signal.throwIfAborted();
           if (input.expectedPolicyRevision !== revision.current) continue;
@@ -156,13 +175,13 @@ export function useMainBoard(
             current.sequence > ack.data.sequence
           )
             return true;
-          apply({ snapshot: ack.data, preview: undefined, status: undefined });
-          clearTimeout(expiryTimer);
-          if (ack.data.intent)
-            expiryTimer = setTimeout(
-              () => void resync(),
-              Math.max(0, Date.parse(ack.data.intent.expiresAt) - Date.now()) + 50,
-            );
+          apply({
+            snapshot: ack.data,
+            clock: observeBoardTime(view.clock, ack.data.serverTime, started),
+            preview: undefined,
+            status: undefined,
+          });
+          scheduleIntentExpiry();
           return true;
         }
         timedOut = true;
@@ -222,6 +241,7 @@ export function useMainBoard(
               ? []
               : current.strokes;
       apply({
+        clock: observeBoardTime(view.clock, event.serverTime, performance.now()),
         snapshot: {
           ...current,
           strokes,
@@ -232,12 +252,7 @@ export function useMainBoard(
         preview: undefined,
       });
       if (event.kind === 'INTENT') {
-        clearTimeout(expiryTimer);
-        if (event.intent)
-          expiryTimer = setTimeout(
-            () => void resync(),
-            Math.max(0, Date.parse(event.intent.expiresAt) - Date.now()) + 50,
-          );
+        scheduleIntentExpiry();
       }
     };
     const unsubscribe = transport.subscribeBoard(receive);

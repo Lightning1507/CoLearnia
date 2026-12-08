@@ -4,6 +4,7 @@ import {
   boardIntentAckSchema,
   mainBoardAckSchema,
   mainBoardCommandSchema,
+  mainBoardEventSchema,
 } from '@colearnia/contracts';
 import type {
   LiveContext,
@@ -140,6 +141,41 @@ function reserved(
 }
 
 describe('group boards: shared runtime and scope isolation', () => {
+  it('stamps TTL snapshots and deliveries with server time and rejects TTL packets without it', () => {
+    const f = fixture();
+    const first = f.snapshot();
+    const committed = f.runtime.execute(
+      {
+        ...stamp(),
+        kind: 'COMMIT',
+        payload: { board: first.context, baseVersion: 0, stroke: brush },
+      },
+      f.resolved(),
+    );
+    expect(committed.event).toMatchObject({ serverTime: first.serverTime });
+    if (committed.event?.kind !== 'COMMIT') throw new Error('Commit expected');
+    expect(
+      Date.parse(committed.event.stroke.expiresAt!) - Date.parse(committed.event.serverTime!),
+    ).toBe(2000);
+    expect(
+      mainBoardEventSchema.safeParse({ ...committed.event, serverTime: undefined }).success,
+    ).toBe(false);
+    f.advance(500);
+    const current = f.snapshot();
+    expect(Date.parse(current.serverTime!) - Date.parse(first.serverTime!)).toBe(500);
+    expect(
+      mainBoardAckSchema.safeParse({
+        requestId: randomUUID(),
+        data: { ...current, serverTime: undefined },
+      }).success,
+    ).toBe(false);
+    const reserved = f.runtime.executeIntent(f.begin(first.context, actor, 1), f.resolved());
+    expect(reserved.event).toMatchObject({ kind: 'INTENT', serverTime: current.serverTime });
+    expect(mainBoardEventSchema.safeParse(reserved.event).success).toBe(true);
+    expect(
+      mainBoardEventSchema.safeParse({ ...reserved.event, serverTime: undefined }).success,
+    ).toBe(false);
+  });
   it('shares a DISCUSSION board between current members, isolates MAIN and other groups, deduplicates ACK loss', () => {
     const f = fixture();
     const board = f.snapshot().context;

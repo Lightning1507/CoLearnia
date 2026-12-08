@@ -179,6 +179,7 @@ export function createMainBoardRuntime({
             requestId,
             data: {
               kind: 'SNAPSHOT',
+              serverTime: new Date(wallClock()).toISOString(),
               context: board.context,
               sequence: board.sequence,
               version: board.version,
@@ -232,6 +233,7 @@ export function createMainBoardRuntime({
       if (board.version === Number.MAX_SAFE_INTEGER) return fail('SERVER_BUSY');
 
       const stamp = {
+        serverTime: new Date(wallClock()).toISOString(),
         context: board.context,
         sequence: board.sequence + 1,
         version: board.version + 1,
@@ -365,6 +367,7 @@ export function createMainBoardRuntime({
           ack,
           event: {
             kind: 'INTENT',
+            serverTime: new Date(wallClock()).toISOString(),
             context: board.context,
             sequence: board.sequence,
             version: board.version,
