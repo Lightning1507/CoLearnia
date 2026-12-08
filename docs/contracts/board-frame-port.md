@@ -90,3 +90,22 @@ cho ref dùng chung. M3 cần review stage/resize và kiểm media thật. Số 
 chính xác và byte ở overlay là cấu hình local để đo. Wire format, quota FRAME
 và thời gian/fade của nét tạm chờ review; chưa đăng ký socket event, storage
 provider hoặc freeze runtime trong SCRUM-133.
+
+## Quyết định thu ref trong SCRUM-111
+
+`resolveBoardFrameRetirement` tại `apps/server/src/files/board-frame-retirement.ts`
+đối chiếu context, nguồn, owner, intent, frame và ref với trạng thái đã lưu.
+Invalidation cũ cho intent chưa công bố trả `CONFLICT` nếu publish đã thắng.
+Cold invalidation cho frame đã công bố cần xác nhận context đã hết hiệu lực.
+Kết quả chỉ rút đúng ref. Provider phải đối soát các ref còn lại trước khi dọn byte.
+
+SCRUM-135 đã bàn giao [resolver intent/source và closer cho reservation LIVE](group-board-intents.md)
+trong PR #214. Consumer FRAME dùng `resolveBoardIntent` với socket và auth từ
+server trước khi cấp quyền upload, rồi kiểm lại sau I/O và trước khi bind hoặc
+publish. Quyết định thu ref vẫn đọc trạng thái đã lưu trong cùng transaction
+hoặc gate với publish.
+
+Các ca policy của SCRUM-111 kiểm quyết định thu ref ở mức unit. Nối provider
+upload/bind/download và adapter thu quyền FRAME, cùng kiểm MongoDB/R2, là phần
+tích hợp tiếp theo. Closer của SCRUM-135 thu reservation LIVE. Cleanup ref hoặc
+byte của FRAME cần provider xử lý theo kết quả đối soát riêng.

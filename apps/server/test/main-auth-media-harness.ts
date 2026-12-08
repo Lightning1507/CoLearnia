@@ -173,6 +173,7 @@ async function isolatedDomainCleanup(value: SessionCleanupRequest): Promise<Sess
 export async function setup(
   options: {
     productionRuntime?: boolean;
+    boardConfig?: { liveStrokeTtlMs: number; intentTtlMs: number };
     meetingImages?: {
       scratchRoot: string;
       storage: Parameters<typeof createUploadService>[0]['storage'] &
@@ -197,6 +198,10 @@ export async function setup(
 ) {
   const config = {
     ...baseConfig,
+    ...(options.boardConfig && {
+      GROUP_BOARD_CONFIG_JSON: { liveStrokeTtlMs: options.boardConfig.liveStrokeTtlMs },
+      BOARD_INTENT_CONFIG_JSON: { ttlMs: options.boardConfig.intentTtlMs },
+    }),
     APP_ORIGIN: options.origin ?? baseConfig.APP_ORIGIN,
     MEDIA_LOCAL_DIRECT: options.localDirectMedia ?? baseConfig.MEDIA_LOCAL_DIRECT,
   };
@@ -748,6 +753,7 @@ export async function setup(
       );
     },
     registry,
+    resolveBoardIntent: mainRuntime?.resolveBoardIntent,
     coordinator,
     revocations,
     authority,

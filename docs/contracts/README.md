@@ -1,5 +1,7 @@
 # Contracts
 
+**Board LIVE nhóm / freeze intent (SCRUM-135):** [scope/source, CAS, resolver và cleanup](group-board-intents.md).
+
 **RoomShell ACTIVITY (SCRUM-121):** [preview/edit/start, countdown chung và điều khiển help theo scope](activity-room-client.md).
 
 **Audio nhóm/volume/announcement (SCRUM-119):** [graph dùng chung, preference, routing và vòng đời client](group-audio-client.md).

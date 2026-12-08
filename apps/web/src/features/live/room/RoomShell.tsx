@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef } from 'react';
 import type { MediaSourceDescriptor, SessionProjection } from '@colearnia/contracts';
+import { sameSessionScope } from '@colearnia/contracts';
 import type { FocusEvent, ReactNode } from 'react';
 import type { CallHandle, CallIdentity, CallSnapshot } from '../runtime/callController';
 import { DeviceMediaControls } from './DeviceMediaControls';
@@ -213,13 +214,14 @@ export function RoomShell({
     boardTransport &&
     identity &&
     source?.sourceKind === 'SCREEN' &&
-    source.scope.type === 'MAIN' &&
+    (projection?.viewer.scope.type === 'GROUP' && projection.viewer.scope.mode === 'ACTIVITY'
+      ? sameSessionScope(source.scope, projection.viewer.scope)
+      : source.scope.type === 'MAIN') &&
     source.publicationState === 'PUBLISHING' &&
     projection?.sessionId === identity.sessionId &&
     projection.epoch === identity.epoch &&
     projection.viewer.callGeneration === identity.callGeneration &&
     projection.viewer.participantId === identity.participantId &&
-    projection.viewer.scope.type === 'MAIN' &&
     projection.permissions.readBoard
       ? {
           transport: boardTransport,
@@ -228,13 +230,20 @@ export function RoomShell({
             sourceId: source.sourceId,
             sourceGeneration: source.sourceGeneration,
             sourceRevision: source.sourceRevision,
-            scope: { type: 'MAIN' },
+            scope: source.scope,
           },
           canDraw:
-            projection.phase === 'GUIDANCE' &&
-            projection.viewer.role === 'HOST' &&
-            projection.hostParticipantId === identity.participantId &&
+            (projection.viewer.scope.type === 'GROUP' ||
+              (projection.phase === 'GUIDANCE' &&
+                projection.viewer.role === 'HOST' &&
+                projection.hostParticipantId === identity.participantId)) &&
             projection.permissions.drawBoard,
+          canClear:
+            projection.viewer.scope.type === 'MAIN'
+              ? projection.viewer.role === 'HOST' &&
+                projection.hostParticipantId === identity.participantId
+              : source.ownerParticipantId === identity.participantId ||
+                projection.viewer.role === 'HOST',
         }
       : undefined;
   const boardKey =
@@ -245,6 +254,7 @@ export function RoomShell({
       identity?.callGeneration,
       projection?.viewer.audienceEpoch,
       board.canDraw,
+      projection?.viewer.scope,
       source?.sourceId,
       source?.sourceGeneration,
       source?.sourceRevision,

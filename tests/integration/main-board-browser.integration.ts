@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,6 +16,8 @@ import {
 } from '../../apps/server/test/main-auth-media-harness.js';
 
 const chrome = process.env.COLEARNIA_BOARD_BROWSER;
+const manual = process.env.COLEARNIA_BOARD_MANUAL === '1';
+const manualActivity = manual && process.env.COLEARNIA_BOARD_MANUAL_ACTIVITY === '1';
 const origin = 'http://127.0.0.1:5188';
 const backendPort = 3108;
 if (chrome) {
@@ -27,7 +29,9 @@ if (chrome) {
 }
 
 async function until<T>(probe: () => Promise<T>, label: string): Promise<NonNullable<T>> {
-  for (let i = 0; i < 120; i++) {
+  // Manual fixture preparation can wait for the app's normal reconnect flow.
+  // Automated assertions retain their original twelve-second readiness limit.
+  for (let i = 0; i < (manual ? 720 : 120); i++) {
     const value = await probe();
     if (value) return value;
     await delay(100);
@@ -35,15 +39,20 @@ async function until<T>(probe: () => Promise<T>, label: string): Promise<NonNull
   throw new Error(label);
 }
 
-async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
+async function startBrowser(cookie: string, closers: (() => Promise<void>)[], slot = 0) {
   const temp = await realpath(tmpdir());
   const profile = await mkdtemp(join(temp, 'colearnia-board-'));
   const child = spawn(
     chrome!,
     [
-      '--headless',
+      ...(manual ? [] : ['--headless']),
+      '--disable-gpu',
       '--disable-background-networking',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows',
       '--no-first-run',
+      ...(manual ? ['--disable-features=Translate'] : []),
       '--remote-debugging-port=0',
       `--user-data-dir=${profile}`,
       '--window-size=1280,800',
@@ -51,7 +60,7 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
       '--use-fake-ui-for-media-stream',
       'about:blank',
     ],
-    { stdio: 'ignore', windowsHide: true },
+    { stdio: 'ignore', windowsHide: !manual },
   );
   closers.push(async () => {
     if (child.exitCode === null && child.signalCode === null) {
@@ -83,6 +92,9 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
   let id = 0;
   let dialogOpen = false;
   let policyRevision = -1;
+  let boardSnapshots = 0;
+  const boardTiming: unknown[] = [];
+  const errors: string[] = [];
   const pending = new Map<
     number,
     (result: { result?: unknown; error?: { message: string } }) => void
@@ -96,8 +108,48 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
       error?: { message: string };
     };
     if (result.method === 'Page.javascriptDialogOpening') dialogOpen = true;
+    if (result.method === 'Network.webSocketFrameSent') {
+      const frame = result.params?.response?.payloadData;
+      if (frame?.startsWith('42')) {
+        const start = frame.indexOf('[');
+        if (start >= 0) {
+          const [event, command] = JSON.parse(frame.slice(start)) as [string, { kind?: string }];
+          if (event === 'board.main.command' && command?.kind === 'SNAPSHOT') boardSnapshots++;
+        }
+      }
+    }
     if (result.method === 'Network.webSocketFrameReceived') {
       const frame = result.params?.response?.payloadData;
+      if (frame?.startsWith('43')) {
+        const start = frame.indexOf('[');
+        if (start >= 0) {
+          const [ack] = JSON.parse(frame.slice(start)) as [
+            {
+              error?: { code?: string };
+              data?: {
+                kind?: string;
+                serverTime?: string;
+                sequence?: number;
+                event?: { serverTime?: string; stroke?: { expiresAt?: string } };
+              };
+            },
+          ];
+          if (ack.data?.kind === 'SNAPSHOT' || ack.data?.kind === 'MUTATION') {
+            boardTiming.push({
+              kind: ack.data.kind,
+              sequence: ack.data.sequence,
+              serverTime: ack.data.serverTime,
+              eventTime: ack.data.event?.serverTime,
+              expiresAt: ack.data.event?.stroke?.expiresAt,
+            });
+            if (boardTiming.length > 10) boardTiming.shift();
+          }
+          if (ack?.error?.code) {
+            errors.push(ack.error.code);
+            if (errors.length > 20) errors.shift();
+          }
+        }
+      }
       if (frame?.startsWith('42[')) {
         const [event, packet] = JSON.parse(frame.slice(2)) as [string, { policyRevision?: number }];
         if (
@@ -111,14 +163,20 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
   });
   async function cdp<T = unknown>(method: string, params: Record<string, unknown> = {}) {
     const key = ++id;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       return await new Promise<T>((resolve, reject) => {
+        timeout = setTimeout(
+          () => reject(new Error(`Browser command timed out: ${method}`)),
+          10000,
+        );
         pending.set(key, ({ result, error }) =>
           error ? reject(new Error(error.message)) : resolve(result as T),
         );
         socket.send(JSON.stringify({ id: key, method, params }));
       });
     } finally {
+      clearTimeout(timeout);
       pending.delete(key);
     }
   }
@@ -129,6 +187,24 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
     );
     assert(!result.exceptionDetails, `Browser expression failed: ${expression}`);
     return result.result.value;
+  }
+  if (manual) {
+    const available = await evaluate<{ width: number; height: number }>(
+      '({width:screen.availWidth,height:screen.availHeight})',
+    );
+    const { windowId } = await cdp<{ windowId: number }>('Browser.getWindowForTarget');
+    const width = Math.floor(available.width / 2),
+      height = Math.floor(available.height / 2);
+    await cdp('Browser.setWindowBounds', {
+      windowId,
+      bounds: {
+        windowState: 'normal',
+        width,
+        height,
+        left: (slot % 2) * width,
+        top: Math.floor(slot / 2) * height,
+      },
+    });
   }
   await cdp('Page.enable');
   await cdp('Network.enable');
@@ -167,7 +243,7 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
         evaluate<boolean>(`
     (() => {
       const b = [...document.querySelectorAll('button')].find(el =>
-        !el.disabled && el.getClientRects().length &&
+        !el.disabled && el.getAttribute('aria-disabled') !== 'true' && el.getClientRects().length &&
         (el.textContent.trim() === ${JSON.stringify(label)} ||
          el.getAttribute('aria-label') === ${JSON.stringify(label)}));
       if (!b) return false;
@@ -180,6 +256,9 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
     cdp,
     click,
     policyRevision: () => policyRevision,
+    errors: () => errors,
+    boardSnapshots: () => boardSnapshots,
+    boardTiming: () => boardTiming,
     async confirmClear(accept: boolean) {
       dialogOpen = false;
       await evaluate(
@@ -189,6 +268,62 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[]) {
       await cdp('Page.handleJavaScriptDialog', { accept });
     },
   };
+}
+
+// Manual mode prepares synthetic accounts/groups only. All review actions are
+// performed in the visible app; capture.txt requests observation, never actions.
+// Returning from this fixture is not an automated acceptance result.
+async function reviewManually(browsers: Awaited<ReturnType<typeof startBrowser>>[]) {
+  const output = join(process.cwd(), 'test-results', 'scrum135-manual');
+  await mkdir(output, { recursive: true });
+  const names = ['Host', 'Alice', 'Bob', 'Carol'];
+  for (const [index, browser] of browsers.entries())
+    await browser.evaluate(`document.title = 'SCRUM-135 ${names[index]}'; true`);
+  await writeFile(
+    join(output, 'ready.json'),
+    JSON.stringify(
+      {
+        time: new Date().toISOString(),
+        build: process.env.COLEARNIA_BOARD_REVIEW_BUILD,
+        browser: await browsers[0]!.cdp('Browser.getVersion'),
+      },
+      null,
+      2,
+    ),
+  );
+  console.info('Manual fixture ready: Host MAIN, Alice/Bob Alpha, Carol Beta');
+  let captures = 0;
+  for (let iteration = 0; iteration < 1200; iteration++) {
+    const label = (await readFile(join(output, 'capture.txt'), 'utf8').catch(() => '')).trim();
+    if (label === 'stop') return;
+    if (/^[a-z0-9-]{1,60}$/.test(label)) {
+      assert(captures++ < 32, 'Manual capture budget exhausted');
+      await writeFile(join(output, 'capture.txt'), '');
+      for (const [index, browser] of browsers.entries()) {
+        const result = await browser.cdp<{ data: string }>('Page.captureScreenshot', {
+          format: 'png',
+        });
+        await writeFile(
+          join(output, `${label}-${names[index]}.png`),
+          Buffer.from(result.data, 'base64'),
+        );
+        const state = await browser.evaluate(`(async () => ({
+          time: new Date().toISOString(),
+          statuses: [...document.querySelectorAll('[role=status], [role=alert]')].map(el=>el.textContent),
+          scope: document.querySelector('.activity-round-status')?.textContent,
+          boards: [...document.querySelectorAll('canvas[data-main-board-sequence]')].map(el=>({sequence:el.dataset.mainBoardSequence, ink:el.getContext('2d').getImageData(0,0,el.width,el.height).data.some((v,i)=>i%4===3 && v>0)})),
+          videos: [...document.querySelectorAll('video')].map(el=>({time:el.currentTime,ready:el.readyState,width:el.videoWidth})),
+          audio: window.liveAudioDiagnostics ? await window.liveAudioDiagnostics() : null
+        }))()`);
+        await writeFile(
+          join(output, `${label}-${names[index]}.json`),
+          JSON.stringify(state, null, 2),
+        );
+      }
+    }
+    await delay(1000);
+  }
+  throw new Error('Manual fixture review timed out');
 }
 
 it.skipIf(!chrome)(
@@ -432,4 +567,434 @@ it.skipIf(!chrome)(
     }
   },
   85_000,
+);
+
+it.skipIf(!chrome)(
+  'syncs DISCUSSION ink and intent state across real browsers without leaking into another group or MAIN',
+  async () => {
+    console.info('SCRUM-135 browser: preparing isolated fixture');
+    await disposeFixtures();
+    const fixture = await setup({
+      productionRuntime: true,
+      text: true,
+      localDirectMedia: true,
+      port: backendPort,
+      origin,
+      boardConfig: {
+        liveStrokeTtlMs: manual ? 120_000 : 30_000,
+        intentTtlMs: manual ? 120_000 : 10_000,
+      },
+    });
+    const accounts = [];
+    for (const name of ['Board Alice', 'Board Bob', 'Board Carol']) {
+      const account = await fixture.signUp(name);
+      await fixture.member(account);
+      accounts.push(account);
+    }
+    const web = fileURLToPath(new URL('../../apps/web/', import.meta.url));
+    const vite = spawn(
+      process.execPath,
+      [
+        join(web, 'node_modules', 'vite', 'bin', 'vite.js'),
+        '--host',
+        '127.0.0.1',
+        '--port',
+        '5188',
+        '--strictPort',
+      ],
+      {
+        cwd: web,
+        env: { ...process.env, PORT: String(backendPort) },
+        stdio: 'ignore',
+        windowsHide: true,
+      },
+    );
+    const closers: (() => Promise<void>)[] = [
+      async () => {
+        vite.kill();
+      },
+    ];
+    try {
+      await until(
+        async () =>
+          (await fetch(origin, { signal: AbortSignal.timeout(2000) }).catch(() => undefined))?.ok,
+        'Vite unavailable',
+      );
+      console.info('SCRUM-135 browser: Vite ready');
+      const host = await startBrowser(fixture.host.cookie, closers);
+      const members = [];
+      const url = `${origin}/workspaces/${fixture.target.workspaceId}/channels/${fixture.target.channelId}/live`;
+      await host.cdp('Page.navigate', { url });
+      await host.click('Tham gia cuộc họp');
+      await until(
+        () => host.evaluate<boolean>("document.body.innerText.includes('Bạn là host')"),
+        'Host did not join',
+      );
+      console.info('SCRUM-135 browser: host joined');
+      for (const account of accounts) {
+        const browser = await startBrowser(account.cookie, closers, members.length + 1);
+        // Establish each device's fixed wall-clock skew before Socket.IO creates
+        // heartbeat deadlines. Jumping it after join tests connection recovery too.
+        if (!manual && members.length < 2)
+          await browser.cdp('Page.addScriptToEvaluateOnNewDocument', {
+            source: `const realNow = Date.now.bind(Date); Date.now = () => realNow() + ${members.length === 0 ? 60_000 : -60_000};`,
+          });
+        await browser.cdp('Page.navigate', { url });
+        await browser.click('Tham gia cuộc họp');
+        let retries = 0;
+        await until(async () => {
+          if (
+            await browser.evaluate<boolean>("document.body.innerText.includes('Bạn là thành viên')")
+          )
+            return true;
+          if (
+            manual &&
+            retries < 2 &&
+            (await browser.evaluate<boolean>(
+              "[...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Thử vào lại cùng yêu cầu' && !b.disabled)",
+            ))
+          ) {
+            retries++;
+            await browser.click('Thử vào lại cùng yêu cầu');
+          }
+          return false;
+        }, 'Member did not join').catch(async (error) => {
+          console.info('Join error codes', browser.errors());
+          throw error;
+        });
+        members.push(browser);
+        await Promise.all(
+          [host, ...members].map((peer) =>
+            until(
+              () =>
+                peer.evaluate<boolean>(
+                  "window.liveAudioDiagnostics?.().then(state => state.phase === 'active' && state.media?.synchronized) ?? false",
+                ),
+              'Joined audience did not synchronize media',
+            ),
+          ),
+        );
+        console.info(`SCRUM-135 browser: member ${members.length} joined`);
+      }
+      const [a, b, c] = members;
+      assert(a && b && c);
+      await host.click('Chia sẻ màn hình');
+      const canvas = 'canvas[data-main-board-sequence]';
+      const hasSequence = (n: number) =>
+        `document.querySelector('${canvas}')?.dataset.mainBoardSequence === '${n}'`;
+      const hasInk = `(() => { const c = document.querySelector('${canvas}'); return c &&
+        c.getContext('2d').getImageData(0,0,c.width,c.height).data.some((v,i) => i%4===3 && v>0); })()`;
+      try {
+        await until(() => a.evaluate<boolean>(hasSequence(0)), 'Initial MAIN source absent');
+      } catch (error) {
+        // Report readiness only; do not log cookies, packets, roster or board content.
+        for (const [label, browser] of [
+          ['host', host],
+          ['member', a],
+        ] as const)
+          console.info(
+            'SCRUM-135 source readiness',
+            label,
+            await browser.evaluate(`({
+            statuses: [...document.querySelectorAll('[role=status], [role=alert]')].map(el => el.textContent),
+            videos: [...document.querySelectorAll('video')].map(el => ({ readyState: el.readyState, width: el.videoWidth, height: el.videoHeight })),
+            sharing: Boolean(document.querySelector('button[aria-label="Dừng chia sẻ màn hình"]'))
+          })`),
+          );
+        throw error;
+      }
+      async function createGroup(browser: typeof host, name: string, roster: string[]) {
+        await browser.click('Người tham gia');
+        await until(
+          () =>
+            browser.evaluate<boolean>(`(() => {
+          const details = document.querySelector('.discussion-controls');
+          if (!details) return false;
+          details.open = true;
+          return [...details.querySelectorAll('input[type=checkbox]')].length >= 3;
+        })()`),
+          'Roster not ready',
+        );
+        await browser.evaluate(`(() => {
+          const details = document.querySelector('.discussion-controls');
+          const input = details.querySelector('input[maxlength="80"]');
+          const area = details.querySelector('textarea');
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(name)});
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(area, 'Board isolation');
+          area.dispatchEvent(new Event('input', { bubbles: true }));
+          for (const label of details.querySelectorAll('label')) {
+            const checkbox = label.querySelector('input[type=checkbox]');
+            if (checkbox && ${JSON.stringify(roster)}.some(name => label.textContent.includes(name))) checkbox.click();
+          }
+          return true;
+        })()`);
+        await browser.click('Tạo nhóm thảo luận');
+        await browser.click(`Vào nhóm ${name}`);
+        try {
+          await until(
+            () =>
+              browser.evaluate<boolean>(
+                "document.querySelector('.discussion-controls')?.textContent.includes('Về phòng chung')",
+              ),
+            'Group not entered',
+          );
+        } catch (error) {
+          console.info('SCRUM-135 join error codes', browser.errors());
+          console.info(
+            'SCRUM-135 join status',
+            await browser.evaluate(
+              "[...document.querySelectorAll('[role=status], [role=alert]')].map(el => el.textContent)",
+            ),
+          );
+          throw error;
+        }
+        await browser.click('Người tham gia');
+      }
+      if (manualActivity) {
+        await host.click('Người tham gia');
+        await until(
+          () => host.evaluate<boolean>("Boolean(document.querySelector('.activity-draft'))"),
+          'Activity draft missing',
+        );
+        const change = async (label: string, value: string) =>
+          host.evaluate(`(() => {
+          const label = [...document.querySelectorAll('.activity-draft label')].find(el => el.textContent.trim().startsWith(${JSON.stringify(label)}));
+          const input = label.querySelector('input,select');
+          Object.getOwnPropertyDescriptor(input instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+          input.dispatchEvent(new Event(input instanceof HTMLSelectElement ? 'change' : 'input', {bubbles:true}));
+          return true;
+        })()`);
+        await change('Thời lượng chung', '30');
+        await change('Số nhóm', '2');
+        await change('Tên nhóm 1', 'Activity Alpha');
+        await change('Tên nhóm 2', 'Activity Beta');
+        await change('Phân nhóm cho Board Alice', '0');
+        await change('Phân nhóm cho Board Bob', '0');
+        await change('Phân nhóm cho Board Carol', '1');
+        await host.click('Lưu bản chuẩn bị');
+        await host.click('Bắt đầu hoạt động');
+        await host.click('Xác nhận bắt đầu hoạt động');
+        await host.click('Người tham gia');
+        await until(
+          () =>
+            a.evaluate<boolean>(
+              "document.querySelector('.activity-round-status')?.textContent.includes('Activity Alpha')",
+            ),
+          'Activity Alpha not entered',
+        );
+        await a.click('Chia sẻ màn hình');
+        await Promise.all(
+          [a, b].map((browser) =>
+            until(() => browser.evaluate<boolean>(hasSequence(0)), 'Activity board missing'),
+          ),
+        );
+        await reviewManually([host, a, b, c]);
+        return;
+      }
+      await createGroup(a, 'Board Alpha', ['Board Alice', 'Board Bob']);
+      await until(() => a.evaluate<boolean>(hasSequence(0)), 'Alpha source/board missing');
+      console.info('SCRUM-135 browser: Alpha created');
+      await b.click('Người tham gia');
+      await b.evaluate("document.querySelector('.discussion-controls').open = true; true");
+      await b.click('Vào nhóm Board Alpha');
+      await until(
+        () =>
+          b.evaluate<boolean>(
+            "document.querySelector('.discussion-controls')?.textContent.includes('Về phòng chung')",
+          ),
+        'Bob not in group',
+      );
+      await b.click('Người tham gia');
+      await until(() => b.evaluate<boolean>(hasSequence(0)), 'Bob source/board missing').catch(
+        async (error) => {
+          console.info('Bob board error codes', b.errors());
+          throw error;
+        },
+      );
+      await createGroup(c, 'Board Beta', ['Board Carol']);
+      console.info('SCRUM-135 browser: both groups entered');
+      try {
+        await Promise.all(
+          [a, b, c].map((browser) =>
+            until(() => browser.evaluate<boolean>(hasSequence(0)), 'Group source/board missing'),
+          ),
+        );
+      } catch (error) {
+        for (const [index, browser] of [a, b, c].entries())
+          console.info(
+            'SCRUM-135 group readiness',
+            index,
+            browser.errors(),
+            await browser.evaluate(`({
+            statuses: [...document.querySelectorAll('[role=status], [role=alert]')].map(el => el.textContent),
+            videos: [...document.querySelectorAll('video')].map(el => ({ readyState: el.readyState, width: el.videoWidth, height: el.videoHeight })),
+            sequences: [...document.querySelectorAll('canvas[data-main-board-sequence]')].map(el => el.dataset.mainBoardSequence)
+          })`),
+          );
+        throw error;
+      }
+      const time = () =>
+        a.evaluate<number>(
+          `document.querySelector('video[aria-label="Hình ảnh sân khấu"]').currentTime`,
+        );
+      const before = await time();
+      if (manual) {
+        await reviewManually([host, a, b, c]);
+        return;
+      }
+      async function draw(browser: typeof host, sequence: number) {
+        if (
+          !(await browser.evaluate<boolean>(
+            `document.querySelector('${canvas}').classList.contains('pointer-events-auto')`,
+          ))
+        )
+          await browser.click('Vẽ trên màn hình');
+        const point = await browser.evaluate<{ x: number; y: number }>(`(() => {
+          const r = document.querySelector('${canvas}').getBoundingClientRect();
+          return { x: r.x + r.width * .4, y: r.y + r.height * .5 }; })()`);
+        await browser.cdp('Input.dispatchMouseEvent', {
+          type: 'mousePressed',
+          button: 'left',
+          clickCount: 1,
+          ...point,
+        });
+        await browser.cdp('Input.dispatchMouseEvent', {
+          type: 'mouseReleased',
+          button: 'left',
+          clickCount: 1,
+          ...point,
+        });
+        await until(
+          () => browser.evaluate<boolean>(`${hasSequence(sequence)} && ${hasInk}`),
+          'Own stroke missing',
+        ).catch(async (error) => {
+          console.info('SCRUM-135 draw diagnostic', {
+            errors: browser.errors(),
+            timing: browser.boardTiming(),
+            view: await browser.evaluate(
+              `({ statuses: [...document.querySelectorAll('[role=status]')].map(el => el.textContent), sequences: [...document.querySelectorAll('${canvas}')].map(el => el.dataset.mainBoardSequence) })`,
+            ),
+          });
+          throw error;
+        });
+      }
+      await draw(a, 1);
+      await until(
+        () => b.evaluate<boolean>(`${hasSequence(1)} && ${hasInk}`),
+        'Bob did not receive Alice stroke',
+      );
+      await draw(b, 2);
+      await until(
+        () => a.evaluate<boolean>(`${hasSequence(2)} && ${hasInk}`),
+        'Alice did not receive Bob stroke',
+      );
+      assert(
+        await c.evaluate<boolean>(`${hasSequence(0)} && !${hasInk}`),
+        'Another group received private ink',
+      );
+      assert(
+        await host.evaluate<boolean>(`${hasSequence(0)} && !${hasInk}`),
+        'MAIN received group ink',
+      );
+      await a.click('Hoàn tác nét của tôi');
+      await until(() => b.evaluate<boolean>(hasSequence(3)), 'Bob did not receive Alice undo');
+      await b.click('Hoàn tác nét của tôi');
+      await until(
+        () => a.evaluate<boolean>(`${hasSequence(4)} && !${hasInk}`),
+        'Alice did not receive Bob undo',
+      );
+      await draw(a, 5);
+      await a.click('Chuẩn bị tạm dừng hình');
+      await until(
+        () =>
+          b.evaluate<boolean>(
+            "document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
+          ),
+        'Reservation not delivered',
+      );
+      assert.equal(
+        await a.evaluate<boolean>("document.body.innerText.includes('Đã đóng băng')"),
+        false,
+      );
+      await a.click('Hủy giữ chỗ');
+      await until(
+        () =>
+          b.evaluate<boolean>(
+            "!document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
+          ),
+        'Cancel not delivered',
+      );
+      await until(
+        async () => (await time()) > before,
+        'Media stopped while drawing or reserving intent',
+      );
+      const expiryReads = [a.boardSnapshots(), b.boardSnapshots()];
+      assert(
+        expiryReads.every((count) => count > 0),
+        'Board snapshot instrumentation missing',
+      );
+      await a.click('Chuẩn bị tạm dừng hình');
+      await until(
+        () =>
+          b.evaluate<boolean>(
+            "document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
+          ),
+        'Second reservation not delivered',
+      );
+      await delay(2000);
+      for (const browser of [a, b]) {
+        assert(await browser.evaluate<boolean>(hasInk), 'Clock skew hid LIVE ink before its TTL');
+        assert(
+          await browser.evaluate<boolean>(
+            "document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
+          ),
+          'Clock skew expired intent early',
+        );
+      }
+      await delay(29_000);
+      for (const [index, browser] of [a, b].entries()) {
+        await until(() => browser.evaluate<boolean>(`!${hasInk}`), 'LIVE ink survived server TTL');
+        await until(
+          () =>
+            browser.evaluate<boolean>(
+              "!document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
+            ),
+          'Intent survived server TTL',
+        );
+        assert(
+          browser.boardSnapshots() - expiryReads[index]! <= 5,
+          'Intent expiry caused a snapshot loop',
+        );
+      }
+      console.info(
+        'SCRUM-135 clock skew: +60000/-60000 ms, LIVE/intent expiry PASS; snapshot deltas',
+        [a.boardSnapshots() - expiryReads[0]!, b.boardSnapshots() - expiryReads[1]!],
+      );
+      await b.click('Người tham gia');
+      await b.evaluate("document.querySelector('.discussion-controls').open = true; true");
+      await b.click('Về phòng chung');
+      await until(
+        () => b.evaluate<boolean>("document.body.innerText.includes('Phòng chung')"),
+        'Bob not back in MAIN',
+      );
+      await b.click('Người tham gia');
+      await until(
+        () => b.evaluate<boolean>(`${hasSequence(0)} && !${hasInk}`),
+        'Old private cache survived return',
+      );
+      assert.equal(
+        await b.evaluate<boolean>("document.body.innerText.includes('Vẽ trên màn hình')"),
+        false,
+      );
+      await host.click('Dừng chia sẻ màn hình');
+      await until(
+        () => a.evaluate<boolean>(`!document.querySelector('${canvas}')`),
+        'Ended source overlay survived',
+      );
+    } finally {
+      for (const close of closers.reverse()) await close();
+    }
+  },
+  manual ? 1_300_000 : 180_000,
 );

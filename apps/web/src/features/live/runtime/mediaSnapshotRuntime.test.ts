@@ -628,6 +628,23 @@ describe('SCRUM-67 media snapshot runtime', () => {
     expect(runtime.updateContext(context)).toBe(false);
   });
 
+  it('admits a newer audience snapshot at the same projection sequence after fencing the old audience', () => {
+    const runtime = new MediaSnapshotRuntime(context, new AbortController().signal);
+    expect(runtime.updateContext(context)).toBe(true);
+    runtime.updateContext(null);
+    expect(runtime.updateContext(context)).toBe(false);
+    const group = {
+      ...context,
+      audienceEpoch: context.audienceEpoch + 1,
+      policyRevision: context.policyRevision + 1,
+      scope: { type: 'GROUP' as const, groupId: uuid(75) },
+    };
+    expect(runtime.updateContext(group)).toBe(true);
+    expect(runtime.begin(uuid(76))).toBeDefined();
+    expect(runtime.updateContext(context)).toBe(false);
+    runtime.updateContext(null);
+  });
+
   it('clears attachments on audience change and rejects stale callbacks across scope and call end', async () => {
     const owner = new CallControllerOwner();
     let runtime!: MediaSnapshotRuntime;

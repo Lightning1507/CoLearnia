@@ -5,6 +5,7 @@ import type {
   AuthenticatedContext,
   SessionCleanupRequest,
   SessionCleanupResult,
+  ResolveBoardIntent,
 } from '@colearnia/contracts';
 import {
   liveContextRequestSchema,
@@ -42,6 +43,7 @@ import type { AccessRevocationBarrier } from '../workspaces/access-revocation.js
 import { createMainSocketPort } from './main-socket-port.js';
 import { createMainBoardRuntime } from './board/main-board-runtime.js';
 import { createMainBoardSignaling } from './board/main-board-signaling.js';
+import { createFreezeIntentSignaling } from './board/freeze-intent-signaling.js';
 import { createMeetingChatAdmission } from '../messaging/meeting-chat-admission.js';
 import type { ResolveMeetingFile } from '../files/meeting-file-context.js';
 import { UploadError } from '../files/upload-error.js';
@@ -74,7 +76,11 @@ export function createMainRuntime(options: {
   report(code: string): void;
 }) {
   const { media } = options;
-  const board = createMainBoardRuntime({ enabled: options.config.MAIN_BOARD_ENABLED });
+  const board = createMainBoardRuntime({
+    enabled: options.config.MAIN_BOARD_ENABLED,
+    intentConfig: options.config.BOARD_INTENT_CONFIG_JSON,
+    groupConfig: options.config.GROUP_BOARD_CONFIG_JSON,
+  });
   let closed = false;
   const sockets = new Map<string, Socket>();
   const rawSockets = new Map<string, Socket>();
@@ -100,11 +106,15 @@ export function createMainRuntime(options: {
   const sources = createPausedReadySignaling({
     ...transports,
     onScreenSource(change) {
-      if (
-        change.type === 'ended' &&
-        change.source.sourceKind === 'SCREEN' &&
-        change.source.scope.type === 'MAIN'
-      ) {
+      if (change.type === 'published' && change.source.sourceKind === 'SCREEN') {
+        const { sourceId, sourceGeneration, sourceRevision, scope } = change.source;
+        board.sourceChanged(
+          change.owner.sessionId,
+          change.owner.epoch,
+          mainBoardSourceSchema.parse({ sourceId, sourceGeneration, sourceRevision, scope }),
+        );
+      }
+      if (change.type === 'ended' && change.source.sourceKind === 'SCREEN') {
         const { sourceId, sourceGeneration, sourceRevision, scope } = change.source;
         board.endSource(
           change.owner.sessionId,
@@ -207,24 +217,39 @@ export function createMainRuntime(options: {
     reconnectCleanup: cleanup,
     endCleanup: cleanup,
   });
+  const publishBoard: Parameters<typeof createMainBoardSignaling>[0]['publish'] = (
+    socketId,
+    auth,
+    packet,
+  ) => {
+    const socket = rawSockets.get(socketId);
+    if (
+      socket?.connected &&
+      options.isAuthCurrent(auth) &&
+      socket.data.auth.userId === auth.userId &&
+      socket.data.auth.authSessionId === auth.authSessionId &&
+      Date.parse(auth.expiresAt) > Date.now()
+    )
+      socket.volatile.emit('board.main.changed', packet);
+  };
   const boardSignaling = createMainBoardSignaling({
     registry,
     media: sources,
     board,
     report: options.report,
-    publish(socketId, auth, packet) {
-      const socket = rawSockets.get(socketId);
-      if (
-        socket?.connected &&
-        options.isAuthCurrent(auth) &&
-        socket.data.auth.userId === auth.userId &&
-        socket.data.auth.authSessionId === auth.authSessionId &&
-        Date.parse(auth.expiresAt) > Date.now()
-      )
-        socket.volatile.emit('board.main.changed', packet);
-    },
+    publish: publishBoard,
   });
   const bootstrap = createMediaBootstrapComposition(options.config, options.httpAuth, registry);
+  const freezeSignaling = createFreezeIntentSignaling({
+    registry,
+    media: sources,
+    board,
+    publish: publishBoard,
+  });
+  const resolveBoardIntent: ResolveBoardIntent = (input) =>
+    ready()
+      ? freezeSignaling.resolve(input)
+      : Promise.resolve({ ok: false, errorCode: 'DEPENDENCY_UNAVAILABLE' });
   const admitMeetingChat = createMeetingChatAdmission(options.config.MONGO_MAX_POOL_SIZE);
   const attachMeetingHistory = createMeetingHistory(
     options.database,
@@ -282,6 +307,7 @@ export function createMainRuntime(options: {
   let sweeping = false;
   const timer = setInterval(() => {
     if (closed || sweeping) return;
+    board.sweep();
     sweeping = true;
     void registry
       .sweepExpired()
@@ -291,6 +317,7 @@ export function createMainRuntime(options: {
       });
   }, 1000).unref();
   return {
+    resolveBoardIntent,
     meetingFileGate,
     registry,
     channelRouter,
@@ -377,45 +404,50 @@ export function createMainRuntime(options: {
         void _auth;
         if (registry.isContextRetired(rawSocket.id, context)) return 'discard';
         try {
-          return await registry.withContext(rawSocket.id, context, (resolved) => {
-            if (registry.isContextRetired(rawSocket.id, context)) return 'discard';
-            if (!resolved.ok) {
-              // Host/scope handoff can temporarily withhold context. Drop a
-              // queued old media packet; do not disconnect another valid group.
+          return await registry.withContext(
+            rawSocket.id,
+            context,
+            (resolved) => {
+              if (registry.isContextRetired(rawSocket.id, context)) return 'discard';
+              if (!resolved.ok) {
+                // Host/scope handoff can temporarily withhold context. Drop a
+                // queued old media packet; do not disconnect another valid group.
+                if (
+                  isMeetingPacket ||
+                  (resolved.errorCode === 'CONFLICT' && event.startsWith('media.'))
+                )
+                  return 'discard';
+                return false;
+              }
               if (
-                isMeetingPacket ||
-                (resolved.errorCode === 'CONFLICT' && event.startsWith('media.'))
+                ((candidate.policyRevision ?? candidate.expectedPolicyRevision) !== undefined &&
+                  (candidate.policyRevision ?? candidate.expectedPolicyRevision) !==
+                    resolved.context.policyRevision) ||
+                (event === 'meeting.chat.message' &&
+                  candidate.recipientUserId !== undefined &&
+                  candidate.recipientUserId !== resolved.context.auth.userId) ||
+                (candidate.audienceEpoch !== undefined &&
+                  candidate.audienceEpoch !== resolved.context.audienceEpoch) ||
+                (candidate.scope !== undefined &&
+                  !sameSessionScope(
+                    candidate.scope as typeof resolved.context.scope,
+                    resolved.context.scope,
+                  ))
               )
-                return 'discard';
-              return false;
-            }
-            if (
-              ((candidate.policyRevision ?? candidate.expectedPolicyRevision) !== undefined &&
-                (candidate.policyRevision ?? candidate.expectedPolicyRevision) !==
-                  resolved.context.policyRevision) ||
-              (event === 'meeting.chat.message' &&
-                candidate.recipientUserId !== undefined &&
-                candidate.recipientUserId !== resolved.context.auth.userId) ||
-              (candidate.audienceEpoch !== undefined &&
-                candidate.audienceEpoch !== resolved.context.audienceEpoch) ||
-              (candidate.scope !== undefined &&
-                !sameSessionScope(
-                  candidate.scope as typeof resolved.context.scope,
-                  resolved.context.scope,
-                ))
-            )
-              // A queued policy projection can be superseded by another group
-              // transition before delivery. Drop it without disconnecting a peer.
-              return isMeetingPacket ||
-                event === 'session.changed' ||
-                event === 'host.changed' ||
-                event === 'session.snapshot' ||
-                event.startsWith('media.')
-                ? 'discard'
-                : false;
-            send();
-            return true;
-          });
+                // A queued policy projection can be superseded by another group
+                // transition before delivery. Drop it without disconnecting a peer.
+                return isMeetingPacket ||
+                  event === 'session.changed' ||
+                  event === 'host.changed' ||
+                  event === 'session.snapshot' ||
+                  event.startsWith('media.')
+                  ? 'discard'
+                  : false;
+              send();
+              return true;
+            },
+            'RECIPIENT_DELIVERY',
+          );
         } catch (error) {
           if (error instanceof MainJoinError && error.code === 'SERVER_BUSY') return 'retry';
           // End/leave can retire this generation while authority awaits its gate.
@@ -452,6 +484,11 @@ export function createMainRuntime(options: {
       attachActivitySocket(registry, socket, readAuth, ready);
       attachHostControlsSocket(registry, socket, readAuth, ready);
       boardSignaling.attach(
+        rawSocket,
+        () => (ready() ? readAuth() : null),
+        () => rawSocket.connected && rawSocket.conn.transport.writable,
+      );
+      freezeSignaling.attach(
         rawSocket,
         () => (ready() ? readAuth() : null),
         () => rawSocket.connected && rawSocket.conn.transport.writable,

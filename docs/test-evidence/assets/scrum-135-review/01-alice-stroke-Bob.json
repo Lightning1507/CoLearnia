@@ -1,0 +1,55 @@
+{
+  "time": "2026-12-07T15:26:47.545Z",
+  "statuses": [
+    "Đang tải Workspace…",
+    "Chưa thể chọn người nhận hoặc gửi tin nhắn riêng trong Workspace này.",
+    "Phiên gọi đang hoạt động",
+    "Host: Host hiện hành",
+    "",
+    "",
+    "Tính năng chia sẻ màn hình không khả dụng trong nhóm thảo luận."
+  ],
+  "boards": [
+    {
+      "sequence": "1",
+      "ink": true
+    }
+  ],
+  "videos": [
+    {
+      "time": 77.680868,
+      "ready": 4,
+      "width": 640
+    }
+  ],
+  "audio": {
+    "phase": "active",
+    "playback": {
+      "contextState": "not-created",
+      "blocked": false,
+      "remoteAudioTracks": 0,
+      "micMeters": 0,
+      "meterListeners": 0,
+      "meterTimerActive": false,
+      "resumeError": null,
+      "gain": null,
+      "reductionDb": null,
+      "tracks": []
+    },
+    "media": {
+      "microphone": "off",
+      "synchronized": true,
+      "remoteMicSources": 0,
+      "audioConsumers": 0,
+      "audioReceiverTracks": [],
+      "transports": [
+        {
+          "direction": "RECV",
+          "state": "connected",
+          "closed": false,
+          "audio": []
+        }
+      ]
+    }
+  }
+}
