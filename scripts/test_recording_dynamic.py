@@ -42,6 +42,14 @@ class MarkerTests(unittest.TestCase):
 
 
 class AdmissionTests(unittest.TestCase):
+    def test_capture_deadline_cuts_fallback_without_waiting_for_node(self):
+        self.capture.capture_deadline = 10
+        with patch("recording_capture.time.monotonic", return_value=11):
+            self.assertEqual(self.capture.fallback_gate(None, None), poc.Gst.PadProbeReturn.DROP)
+        # A delayed/old callback or clock observation cannot reopen the cut.
+        with patch("recording_capture.time.monotonic", return_value=9):
+            self.assertEqual(self.capture.fallback_gate(None, None), poc.Gst.PadProbeReturn.DROP)
+
     @classmethod
     def setUpClass(cls):
         poc.Gst.init(None)

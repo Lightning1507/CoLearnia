@@ -13,6 +13,7 @@ import {
   requestIdSchema,
   sameSessionScope,
   sessionLeaveInputSchema,
+  recordingCommandSchema,
 } from '@colearnia/contracts';
 import { CoordinationError } from '../lib/operation-coordinator.js';
 import type { AppConfig } from '../config/env.js';
@@ -50,6 +51,15 @@ import { UploadError } from '../files/upload-error.js';
 import type { MeetingImageBinder } from '../messaging/meeting-send.js';
 import { createMeetingSend } from '../messaging/meeting-send.js';
 import { createMeetingHistory } from '../messaging/meeting-history.js';
+import { createMainRecorder, RecorderError } from '../recording/main-recorder.js';
+import { createRecordingRuntime } from '../recording/recording-runtime.js';
+import { preflightRecordingHelper } from '../recording/recording-helper.js';
+import {
+  recordingReadModel,
+  recordingRuntimeConfigSchema,
+} from '../recording/recording-admission.js';
+import type { OperationCoordinator } from '../lib/operation-coordinator.js';
+import { recoverAbandonedCaptures } from '../recording/recording-recovery.js';
 
 type Registry = ReturnType<typeof createMainJoinRegistry>;
 type RegistryOptions = Omit<
@@ -82,6 +92,9 @@ export function createMainRuntime(options: {
     groupConfig: options.config.GROUP_BOARD_CONFIG_JSON,
   });
   let closed = false;
+  let recorder: ReturnType<typeof createMainRecorder> | undefined;
+  let recorderReady = () => false;
+  let recorderRequests = 0;
   const sockets = new Map<string, Socket>();
   const rawSockets = new Map<string, Socket>();
   const projections = new Map<
@@ -157,9 +170,21 @@ export function createMainRuntime(options: {
   const cleanup = {
     media: {
       revoke(request: SessionCleanupRequest): SessionCleanupResult {
+        const recordingStopped = recorder?.revoke(request) ?? true;
         const result = transports.cleanup(request);
         const rolePending = sources.cleanupHostRole(request);
         if (!result.outcome.permissionRevoked) return result;
+        if (!recordingStopped)
+          return {
+            ...result,
+            outcome: {
+              permissionRevoked: false,
+              pendingInvalidated: false,
+              cleanupPending: true,
+              errorCode: 'DEPENDENCY_UNAVAILABLE',
+              retryable: true,
+            },
+          };
         return {
           ...result,
           outcome: {
@@ -317,6 +342,70 @@ export function createMainRuntime(options: {
       });
   }, 1000).unref();
   return {
+    recordingReady: () => !!recorder && recorderReady() && ready(),
+    async configureRecorder(input: {
+      env: NodeJS.ProcessEnv;
+      coordinator: OperationCoordinator;
+      finalizerReady(): boolean;
+    }) {
+      if (!input.env.RECORDING_RUNTIME_CONFIG_JSON) return;
+      try {
+        if (process.platform !== 'linux' || !input.finalizerReady())
+          throw new Error('Recorder unavailable');
+        const config = recordingRuntimeConfigSchema.parse(
+          JSON.parse(input.env.RECORDING_RUNTIME_CONFIG_JSON),
+        );
+        const root = input.env.RECORDING_SCRATCH_ROOT;
+        if (!root) throw new Error('Recorder scratch missing');
+        await preflightRecordingHelper(config.pythonPath, config.helperPath);
+        const store = await createRecordingRuntime({
+          database: options.database,
+          coordinator: input.coordinator,
+          root,
+          processBytes: config.processBytes,
+          maxRecordingBytes: config.reservedBytes,
+          maxChunkBytes: config.maxChunkBytes,
+          leaseMs: config.leaseMs,
+          queryMs: config.queryMs,
+          verifyStart: (start, held) => {
+            if (!recorder) throw new RecorderError('DEPENDENCY_UNAVAILABLE');
+            return recorder.verifyStart(start, held, (socketId, request, gate) =>
+              registry.verifyRecordingHost(socketId, request, gate),
+            );
+          },
+        });
+        await recoverAbandonedCaptures(options.database, input.coordinator, config.queryMs);
+        recorder = createMainRecorder({
+          store,
+          python: config.pythonPath,
+          script: config.helperPath,
+          reservedBytes: config.reservedBytes,
+          sourceLimit: config.sourceLimit,
+          ...recordingReadModel(options.database, config.queryMs),
+          ready: () => ready() && input.finalizerReady(),
+          report: () => options.report('DEPENDENCY_UNAVAILABLE'),
+          authorize: (socketId, request, host, use) =>
+            withContext(socketId, request, (resolved) => {
+              if (!resolved.ok) throw new RecorderError('CONFLICT');
+              const context = resolved.context;
+              if (!options.isAuthCurrent(context.auth)) throw new RecorderError('FORBIDDEN');
+              if (host && context.role !== 'HOST') throw new RecorderError('FORBIDDEN');
+              if (host && context.policyRevision !== request.expectedPolicyRevision)
+                throw new RecorderError('CONFLICT');
+              use?.();
+              return context;
+            }),
+          snapshot: (sessionId, epoch) =>
+            registry.withRecordingSession(sessionId, epoch, (router) => ({
+              router,
+              sources: sources.recordingSources(sessionId, epoch),
+            })),
+        });
+        recorderReady = input.finalizerReady;
+      } catch {
+        options.report('DEPENDENCY_UNAVAILABLE');
+      }
+    },
     resolveBoardIntent,
     meetingFileGate,
     registry,
@@ -325,6 +414,55 @@ export function createMainRuntime(options: {
     attach(socket: Socket & { data: { auth: AuthenticatedContext } }) {
       if (closed || attached.has(socket.id) || !socket.connected) return;
       const rawSocket = socket;
+      let recordingBusy = false;
+      rawSocket.on('recording.command', (raw: unknown, ack?: (value: unknown) => void) => {
+        if (typeof ack !== 'function') return;
+        const parsed = recordingCommandSchema.safeParse(raw);
+        const requestId = parsed.success ? parsed.data.requestId : randomUUID();
+        const fail = (code: string) =>
+          ack({ requestId, error: { code, message: 'Không thể xử lý bản ghi.' } });
+        if (!parsed.success) {
+          fail('VALIDATION_ERROR');
+          return;
+        }
+        if (!recorder || !ready()) {
+          fail('DEPENDENCY_UNAVAILABLE');
+          return;
+        }
+        if (recordingBusy || recorderRequests >= 4) {
+          fail('SERVER_BUSY');
+          return;
+        }
+        recordingBusy = true;
+        recorderRequests++;
+        void recorder
+          .command(rawSocket.id, parsed.data)
+          .then(async (result) => {
+            // Do not deliver a delayed read/ACK after access or call ownership was revoked.
+            await withContext(rawSocket.id, parsed.data, (resolved) => {
+              if (
+                !resolved.ok ||
+                !rawSocket.connected ||
+                !options.isAuthCurrent(resolved.context.auth)
+              )
+                return;
+              ack({
+                requestId,
+                data: {
+                  status: result?.state === 'START_UNCERTAIN' ? 'pending' : 'completed',
+                  result,
+                },
+              });
+            });
+          })
+          .catch((error: unknown) =>
+            fail(error instanceof RecorderError ? error.code : 'DEPENDENCY_UNAVAILABLE'),
+          )
+          .finally(() => {
+            recordingBusy = false;
+            recorderRequests--;
+          });
+      });
       rawSockets.set(socket.id, rawSocket);
       rawSocket.once('disconnect', () => rawSockets.delete(rawSocket.id));
       socket = createMainSocketPort(rawSocket, async (event, input, send) => {
@@ -534,11 +672,15 @@ export function createMainRuntime(options: {
       closed = true;
       clearInterval(timer);
       board.clear();
+      const recordingClose = recorder
+        ?.close()
+        .catch(() => options.report('DEPENDENCY_UNAVAILABLE'));
       registry.close();
       attached.clear();
       sockets.clear();
       rawSockets.clear();
       projections.clear();
+      return recordingClose;
     },
   };
 }

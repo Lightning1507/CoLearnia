@@ -62,7 +62,7 @@ export function findRecordingFinalizationWork(
               {
                 state: 'DELETE_PENDING',
                 'recording.state': 'FAILED',
-                'recording.finalizationFailure': 'INVALID_ARTIFACT',
+                'recording.finalizationFailure': { $in: ['INVALID_ARTIFACT', 'CAPTURE_FAILED'] },
               },
             ],
           },

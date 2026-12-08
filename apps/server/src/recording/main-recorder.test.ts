@@ -1,0 +1,416 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { LiveContext, RecordingCommand, SessionCleanupRequest } from '@colearnia/contracts';
+import { createMainRecorder } from './main-recorder.js';
+import { openRecordingHelper } from './recording-helper.js';
+import { RecordingStartUncertainError } from './recording-runtime.js';
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+const sessionId = '111111111111111111111111';
+const actorId = '222222222222222222222222';
+const recordingId = '333333333333333333333333';
+const epoch = randomUUID();
+const identity = { recordingId, attemptId: randomUUID(), generation: 1, artifactRef: randomUUID() };
+const start: RecordingCommand = {
+  action: 'START',
+  sessionId,
+  epoch,
+  requestId: randomUUID(),
+  callGeneration: 1,
+  expectedPolicyRevision: 1,
+};
+const control = (action: 'STOP' | 'CANCEL'): RecordingCommand => ({
+  ...start,
+  ...identity,
+  action,
+  requestId: randomUUID(),
+});
+const cleanup = (
+  reason: 'SESSION_ENDED' | 'HOST_CHANGED' | 'DISCONNECTED',
+): SessionCleanupRequest => ({
+  operationId: randomUUID(),
+  transitionToken: randomUUID(),
+  sessionId,
+  epoch,
+  reason,
+  target: { type: 'SCOPE', scope: { type: 'MAIN' } },
+});
+const cleanupTasks: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const close of cleanupTasks.splice(0)) await close();
+  vi.useRealTimers();
+});
+
+function fixture(
+  input: {
+    ready?: ReturnType<typeof deferred<void>>;
+    allocation?: ReturnType<typeof deferred<void>>;
+  } = {},
+) {
+  const ready = input.ready ?? deferred();
+  if (!input.ready) ready.resolve();
+  const drain = deferred();
+  const sink = {
+    write: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+    cancel: vi.fn(async () => {}),
+  };
+  const helper = {
+    ready: ready.promise.then(() => new Date()),
+    add: vi.fn(async () => ({ rtpPort: 12345, rtcpPort: 12346 })),
+    remove: vi.fn(async () => {}),
+    cut: vi.fn(async () => {}),
+    drain: vi.fn(() => drain.promise),
+    kill: vi.fn(async () => {
+      ready.reject(new Error('Stopped'));
+      drain.resolve();
+    }),
+  };
+  let fault!: () => void;
+  const helperFactory = vi.fn((options: Parameters<typeof openRecordingHelper>[0]) => {
+    fault = options.fault;
+    return helper;
+  });
+  const store = {
+    resolveReservation: vi.fn<
+      Parameters<typeof createMainRecorder>[0]['store']['resolveReservation']
+    >(async () => null),
+    reserveRecording: vi.fn(async () => {
+      if (input.allocation) await input.allocation.promise;
+      return { ...identity, revision: 0, state: 'STARTING' as const, leaseExpiresAt: new Date() };
+    }),
+    openRecordingSink: vi.fn(async () => sink),
+    captureReady: vi.fn(async () => {}),
+    stopRecording: vi.fn(async () => {}),
+    handoffClosedRecording: vi.fn(async () => ({ revision: 3, bytes: 10 })),
+    discardStoppedRecording: vi.fn(async () => {}),
+    cleanDiscardedRecording: vi.fn(async () => {}),
+  };
+  const authorize = vi.fn(
+    async (_socket: string, _input: RecordingCommand, _host: boolean, use?: () => void) => {
+      use?.();
+      return {
+        auth: { userId: actorId },
+        access: { workspaceId: actorId, channelId: actorId },
+      } as LiveContext;
+    },
+  );
+  const options: Parameters<typeof createMainRecorder>[0] = {
+    store,
+    python: '/python',
+    script: '/helper',
+    reservedBytes: 1_000_000,
+    sourceLimit: 16,
+    authorize,
+    snapshot: vi.fn(async () => {
+      throw new Error('no snapshot in control unit');
+    }),
+    status: vi.fn(async () => null),
+    processBusy: vi.fn(async () => false),
+    ready: () => true,
+    report: vi.fn(),
+    helper: helperFactory as unknown as typeof openRecordingHelper,
+  };
+  const recorder = createMainRecorder(options);
+  cleanupTasks.push(async () => {
+    drain.resolve();
+    ready.resolve();
+    await recorder.close();
+  });
+  return {
+    recorder,
+    store,
+    helper,
+    helperFactory,
+    ready,
+    drain,
+    sink,
+    options,
+    authorize,
+    fault: () => fault(),
+  };
+}
+
+describe('MAIN recorder attempt lifecycle (ports, not browser/R2 evidence)', () => {
+  it('retains an ambiguous Start, blocks replacement and reconciles only the same unclaimed reservation', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.store.reserveRecording.mockRejectedValueOnce(new RecordingStartUncertainError());
+    await expect(f.recorder.command('socket', start)).resolves.toMatchObject({
+      state: 'START_UNCERTAIN',
+      startRequestId: start.requestId,
+    });
+    await expect(f.recorder.command('socket', start)).resolves.toMatchObject({
+      state: 'START_UNCERTAIN',
+    });
+    await expect(
+      f.recorder.command('socket', { ...start, requestId: randomUUID() }),
+    ).rejects.toMatchObject({ code: 'SERVER_BUSY' });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.store.openRecordingSink).not.toHaveBeenCalled();
+    f.store.resolveReservation.mockResolvedValue({
+      ...identity,
+      revision: 0,
+      state: 'STARTING',
+      leaseExpiresAt: new Date(),
+      writerClaimed: false,
+    });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.store.reserveRecording).toHaveBeenCalledTimes(1);
+    expect(f.store.discardStoppedRecording).toHaveBeenCalledTimes(1);
+    expect(f.helperFactory).not.toHaveBeenCalled();
+  });
+  it('does not cancel valid output when an old source snapshot rejects after session end cut', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const snapshot = deferred<Awaited<ReturnType<typeof f.options.snapshot>>>();
+    vi.mocked(f.options.snapshot).mockImplementation(() => snapshot.promise);
+    await f.recorder.command('socket', start);
+    await vi.advanceTimersByTimeAsync(250);
+    f.recorder.revoke(cleanup('SESSION_ENDED'));
+    snapshot.reject(new Error('Session now ENDING'));
+    f.drain.resolve();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.store.handoffClosedRecording).toHaveBeenCalledTimes(1);
+    expect(f.store.discardStoppedRecording).not.toHaveBeenCalled();
+  });
+  it('converges a reservation ACK arriving after session end without spawning capture', async () => {
+    const allocation = deferred();
+    const f = fixture({ allocation });
+    const started = f.recorder.command('socket', start);
+    await vi.waitFor(() => expect(f.store.reserveRecording).toHaveBeenCalledTimes(1));
+    f.recorder.revoke(cleanup('SESSION_ENDED'));
+    allocation.resolve();
+    await started;
+    await vi.waitFor(() => expect(f.store.discardStoppedRecording).toHaveBeenCalledTimes(1));
+    expect(f.store.openRecordingSink).not.toHaveBeenCalled();
+    expect(f.helperFactory).not.toHaveBeenCalled();
+  });
+
+  it('honors Cancel accepted while EOS is draining and never hands that output to storage', async () => {
+    const f = fixture();
+    await f.recorder.command('socket', start);
+    await vi.waitFor(() => expect(f.store.captureReady).toHaveBeenCalledTimes(1));
+    await f.recorder.command('socket', control('STOP'));
+    await vi.waitFor(() => expect(f.helper.drain).toHaveBeenCalledTimes(1));
+    await f.recorder.command('socket', control('CANCEL'));
+    f.drain.resolve();
+    await vi.waitFor(() => expect(f.store.discardStoppedRecording).toHaveBeenCalledTimes(1));
+    expect(f.store.handoffClosedRecording).not.toHaveBeenCalled();
+  });
+
+  it('reads back a Stop whose DB acknowledgement was lost instead of deleting an unknown result', async () => {
+    const f = fixture();
+    await f.recorder.command('socket', start);
+    await vi.waitFor(() => expect(f.store.captureReady).toHaveBeenCalledTimes(1));
+    f.store.stopRecording.mockRejectedValueOnce(new Error('Lost acknowledgement'));
+    vi.mocked(f.options.status).mockResolvedValue({
+      ...identity,
+      state: 'STOPPING',
+      revision: 2,
+      captureStartedAt: new Date().toISOString(),
+      captureDeadlineAt: new Date().toISOString(),
+      inputStoppedAt: new Date().toISOString(),
+      cleanupPending: true,
+    });
+    await f.recorder.command('socket', control('STOP'));
+    f.drain.resolve();
+    await vi.waitFor(() =>
+      expect(f.store.handoffClosedRecording).toHaveBeenCalledWith(
+        expect.objectContaining(identity),
+        2,
+      ),
+    );
+    expect(f.store.discardStoppedRecording).not.toHaveBeenCalled();
+  });
+
+  function sourceFixture(f: ReturnType<typeof fixture>) {
+    const listeners = new Map<string, () => void>();
+    const consumer = {
+      kind: 'video',
+      rtpParameters: {},
+      on: vi.fn((name: string, listener: () => void) => listeners.set(name, listener)),
+      resume: vi.fn(async () => {}),
+      requestKeyFrame: vi.fn(async () => {}),
+    };
+    const transport = {
+      closed: false,
+      close: vi.fn(() => {
+        transport.closed = true;
+      }),
+      consume: vi.fn(async () => consumer),
+      connect: vi.fn(async () => {}),
+    };
+    const router = { createPlainTransport: vi.fn(async () => transport), rtpCapabilities: {} };
+    const source = {
+      native: { id: 'native', closed: false, paused: false },
+      descriptor: {
+        sourceId: randomUUID(),
+        sourceGeneration: 1,
+        sourceKind: 'CAMERA',
+        ownerParticipantId: actorId,
+      },
+    };
+    let present = true;
+    vi.mocked(f.options.snapshot).mockImplementation(
+      async () =>
+        ({ router, sources: present ? [source] : [] }) as unknown as Awaited<
+          ReturnType<typeof f.options.snapshot>
+        >,
+    );
+    return {
+      router,
+      transport,
+      consumer,
+      listeners,
+      revoke: () => {
+        present = false;
+      },
+    };
+  }
+
+  it('does not resume an exported source when helper add ACK arrives after a scope revoke', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const source = sourceFixture(f);
+    const add = deferred<{ rtpPort: number; rtcpPort: number }>();
+    f.helper.add.mockImplementation(() => add.promise);
+    await f.recorder.command('socket', start);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.helper.add).toHaveBeenCalledTimes(1);
+    source.revoke();
+    add.resolve({ rtpPort: 12345, rtcpPort: 12346 });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(source.consumer.resume).not.toHaveBeenCalled();
+    expect(source.transport.close).toHaveBeenCalled();
+  });
+
+  it('keeps one native output through unchanged snapshots and closes it before session end cut', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const source = sourceFixture(f);
+    await f.recorder.command('socket', start);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(source.router.createPlainTransport).toHaveBeenCalledTimes(1);
+    expect(source.consumer.resume).toHaveBeenCalledTimes(1);
+    f.helper.cut.mockImplementation(async () => {
+      expect(source.transport.closed).toBe(true);
+    });
+    f.recorder.revoke(cleanup('SESSION_ENDED'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.helper.cut).toHaveBeenCalledTimes(1);
+    expect(f.helper.remove).not.toHaveBeenCalled();
+  });
+
+  it('does not admit a PlainTransport returned after Stop won the pending native create', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const source = sourceFixture(f);
+    const created = deferred<typeof source.transport>();
+    source.router.createPlainTransport.mockImplementation(() => created.promise);
+    await f.recorder.command('socket', start);
+    await vi.advanceTimersByTimeAsync(250);
+    await f.recorder.command('socket', control('STOP'));
+    created.resolve(source.transport);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(source.transport.closed).toBe(true);
+    expect(source.transport.consume).not.toHaveBeenCalled();
+  });
+
+  it('replays the same Start without opening another writer/helper', async () => {
+    const f = fixture();
+    await f.recorder.command('socket', start);
+    await f.recorder.command('socket', start);
+    expect(f.store.reserveRecording).toHaveBeenCalledTimes(1);
+    expect(f.helperFactory).toHaveBeenCalledTimes(1);
+  });
+
+  it('cuts input before drain and does not await slow finalization in Stop', async () => {
+    const f = fixture();
+    await f.recorder.command('socket', start);
+    await vi.waitFor(() => expect(f.store.captureReady).toHaveBeenCalledTimes(1));
+    await f.recorder.command('socket', control('STOP'));
+    await vi.waitFor(() => expect(f.helper.drain).toHaveBeenCalledTimes(1));
+    expect(f.helper.cut).toHaveBeenCalledTimes(1);
+    expect(f.store.handoffClosedRecording).not.toHaveBeenCalled();
+    f.drain.resolve();
+    await vi.waitFor(() => expect(f.store.handoffClosedRecording).toHaveBeenCalledTimes(1));
+    expect(f.sink.close).toHaveBeenCalledTimes(1);
+    expect(f.store.stopRecording).toHaveBeenCalledWith(
+      expect.objectContaining(identity),
+      1,
+      expect.any(Date),
+    );
+  });
+
+  it('stops STARTING without waiting for capture-ready and discards a late callback', async () => {
+    const f = fixture({ ready: deferred() });
+    await f.recorder.command('socket', start);
+    await f.recorder.command('socket', control('STOP'));
+    f.ready.resolve();
+    await vi.waitFor(() => expect(f.store.discardStoppedRecording).toHaveBeenCalledTimes(1));
+    expect(f.store.captureReady).not.toHaveBeenCalled();
+    expect(f.helper.drain).not.toHaveBeenCalled();
+    expect(f.sink.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('gates end ACK on helper cut but preserves recording across host transfer/disconnect', async () => {
+    const f = fixture();
+    await f.recorder.command('socket', start);
+    await vi.waitFor(() => expect(f.store.captureReady).toHaveBeenCalledTimes(1));
+    expect(f.recorder.revoke(cleanup('HOST_CHANGED'))).toBe(true);
+    expect(f.recorder.revoke(cleanup('DISCONNECTED'))).toBe(true);
+    expect(f.helper.cut).not.toHaveBeenCalled();
+    const cut = deferred();
+    f.helper.cut.mockImplementation(() => cut.promise);
+    const end = cleanup('SESSION_ENDED');
+    expect(f.recorder.revoke(end)).toBe(false);
+    cut.resolve();
+    await vi.waitFor(() => expect(f.recorder.revoke(end)).toBe(true));
+  });
+
+  it('cancels the same attempt when helper faults and never hands off invalid bytes', async () => {
+    const f = fixture();
+    await f.recorder.command('socket', start);
+    await vi.waitFor(() => expect(f.store.captureReady).toHaveBeenCalledTimes(1));
+    f.fault();
+    await vi.waitFor(() => expect(f.store.discardStoppedRecording).toHaveBeenCalledTimes(1));
+    expect(f.store.handoffClosedRecording).not.toHaveBeenCalled();
+    expect(f.sink.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a process slot while M2 retains temporary bytes, even if recording is READY', async () => {
+    const f = fixture();
+    vi.mocked(f.options.processBusy).mockResolvedValue(true);
+    await expect(f.recorder.command('socket', start)).rejects.toMatchObject({
+      code: 'SERVER_BUSY',
+    });
+    expect(f.helperFactory).not.toHaveBeenCalled();
+    expect(f.store.reserveRecording).not.toHaveBeenCalled();
+  });
+
+  it('does not honor an old host Stop after authority changes while awaiting the gate', async () => {
+    const f = fixture();
+    await f.recorder.command('socket', start);
+    f.authorize.mockRejectedValueOnce(new Error('Not host'));
+    await expect(f.recorder.command('old', control('STOP'))).rejects.toThrow('Not host');
+    expect(f.helper.cut).not.toHaveBeenCalled();
+  });
+
+  it('rejects a stale attempt without cutting the current generation', async () => {
+    const f = fixture();
+    await f.recorder.command('socket', start);
+    await expect(
+      f.recorder.command('socket', { ...control('STOP'), generation: 2 }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(f.helper.cut).not.toHaveBeenCalled();
+  });
+});

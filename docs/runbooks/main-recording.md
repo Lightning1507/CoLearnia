@@ -1,0 +1,73 @@
+# Recorder MAIN runtime — SCRUM-123
+
+[Bằng chứng local và các ca chưa nghiệm thu](../test-evidence/2026-12-08-scrum-123-main-recorder.md).
+
+Runtime dùng registry cuộc gọi hiện có, PlainTransport loopback và pipeline GStreamer của SCRUM-122. M2 là writer/finalizer duy nhất. Không mount RTP fixture vào image ứng dụng. UI ghi/xem lại thuộc SCRUM-124.
+
+## Admission và cấu hình
+
+Mặc định tắt: để trống `RECORDING_RUNTIME_CONFIG_JSON`. Thiếu Linux/helper/plugin, index, private scratch hoặc finalizer/R2 admission thì START trả `DEPENDENCY_UNAVAILABLE`; system status có trường `recording` disabled/disconnected/connected. Feature chưa cấu hình không làm hỏng cuộc gọi.
+
+Image server chứa Python GI, GStreamer base/good/bad/ugly/libav và FFmpeg; helper `/app/recording/recording-helper.py`. Một app process/mediasoup worker/recording slot; không triển khai app replica thứ hai trên cùng scratch.
+
+| Biến server-only                    | Điều kiện                                                                                                 |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `RECORDING_SCRATCH_ROOT`            | Đường tuyệt đối, mode 0700, riêng với upload scratch, volume bền; Compose mount `/app/storage/recordings` |
+| `RECORDING_FFPROBE_PATH`            | `/usr/bin/ffprobe`, dùng bởi finalizer M2                                                                 |
+| `RECORDING_RUNTIME_CONFIG_JSON`     | JSON bên dưới; trống là tắt, không chứa secret                                                            |
+| Cấu hình upload/R2 hiện hành của M2 | Finalizer thật cần preflight riêng; operator cấp credential qua môi trường, không đưa vào evidence        |
+
+Ví dụ **profile kiểm tích hợp**, chưa là quota/capacity sản phẩm:
+
+```json
+{
+  "pythonPath": "/usr/bin/python3",
+  "helperPath": "/app/recording/recording-helper.py",
+  "processBytes": 4000000000,
+  "reservedBytes": 3500000000,
+  "maxChunkBytes": 1048576,
+  "sourceLimit": 16,
+  "leaseMs": 10860000,
+  "queryMs": 4000
+}
+```
+
+Giữ trước `reservedBytes` (tối đa 5 GB theo finalizer), `processBytes >= reservedBytes`; thiếu disk/budget không mở capture. Write tuần tự, chunk 64 KiB–1 MiB. Source limit cấu hình 1–64, queue mỗi nhánh tối đa 8 MiB/60 buffer/2 giây. Một native attach đang chạy; IPC tối đa 64 request và 64 KiB/packet. Command tối đa 4 in flight, một/socket. Capture tối đa 3 giờ từ decoded fallback đầu tiên; không reset khi đổi host. Lease tối thiểu 3 giờ + startup/drain allowance. Vượt budget dừng recording, không cắt quyền cuộc gọi.
+
+Operator đối chiếu disk/CPU/memory/container limit và tải chat/media trước khi mở trên build tích hợp. Số đo PoC không chứng minh 25/50 người hoặc soak 3 giờ. Compose giữ named volume `recording-scratch`; không xóa volume/thay root khi PROCESSING/cleanupPending. Root khác cần mount/ownership tương ứng, không dùng filesystem tạm của container.
+
+## Index và preflight
+
+Không tự migrate dữ liệu người dùng. Xuất manifest để M2/M4/operator review và áp dụng sau backup:
+
+```powershell
+pnpm --filter @colearnia/contracts build
+pnpm --filter @colearnia/server exec tsx scripts/recording-preflight.ts --print-indexes
+```
+
+Nguồn: `recordingIndexes` và `recordingFinalizationIndex`. Delta: `recordings.ix_recording_session_history` (sessionId/epoch/createdAt), `recordings.ix_recording_recovery` (state/_id). Giữ unique START/session/file và pending finalization M2. CLI không tạo index/sửa dữ liệu. Khi operator cấp cấu hình, chạy CLI trong Linux có code/dev tools. CLI chỉ kiểm helper/index/disk, không xác nhận R2; kiểm recording admission trên app thật sau startup. Image production dùng cùng checks khi khởi tạo recorder.
+
+Thêm `files.uq_recording_process_slot`: unique purpose RECORDING khi temporary.deletedAt là null. Ràng buộc slot qua cả commit trễ/restart và giữ tới cleanup, không chỉ dựa một biến JS. Operator phải đối soát backlog trước tạo unique index; không xóa bản ghi/byte người dùng để ép index thành công.
+
+## Control và bàn giao SCRUM-124
+
+Socket.IO `recording.command`; contracts `recordingCommandSchema`/`recordingCommandAckSchema`. Gửi requestId UUID ổn định, sessionId/epoch/callGeneration/expectedPolicyRevision, action START/STOP/CANCEL/STATUS. STOP/CANCEL cần recordingId/attemptId/generation. Không truyền artifactRef/native object/credential.
+
+START/STOP/CANCEL kiểm current host trong gate hiện hành. Mất ACK dùng STATUS hoặc retry cùng actor/requestId; không tạo requestId thay thế. STATUS chỉ participant có context/ACL hiện hành, ACK không giao sau revoke. Đổi/hoàn host giữ attempt; starter cũ rời không dừng. Host help không kéo recorder sang nhóm. Chỉ producer MAIN/PUBLISHING hợp lệ đi vào recorder, độc lập audience của host.
+
+Commit reservation chưa rõ trả ACK `status: pending`, result `state: START_UNCERTAIN` cùng startRequestId/sessionId/epoch, chưa gán recordingId giả. Runtime giữ slot, không mở writer/helper và chỉ đọc lại đúng khóa đã nhận bằng majority read. Khi xác nhận reservation chưa có writer, input được xác nhận chưa mở và attempt hội tụ FAILED/cleanup; không tự bắt đầu capture từ ACK muộn. Chưa xác nhận được thì tiếp tục pending, không mint attempt thay thế hoặc báo đã nhả quota. Operator đối soát offline nếu kết quả vẫn không xác định.
+
+STOP đóng native input giữ/pending, xác nhận helper cut (hoặc process chết) trước ACK. SESSION_ENDED giữ permissionRevoked=false tới cut; EOS/writer/transfer không giữ gate end-call. Stop STARTING hủy helper; ready muộn không mở lại. CANCEL được nhận trong drain trước handoff; sau handoff trả CONFLICT, không xóa output có commit chưa rõ. `inputStoppedAt` giữ mốc cut, tách writer close/READY.
+
+MP4 streaming: `mp4mux fragment-duration=1000 streamable=true` → fd 3 → writer M2 tuần tự. Đây là delta từ filesink seekable của PoC; cần kiểm media/seek trên build tích hợp. EOS không là READY: chỉ M2 kiểm byte/media/private R2 rồi commit receipt. Slot giữ cả khi READY/FAILED mà temp chưa dọn. DB lỗi giữ identity và đọc lại cùng attempt, không mở writer mới hoặc xóa artifact chưa phân giải.
+
+Capture-ready mang mốc frame thực của helper, được kiểm lại ở Node/M2. Helper tự chặn RTP/decoded/fallback qua monotonic deadline, kể cả Node đang chờ DB hoặc event loop trễ; timer Node không reset hạn. Stop cắt native input và gate helper, giữ buffer đã nhận để EOS drain ngoài gate; thu từng source vẫn xóa branch/cache của source đó.
+
+Helper dùng Linux PDEATHSIG và kiểm parent PID. Sau cold bootstrap, provider chỉ fail capture cũ khi session đúng epoch đã ENDED; không resume capture hoặc coi MP4 dở là READY. PROCESSING vẫn finalize. CAPTURE_FAILED giữ DELETE_PENDING/closedAt/ref/quota để M2 sweep idempotent. Recovery giới hạn 32/cold pass; thiếu proof thì admission đóng, đối soát offline.
+
+## Kiểm chứng và giới hạn
+
+- `pnpm check`, `pnpm media:smoke`; Mongo test riêng theo `COLEARNIA_DB_TEST_PORT`.
+- `scripts/test-recording-helper.native.mjs`: Linux image PoC, server dist mount `/server`, scripts `/spikes`, fixture Node `/opt/fixture/dynamic.mjs`. RTP tổng hợp + writer thật, không là browser/ACL/R2 evidence.
+- `main-recording.integration.ts`: opt-in `COLEARNIA_RECORDING_NATIVE_TEST=1`, Linux có helper `/repo/scripts`, GStreamer/FFprobe/Mongo replica. Entry/auth/Socket.IO/writer/helper thật; finalizer admission được giả, không chứng minh R2.
+- Nghiệm thu bổ sung có SHA/image thật: hai browser nghe/xem MAIN, đổi camera/share, help/transfer/restore, stop STARTING/end/deadline, slow writer/helper/storage lỗi/mất ACK, private source không lọt; R2 read-back/seek; tải hỗn hợp/3 giờ theo gate. Ghi ca chưa chạy, che cookie/credential/resume ticket.

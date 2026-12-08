@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, unlink } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { Types } from 'mongoose';
+import { Types, mongo } from 'mongoose';
 import type { Database } from '../lib/database.js';
 import { preflightIndexes } from '../lib/database-preflight.js';
 import type { CoordinationContext, OperationCoordinator } from '../lib/operation-coordinator.js';
@@ -40,6 +40,7 @@ type Options = {
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
 const id = Types.ObjectId.createFromHexString;
 const writableStates = ['STARTING', 'RECORDING'];
+export class RecordingStartUncertainError extends Error {}
 
 function fail(code: ConstructorParameters<typeof RecordingWriterError>[0]): never {
   throw new RecordingWriterError(code);
@@ -127,113 +128,125 @@ export async function createRecordingRuntime(options: Options) {
       .update(JSON.stringify([workspaceId, channelId, start.epoch, start.reservedBytes]))
       .digest('hex');
 
-    return coordinator.run(
-      { userId: key.startedByUserId.toHexString(), workspaceId: workspaceId.toHexString() },
-      async (held) => {
-        await options.verifyStart(start, held);
-        const old = await recordings.findOne(key, query);
-        if (old) {
-          if (old.startPayloadHash !== hash) fail('STALE');
-          const file = await files.findOne({ _id: old.fileId, purpose: 'RECORDING' }, query);
-          if (!file) fail('STALE');
-          return describe(old, file);
-        }
-        if (allocating) fail('BUSY');
-        allocating = true;
-        try {
-          const used = await files
-            .aggregate<{ bytes: number }>(
-              [
-                { $match: { purpose: 'RECORDING', 'recordingArtifact.temporary.deletedAt': null } },
-                {
-                  $group: {
-                    _id: null,
-                    bytes: { $sum: '$recordingArtifact.temporary.reservedBytes' },
-                  },
-                },
-              ],
-              query,
-            )
-            .next();
-          if (
-            (used?.bytes ?? 0) > options.processBytes - start.reservedBytes ||
-            !(await hasRecordingDiskBudget(root, start.reservedBytes))
-          )
-            fail('CAPACITY');
-
-          const at = new Date(now());
-          const leaseExpiresAt = new Date(at.getTime() + options.leaseMs);
-          const recordingId = new Types.ObjectId();
-          const fileId = new Types.ObjectId();
-          const attemptId = randomUUID();
-          const generation = 1;
-          const recording: Recording = {
-            ...key,
-            _id: recordingId,
-            workspaceId,
-            channelId,
-            epoch: start.epoch,
-            startPayloadHash: hash,
-            attemptId,
-            generation,
-            fileId,
-            state: 'STARTING',
-            revision: 0,
-            createdAt: at,
-            updatedAt: at,
-            writerClaimedAt: null,
-            captureStartedAt: null,
-            captureDeadlineAt: null,
-            inputStoppedAt: null,
-          };
-          const file: RecordingFile = {
-            _id: fileId,
-            workspaceId,
-            purpose: 'RECORDING',
-            state: 'STAGED',
-            binding: { recordingId, attemptId, generation },
-            storageKey: 'recordings/' + fileId.toHexString(),
-            mimeType: null,
-            byteSize: null,
-            reservedBytes: start.reservedBytes,
-            expiresAt: leaseExpiresAt,
-            cleanupAfter: null,
-            createdAt: at,
-            updatedAt: at,
-            recordingArtifact: {
-              temporary: {
-                key: randomUUID(),
-                reservedBytes: start.reservedBytes,
-                byteSize: null,
-                leaseExpiresAt,
-                writerClaimedAt: null,
-                closedAt: null,
-                deletedAt: null,
-              },
-            },
-          };
+    return coordinator
+      .run(
+        { userId: key.startedByUserId.toHexString(), workspaceId: workspaceId.toHexString() },
+        async (held) => {
           await options.verifyStart(start, held);
-          await database.transaction(async (session) => {
-            if (
-              await recordings.findOne(
-                {
-                  sessionId: key.sessionId,
-                  state: { $in: ['STARTING', 'RECORDING', 'STOPPING', 'PROCESSING'] },
-                },
-                { ...query, session },
+          const old = await recordings.findOne(key, query);
+          if (old) {
+            if (old.startPayloadHash !== hash) fail('STALE');
+            const file = await files.findOne({ _id: old.fileId, purpose: 'RECORDING' }, query);
+            if (!file) fail('STALE');
+            return describe(old, file);
+          }
+          if (allocating) fail('BUSY');
+          allocating = true;
+          try {
+            const used = await files
+              .aggregate<{ bytes: number }>(
+                [
+                  {
+                    $match: { purpose: 'RECORDING', 'recordingArtifact.temporary.deletedAt': null },
+                  },
+                  {
+                    $group: {
+                      _id: null,
+                      bytes: { $sum: '$recordingArtifact.temporary.reservedBytes' },
+                    },
+                  },
+                ],
+                query,
               )
-            ) {
-              fail('BUSY');
-            }
-            await recordings.insertOne(recording, { ...query, session });
-            await files.insertOne(file, { ...query, session });
-          });
-          return describe(recording, file);
-        } finally {
-          allocating = false;
-        }
-      },
-    );
+              .next();
+            if (
+              (used?.bytes ?? 0) > options.processBytes - start.reservedBytes ||
+              !(await hasRecordingDiskBudget(root, start.reservedBytes))
+            )
+              fail('CAPACITY');
+
+            const at = new Date(now());
+            const leaseExpiresAt = new Date(at.getTime() + options.leaseMs);
+            const recordingId = new Types.ObjectId();
+            const fileId = new Types.ObjectId();
+            const attemptId = randomUUID();
+            const generation = 1;
+            const recording: Recording = {
+              ...key,
+              _id: recordingId,
+              workspaceId,
+              channelId,
+              epoch: start.epoch,
+              startPayloadHash: hash,
+              attemptId,
+              generation,
+              fileId,
+              state: 'STARTING',
+              revision: 0,
+              createdAt: at,
+              updatedAt: at,
+              writerClaimedAt: null,
+              captureStartedAt: null,
+              captureDeadlineAt: null,
+              inputStoppedAt: null,
+            };
+            const file: RecordingFile = {
+              _id: fileId,
+              workspaceId,
+              purpose: 'RECORDING',
+              state: 'STAGED',
+              binding: { recordingId, attemptId, generation },
+              storageKey: 'recordings/' + fileId.toHexString(),
+              mimeType: null,
+              byteSize: null,
+              reservedBytes: start.reservedBytes,
+              expiresAt: leaseExpiresAt,
+              cleanupAfter: null,
+              createdAt: at,
+              updatedAt: at,
+              recordingArtifact: {
+                temporary: {
+                  key: randomUUID(),
+                  reservedBytes: start.reservedBytes,
+                  byteSize: null,
+                  leaseExpiresAt,
+                  writerClaimedAt: null,
+                  closedAt: null,
+                  deletedAt: null,
+                },
+              },
+            };
+            await options.verifyStart(start, held);
+            await database.transaction(async (session) => {
+              if (
+                await recordings.findOne(
+                  {
+                    sessionId: key.sessionId,
+                    state: { $in: ['STARTING', 'RECORDING', 'STOPPING', 'PROCESSING'] },
+                  },
+                  { ...query, session },
+                )
+              ) {
+                fail('BUSY');
+              }
+              await recordings.insertOne(recording, { ...query, session });
+              await files.insertOne(file, { ...query, session });
+            });
+            return describe(recording, file);
+          } finally {
+            allocating = false;
+          }
+        },
+      )
+      .catch((error: unknown) => {
+        if (
+          error instanceof mongo.MongoError &&
+          error.hasErrorLabel('UnknownTransactionCommitResult')
+        )
+          throw new RecordingStartUncertainError('Recording Start requires read-back');
+        if (error instanceof mongo.MongoServerError && error.code === 11000) fail('BUSY');
+        throw error;
+      });
   }
 
   async function openRecordingSink(identity: RecordingIdentity) {
@@ -332,15 +345,31 @@ export async function createRecordingRuntime(options: Options) {
     if (result.modifiedCount !== 1) fail('STALE');
   }
 
-  async function stopRecording(identity: RecordingIdentity, revision: number) {
+  async function stopRecording(
+    identity: RecordingIdentity,
+    revision: number,
+    inputStoppedAt?: Date,
+  ) {
     await findFile(identity);
+    if (
+      inputStoppedAt &&
+      (!Number.isFinite(inputStoppedAt.getTime()) || inputStoppedAt.getTime() > now())
+    )
+      fail('STALE');
     const result = await recordings.updateOne(
       {
         ...recordingSelector(identity),
         state: { $in: writableStates as Recording['state'][] },
         revision,
       },
-      { $inc: { revision: 1 }, $set: { state: 'STOPPING', updatedAt: new Date(now()) } },
+      {
+        $inc: { revision: 1 },
+        $set: {
+          state: 'STOPPING',
+          updatedAt: new Date(now()),
+          ...(inputStoppedAt && { inputStoppedAt }),
+        },
+      },
       query,
     );
     if (result.modifiedCount !== 1) fail('STALE');
@@ -353,6 +382,7 @@ export async function createRecordingRuntime(options: Options) {
     if (file.state !== 'STAGED' || !temp.closedAt || !temp.byteSize || temp.deletedAt)
       fail('STALE');
     const at = new Date(now());
+    const recording = await recordings.findOne(recordingSelector(identity), query);
     const result = await recordings.updateOne(
       {
         ...recordingSelector(identity),
@@ -360,7 +390,14 @@ export async function createRecordingRuntime(options: Options) {
         revision,
         captureStartedAt: { $ne: null },
       },
-      { $inc: { revision: 1 }, $set: { state: 'PROCESSING', inputStoppedAt: at, updatedAt: at } },
+      {
+        $inc: { revision: 1 },
+        $set: {
+          state: 'PROCESSING',
+          inputStoppedAt: recording?.inputStoppedAt ?? at,
+          updatedAt: at,
+        },
+      },
       query,
     );
     if (result.modifiedCount !== 1) fail('STALE');
@@ -379,7 +416,15 @@ export async function createRecordingRuntime(options: Options) {
           state: 'STOPPING',
           revision,
         },
-        { $inc: { revision: 1 }, $set: { state: 'FAILED', updatedAt: new Date(now()) } },
+        {
+          $inc: { revision: 1 },
+          $set: {
+            state: 'FAILED',
+            finalizationFailure: 'CAPTURE_FAILED',
+            commitOperationId: randomUUID(),
+            updatedAt: new Date(now()),
+          },
+        },
         { ...query, session },
       );
       if (result.modifiedCount !== 1) fail('STALE');
@@ -390,7 +435,13 @@ export async function createRecordingRuntime(options: Options) {
           'recordingArtifact.temporary.writerClaimedAt': temp.writerClaimedAt,
           'recordingArtifact.temporary.closedAt': temp.closedAt,
         },
-        { $set: { state: 'DELETE_PENDING', cleanupAfter: new Date(now()) } },
+        {
+          $set: {
+            state: 'DELETE_PENDING',
+            cleanupAfter: new Date(now()),
+            'recordingArtifact.temporary.closedAt': temp.closedAt ?? new Date(now()),
+          },
+        },
         { ...query, session },
       );
       if (fenced.modifiedCount !== 1) fail('STALE');
@@ -419,6 +470,37 @@ export async function createRecordingRuntime(options: Options) {
   }
 
   return {
+    // Service-only resolution of an already accepted operation, never a new grant.
+    async resolveReservation(start: Start) {
+      const recording = await recordings.findOne(
+        {
+          sessionId: id(start.sessionId),
+          epoch: start.epoch,
+          startedByUserId: id(start.actorId),
+          startRequestId: start.startRequestId,
+          workspaceId: id(start.workspaceId),
+          channelId: id(start.channelId),
+        },
+        { ...query, readConcern: { level: 'majority' } },
+      );
+      if (!recording) return null;
+      const file = await files.findOne(
+        {
+          _id: recording.fileId,
+          purpose: 'RECORDING',
+          'binding.recordingId': recording._id,
+          'binding.attemptId': recording.attemptId,
+          'binding.generation': recording.generation,
+        },
+        query,
+      );
+      if (!file || file.recordingArtifact.temporary.reservedBytes !== start.reservedBytes)
+        fail('STALE');
+      return {
+        ...describe(recording, file),
+        writerClaimed: !!file.recordingArtifact.temporary.writerClaimedAt,
+      };
+    },
     reserveRecording,
     openRecordingSink,
     captureReady,
