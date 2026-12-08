@@ -48,6 +48,11 @@ export type RevocationAccess = z.infer<typeof revocationAccessSchema>;
 export interface AccessRevocationBarrier {
   // Final deny snapshot for rows already checked under each Workspace gate.
   workspaceDeletionDenies(userId: string, held: CoordinationContext): ReadonlySet<string>;
+  isWorkspaceMemberCurrent(
+    userId: string,
+    access: z.infer<typeof workspaceAccessSchema>,
+    held: CoordinationContext,
+  ): boolean;
   // Freshness only, not an ACL grant. Called under the same shared gate as the consumer.
   isCurrent(
     auth: AuthenticatedContext,
@@ -81,6 +86,7 @@ type Leg = {
   done: boolean;
   pending?: Promise<boolean>;
   uploadDrain?: Promise<void>;
+  uploadFailed?: boolean;
 };
 type RecordEntry = {
   event: AccessRevocation;
@@ -195,6 +201,20 @@ export function createAccessRevocationCoordinator(options: {
           denied.add(record.event.workspaceId);
       }
       return denied;
+    },
+    isWorkspaceMemberCurrent(userId, access, held) {
+      held.assertHeld({ workspaceId: access.workspaceId });
+      return ![...records.values()].some(
+        ({ installed, event, committed }) =>
+          installed &&
+          ((event.kind === 'WORKSPACE_DELETED' && event.workspaceId === access.workspaceId) ||
+            (event.kind === 'WORKSPACE_MEMBERSHIP' &&
+              event.workspaceId === access.workspaceId &&
+              event.userId === userId &&
+              event.membershipId === access.membershipId &&
+              event.membershipIncarnation === access.membershipIncarnation &&
+              (!committed || access.membershipRevision <= event.revision))),
+      );
     },
     isCurrent(auth, access, held) {
       const principal = revocationPrincipalSchema.safeParse(auth);
@@ -322,7 +342,15 @@ export function createAccessRevocationCoordinator(options: {
       }
       // Stop active file writers as soon as the deny is installed, even if LIVE is offline.
       for (const leg of record.legs) {
-        if (fenceUploads && !leg.uploadDrain) leg.uploadDrain = fenceUploads(leg.target);
+        if (fenceUploads && (!leg.uploadDrain || leg.uploadFailed)) {
+          leg.uploadFailed = false;
+          const drain = fenceUploads(leg.target);
+          // Some bootstrap paths install a deny before cleanup adapters are bound.
+          void drain.catch(() => {
+            leg.uploadFailed = true;
+          });
+          leg.uploadDrain = drain;
+        }
       }
       if (!adapters) return;
       for (const leg of record.legs) {

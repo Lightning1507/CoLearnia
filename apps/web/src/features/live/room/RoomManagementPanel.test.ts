@@ -40,13 +40,18 @@ async function fixture(initial = roomProjection) {
       };
     },
   };
-  const command = vi.fn<ConstructorParameters<typeof DiscussionRuntime>[1]>(async (_, input) => ({
-    requestId: input.requestId,
-    data: {
-      status: 'completed',
-      result: { policyRevision: current.policyRevision, participants: eligibilityParticipants },
-    },
-  }));
+  const command = vi.fn<ConstructorParameters<typeof DiscussionRuntime>[1]>(
+    async (event, input) => ({
+      requestId: input.requestId,
+      data: {
+        status: 'completed',
+        result:
+          event === 'activity.draft.get'
+            ? { policyRevision: current.policyRevision, draft: null }
+            : { policyRevision: current.policyRevision, participants: eligibilityParticipants },
+      },
+    }),
+  );
   const abort = new AbortController();
   const runtime = new DiscussionRuntime(projection, command, abort.signal);
   const container = document.createElement('div');
@@ -110,8 +115,12 @@ it('restores the picker after an automatic resync coalesced into the same ready 
     await f.resyncAutomatically();
     expect(f.container.querySelector('select')!.disabled).toBe(false);
     expect(f.container.querySelector('select')!.textContent).toContain('Bình trong nhóm');
-    expect(f.command).toHaveBeenCalledTimes(2);
-    expect(f.command.mock.calls.every(([event]) => event === 'session.eligibility')).toBe(true);
+    expect(f.command.mock.calls.filter(([event]) => event === 'session.eligibility')).toHaveLength(
+      2,
+    );
+    expect(f.command.mock.calls.filter(([event]) => event === 'activity.draft.get')).toHaveLength(
+      2,
+    );
   } finally {
     f.dispose();
   }
@@ -122,7 +131,12 @@ it('selects a connected LIVE participant in DISCUSSION for direct host transfer 
   try {
     expect(f.container.querySelector('select')!.textContent).toContain('Bình trong nhóm');
     expect(f.container.querySelector('select')!.textContent).not.toContain('Host An');
-    expect(f.command).toHaveBeenCalledTimes(1); // StrictMode does not duplicate read.
+    expect(f.command.mock.calls.filter(([event]) => event === 'session.eligibility')).toHaveLength(
+      1,
+    );
+    expect(f.command.mock.calls.filter(([event]) => event === 'activity.draft.get')).toHaveLength(
+      1,
+    ); // StrictMode dedupes each read.
     const select = f.container.querySelector('select')!;
     await act(async () => {
       select.value = memberId;
@@ -172,7 +186,11 @@ it('clears a selected target after policy/host change before confirmation can se
     await f.render({ ...roomProjection, policyRevision: 2 });
     expect(f.container.querySelector('[aria-label="Xác nhận chuyển host"]')).toBeNull();
     expect(f.container.querySelector('select')!.value).toBe('');
-    expect(f.command.mock.calls.every(([event]) => event === 'session.eligibility')).toBe(true);
+    expect(
+      f.command.mock.calls.every(
+        ([event]) => event === 'session.eligibility' || event === 'activity.draft.get',
+      ),
+    ).toBe(true);
   } finally {
     f.dispose();
   }

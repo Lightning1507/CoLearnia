@@ -18,7 +18,11 @@ function setup() {
   };
   let allowed = true;
   const dispatch = vi.fn(
-    async (_event: string, _input: unknown, send: () => void): Promise<boolean | 'discard'> => {
+    async (
+      _event: string,
+      _input: unknown,
+      send: () => void,
+    ): Promise<boolean | 'discard' | 'retry'> => {
       if (!allowed) return false;
       send();
       return true;
@@ -37,6 +41,28 @@ function setup() {
   };
 }
 afterEach(() => vi.useRealTimers());
+it('retries admission without sending, then rechecks authority before delivery', async () => {
+  vi.useFakeTimers();
+  const f = setup();
+  f.dispatch.mockResolvedValueOnce('retry');
+  f.port.emit('media.sources.snapshot', { fragment: 'private' });
+  await vi.advanceTimersByTimeAsync(49);
+  expect(f.raw.volatile.emit).not.toHaveBeenCalled();
+  f.revoke();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.raw.disconnect).toHaveBeenCalledWith(true);
+  expect(f.raw.volatile.emit).not.toHaveBeenCalled();
+});
+it('keeps the original delivery deadline when admission remains busy', async () => {
+  vi.useFakeTimers();
+  const f = setup();
+  f.dispatch.mockResolvedValue('retry');
+  f.port.emit('media.sources.snapshot', { fragment: 'private' });
+  await vi.advanceTimersByTimeAsync(2001);
+  expect(f.dispatch.mock.calls.length).toBeLessThanOrEqual(40);
+  expect(f.raw.disconnect).toHaveBeenCalledWith(true);
+  expect(f.raw.volatile.emit).not.toHaveBeenCalled();
+});
 it('discards an obsolete grant without disconnecting or blocking the terminal acknowledgement', async () => {
   const f = setup();
   let retire!: () => void;

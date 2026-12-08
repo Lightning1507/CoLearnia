@@ -1,5 +1,11 @@
 # Contracts
 
+**Board LIVE nhóm / freeze intent (SCRUM-135):** [scope/source, CAS, resolver và cleanup](group-board-intents.md).
+
+**RoomShell ACTIVITY (SCRUM-121):** [preview/edit/start, countdown chung và điều khiển help theo scope](activity-room-client.md).
+
+**Audio nhóm/volume/announcement (SCRUM-119):** [graph dùng chung, preference, routing và vòng đời client](group-audio-client.md).
+
 **Host hỗ trợ/announcement (SCRUM-131):** [lệnh, audience, timeout và bàn giao M3](host-controls.md).
 
 **Host tạm/hoàn quyền (SCRUM-126):** [disconnect, chuỗi kế vị, authority và cleanup](host-succession.md); dùng lifecycle/CAS chung với chuyển host chính thức.
@@ -81,6 +87,20 @@ Nguồn nghiệp vụ: [messaging](../product/messaging.md); nguồn scope: CHAT
 - Upload/bind kiểm loại attachment theo conversation: CHANNEL/DIRECT/thread TEXT cho text/ảnh/file; chat cuộc họp chỉ text/ảnh. Event và file content phải dùng cùng ACL như history, không gửi metadata DM tới Workspace room chung.
 - Ca contract/service phải có root sai kênh, actor/recipient giả, người thứ ba/admin dò DM, attachment khác conversation, duplicate send/reply và mất membership giữa upload/gửi/fanout.
 
+### Hội thoại DIRECT (SCRUM-112)
+
+`POST /api/v1/workspaces/:workspaceId/direct-conversations` nhận `{ recipientId }` và trả HTTP 200 với `{ data: { id, workspaceId, recipientId }, requestId }`. Dùng cookie session hợp lệ, Origin và CSRF như các lệnh Workspace. Actor lấy từ session. Cặp được chuẩn hóa theo ID và kiểm tra cả hai membership dưới gate Workspace hiện hành. Mở lại cùng cặp theo chiều nào cũng trả cùng ID khi cả hai thành viên còn hợp lệ.
+
+Triển khai theo budget gửi TEXT hiện hành. Sau khi kiểm tra dữ liệu DIRECT cũ, provision unique partial index `uq_conv_direct_pair` trên `conversations`, key `{ workspaceId: 1, 'scope.pairKey': 1 }`, điều kiện `{ kind: 'DIRECT' }`. GET cùng đường dẫn trả danh sách hội thoại của chính actor trong Workspace. Query nhận `limit` (1–50, mặc định 20) và `before` từ `nextBefore`. Sort theo ID hội thoại giảm dần. Cặp có peer đã rời không xuất hiện và hiện lại khi cả hai membership hợp lệ. Provision thêm partial index `ix_conv_direct_member` với `{ workspaceId: 1, 'scope.participantUserIds': 1, _id: -1 }`, điều kiện `{ kind: 'DIRECT' }`. Preflight giữ API ở trạng thái unavailable nếu index chưa đúng.
+
+Đường dẫn tin nhắn là `/api/v1/workspaces/:workspaceId/direct-conversations/:conversationId/messages`. REST POST nhận `{ clientMessageId, text, attachmentIds? }` và trả 201 khi tạo, 200 khi retry cùng payload. Cùng ID với payload khác trả 409. Gửi ảnh hoặc tệp riêng có thể dùng `text: ''` khi có `attachmentIds`. GET mặc định đọc mới đến cũ, `limit` từ 1–50 và `before` lấy từ `nextBefore`. ID cursor phải là tin trong cùng DM. Kiểm quyền cả hai thành viên và hội thoại hiện hành trong mọi lần gọi. ID giả, DM bên thứ ba và mất membership đều trả `NOT_FOUND`.
+
+Socket auth bằng session và CSRF như TEXT. `dm.send` nhận `{ requestId, payload: { workspaceId, conversationId, clientMessageId, text, attachmentIds? } }`. `dm.subscribe` nhận hai ID phạm vi trong `payload` và trả `subscriptionId, workspaceId, conversationId, through`. Gắn listener `dm.message.created` trước khi subscribe, đối chiếu `subscriptionId` và gộp theo ID tin. Giữ checkpoint đã đọc liên tục và lấy bù bằng GET `?mode=catch-up&after=0&through=3&limit=20`, thay ví dụ số bằng checkpoint và mốc `through` thực nhận. Trang bù trả tin tăng dần theo `commitSeq`, `nextAfter` để đọc tiếp, và `through` cố định. Khi kết nối lại hoặc nhận `RESYNC_REQUIRED`, tạo subscription mới và đọc tiếp từ checkpoint. `dm.invalidated` với `ACCESS_REVOKED` yêu cầu xóa dữ liệu DM của lượt cũ. `dm.unsubscribe` nhận `{ subscriptionId }` trong `payload`. Client dùng chung request envelope với `dm.subscribe`. Không gửi dữ liệu DM vào room Workspace và không dùng context LIVE.
+
+Upload DM dùng `PUT/GET /api/v1/workspaces/:workspaceId/direct-conversations/:conversationId/uploads/:uploadId` và các header multipart của [upload attachment](attachment-upload.md). Truyền các ID STAGED trong `attachmentIds` để bind nguyên tử khi ghi tin và commit ledger. Upload/bind kiểm lại hai membership, auth session và conversation. REST GET/HEAD `.../direct-conversations/:conversationId/files/:fileId/content` kiểm hai membership hiện tại và liên kết MESSAGE của đúng DM, hỗ trợ Range cho GET. Session logout thu stream của session đó. Workspace removal thu cả stream và subscription của hai phía liên quan. Rejoin mở lại lịch sử và tệp READY còn lưu khi cả hai membership hợp lệ. Tệp STAGED cũ cần tạo intent mới.
+
+DM dùng cấu hình admission và index lịch sử/tải bù của TEXT, ledger gửi, quota và kho private hiện có. Triển khai validator `files` từ manifest [upload preflight](attachment-upload.md) để mở tệp DM. Bản ghi kênh giữ stamp kênh và một membership. DM dùng `scope.channelId: null`, `authorization.channel: null` và hai membership stamp. Validator phiên bản trước vẫn cho phép tệp kênh. Bản build có preflight mới bật tệp DM sau khi áp dụng validator và xác nhận kho đúng cấu hình.
+
 ## Contracts group modes và countdown v2.3
 
 [DISCUSSION lifecycle (SCRUM-127)](discussion-lifecycle.md) mô tả command tạo/vào/rời/đóng nhóm, read model eligibility, replay và wiring cleanup tại entry LIVE.
@@ -143,7 +163,7 @@ Thống nhất cách đếm code point cho giới hạn text/tên giữa contrac
 
 ## Board: thay đổi nghiệp vụ 02/11/2026
 
-Theo [board](../product/board-collaboration.md), MAIN chỉ overlay LIVE do host hiện hành ở MAIN/hướng dẫn vẽ; deny freeze/resume và file FRAME MAIN cho mọi actor. Nhóm giữ freeze/vẽ/resume theo nguồn riêng. Contract nét phải phân biệt nét thường và nét tự biến mất tại MAIN, gắn author/context/source revision; thời gian/fade chưa chốt. Đổi/dừng nguồn MAIN dọn overlay, đổi host thu quyền cũ và kiểm lại mọi mutation đang chờ. [Port FRAME và invalidation](board-frame-port.md) cung cấp DTO review cho M2/M4. Wire contract đồng bộ nét và provider FRAME thuộc các task tích hợp tiếp theo.
+Theo [board](../product/board-collaboration.md), MAIN chỉ overlay LIVE do host hiện hành ở MAIN/hướng dẫn vẽ; deny freeze/resume và file FRAME MAIN cho mọi actor. Nhóm giữ freeze/vẽ/resume theo nguồn riêng. Contract nét phải phân biệt nét thường và nét tự biến mất tại MAIN, gắn author/context/source revision; thời gian/fade chưa chốt. Đổi/dừng nguồn MAIN dọn overlay, đổi host thu quyền cũ và kiểm lại mọi mutation đang chờ. [Port FRAME và invalidation](board-frame-port.md) cung cấp DTO review cho M2/M4. [Runtime và wire contract nét thường tại MAIN (SCRUM-134)](main-board-runtime.md) mô tả command, ACK, snapshot và vòng đời. Provider FRAME thuộc task tích hợp nhóm tiếp theo.
 
 ## Ràng buộc nhóm cập nhật ngày 02/11/2026
 

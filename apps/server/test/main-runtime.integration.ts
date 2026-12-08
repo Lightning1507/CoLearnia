@@ -1,14 +1,23 @@
-import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import sharp from 'sharp';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { Types } from 'mongoose';
 import {
   isSessionEndedNoticeCurrent,
   mediaTransportCreateAckSchema,
+  meetingChatHistoryAckSchema,
+  meetingChatInboxAckSchema,
+  hostTransferAckSchema,
+  meetingChatSendAckSchema,
   sessionEndedEventSchema,
   sessionLeaveAckSchema,
   sessionSnapshotPartSchema,
 } from '@colearnia/contracts';
 import { createDownloadRegistry } from '../src/files/download-registry.js';
+import { meetingHistoryScopeIndex } from '../src/messaging/meeting-history.js';
 import {
   setup,
   initializeDatabase,
@@ -112,6 +121,75 @@ async function enter(f: Fixture, account = f.host) {
   };
   return { socket, context, snapshot, result: ack.data.result };
 }
+
+it('reads meeting history only in the current audience and rejects foreign cursors', async () => {
+  const f = await setup({ productionRuntime: true });
+  const host = await enter(f);
+  const scope = { type: 'MAIN' } as const;
+  const otherGroup = randomUUID();
+  const db = database.connection.db!;
+  await db.collection('conversations').createIndex(meetingHistoryScopeIndex.key, {
+    name: meetingHistoryScopeIndex.name,
+  });
+  const conversationScope = {
+    sessionId: new Types.ObjectId(host.context.sessionId),
+    channelId: new Types.ObjectId(f.channel.id),
+  };
+  const mainConversation = await Conversation.create({
+    workspaceId: f.target.workspaceId,
+    kind: 'SESSION',
+    scope: conversationScope,
+  });
+  const group = await Conversation.create({
+    workspaceId: f.target.workspaceId,
+    kind: 'GROUP',
+    scope: { ...conversationScope, groupId: otherGroup },
+  });
+  const makeMessage = (conversationId: Types.ObjectId, text: string, at: number) => ({
+    _id: new Types.ObjectId(),
+    conversationId,
+    text,
+    createdAt: new Date(at),
+    senderId: new Types.ObjectId(f.host.auth.userId),
+    clientMessageId: randomUUID(),
+    rootMessageId: null,
+  });
+  const base = Date.now();
+  const first = makeMessage(mainConversation._id, 'Tin trước ở MAIN', base);
+  const second = makeMessage(mainConversation._id, 'Tin gần nhất ở MAIN', base + 1);
+  const privateMessage = makeMessage(group._id, 'Tin chỉ trong nhóm', base + 2);
+  await db.collection('messages').insertMany([first, second, privateMessage]);
+  const request = {
+    ...host.context,
+    scope,
+    audienceEpoch: host.snapshot.audienceEpoch,
+    expectedPolicyRevision: host.snapshot.policyRevision,
+    limit: 1,
+  };
+  const read = async (overrides: object = {}) =>
+    meetingChatHistoryAckSchema.parse(
+      await host.socket.timeout(5000).emitWithAck('meeting.chat.history', {
+        ...request,
+        ...overrides,
+        requestId: randomUUID(),
+      }),
+    );
+  expect(await read()).toMatchObject({
+    data: { messages: [{ text: second.text }], nextBefore: second._id.toHexString() },
+  });
+  expect(await read({ before: second._id.toHexString() })).toMatchObject({
+    data: { messages: [{ text: first.text }], nextBefore: null },
+  });
+  expect(await read({ before: privateMessage._id.toHexString() })).toMatchObject({
+    error: { code: 'NOT_FOUND' },
+  });
+  expect(await read({ scope: { type: 'GROUP', groupId: otherGroup } })).toMatchObject({
+    error: { code: 'CONFLICT' },
+  });
+  expect(await read({ audienceEpoch: request.audienceEpoch + 1 })).toMatchObject({
+    error: { code: 'CONFLICT' },
+  });
+});
 
 it('updates the existing MAIN client before its next media command', async () => {
   const f = await setup({ productionRuntime: true });
@@ -1045,4 +1123,262 @@ it('mounts device publication, source resync, bootstrap proof and cleanup throug
   );
   await vi.waitFor(() => expect(host.socket.connected).toBe(false));
   expect(f.registry.stats().ownerships).toBe(0);
+});
+
+it('sends Everyone text once and delivers Host text only to the chosen host', async () => {
+  const f = await setup({ productionRuntime: true });
+  const host = await enter(f);
+  const account = await f.signUp();
+  await f.member(account);
+  const sender = await enter(f, account);
+  const other = await f.signUp();
+  await f.member(other);
+  const peer = await enter(f, other);
+  const db = database.connection.db!;
+  await db.collection('conversations').createIndex(meetingHistoryScopeIndex.key, {
+    name: meetingHistoryScopeIndex.name,
+  });
+  const hostEvents = vi.fn();
+  const peerEvents = vi.fn();
+  host.socket.on('meeting.chat.message', hostEvents);
+  peer.socket.on('meeting.chat.message', peerEvents);
+  const input = {
+    ...sender.context,
+    scope: { type: 'MAIN' },
+    audienceEpoch: sender.snapshot.audienceEpoch,
+    expectedPolicyRevision: peer.snapshot.policyRevision,
+    clientMessageId: randomUUID(),
+    text: 'Xin chào phòng chính',
+    destination: { type: 'EVERYONE' },
+  };
+  const send = async (overrides: object = {}) =>
+    meetingChatSendAckSchema.parse(
+      await sender.socket.timeout(5000).emitWithAck('meeting.chat.send', {
+        ...input,
+        ...overrides,
+        requestId: randomUUID(),
+      }),
+    );
+  const first = await send();
+  expect(first).toMatchObject({ data: { message: { text: input.text } } });
+  if (!('data' in first)) throw new Error('Expected sent message');
+  await vi.waitFor(() => {
+    expect(hostEvents).toHaveBeenCalledTimes(1);
+    expect(peerEvents).toHaveBeenCalledTimes(1);
+  });
+  expect(await send()).toMatchObject({ data: first.data });
+  expect(await send({ text: 'Nội dung khác cùng ID' })).toMatchObject({
+    error: { code: 'CONFLICT' },
+  });
+  const hostDestination = { type: 'HOST', participantId: host.result.participantId };
+  expect(await send({ destination: hostDestination })).toMatchObject({
+    error: { code: 'CONFLICT' },
+  });
+  expect(
+    await send({ destination: { type: 'HOST', participantId: peer.result.participantId } }),
+  ).toMatchObject({ error: { code: 'CONFLICT' } });
+  const privateText = 'Chỉ gửi host hiện tại';
+  expect(
+    await send({ destination: hostDestination, clientMessageId: randomUUID(), text: privateText }),
+  ).toMatchObject({ data: { message: { text: privateText } } });
+  await vi.waitFor(() => expect(hostEvents).toHaveBeenCalledTimes(2));
+  expect(hostEvents.mock.calls[1]?.[0]).toMatchObject({
+    destination: 'HOST',
+    message: { text: privateText },
+  });
+  expect(peerEvents).toHaveBeenCalledTimes(1);
+
+  const history = await peer.socket.timeout(5000).emitWithAck('meeting.chat.history', {
+    ...peer.context,
+    requestId: randomUUID(),
+    scope: { type: 'MAIN' },
+    audienceEpoch: peer.snapshot.audienceEpoch,
+    expectedPolicyRevision: peer.snapshot.policyRevision,
+  });
+  expect(history.data?.messages).toEqual([first.data?.message]);
+  expect(await send({ audienceEpoch: input.audienceEpoch + 1 })).toMatchObject({
+    error: { code: 'CONFLICT' },
+  });
+});
+
+it('uploads, binds and serves an image only to the original Host pair, then supports a private reply', async () => {
+  const scratchRoot = await mkdtemp(join(tmpdir(), 'colearnia-test-meeting-images-'));
+  const objects = new Map<string, Buffer>();
+  try {
+    const f = await setup({
+      productionRuntime: true,
+      meetingImages: {
+        scratchRoot,
+        storage: {
+          async put(key, stream) {
+            const chunks: Buffer[] = [];
+            for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+            objects.set(key, Buffer.concat(chunks));
+          },
+          async readTo(key, destination, _signal, range) {
+            destination.end(
+              objects.get(key)?.subarray(range?.start, range ? range.end + 1 : undefined),
+            );
+          },
+          async delete(key) {
+            objects.delete(key);
+          },
+          async matchesAttachment() {
+            return false;
+          },
+        },
+      },
+    });
+    const host = await enter(f);
+    const student = await f.signUp('Người hỏi');
+    await f.member(student);
+    const sender = await enter(f, student);
+    const unrelated = await f.signUp('Người ngoài cặp');
+    await f.member(unrelated);
+    const peer = await enter(f, unrelated);
+    const db = database.connection.db!;
+    await db.collection('conversations').createIndex(meetingHistoryScopeIndex.key, {
+      name: meetingHistoryScopeIndex.name,
+    });
+    let revision = peer.snapshot.policyRevision;
+    const current = (client: typeof host) => ({
+      ...client.context,
+      audienceEpoch: client.snapshot.audienceEpoch,
+      expectedPolicyRevision: revision,
+      scope: { type: 'MAIN' },
+    });
+    const hostDestination = { type: 'HOST', participantId: host.result.participantId };
+    const image = await sharp({
+      create: { height: 2, width: 2, channels: 3, background: '#ff0000' },
+    })
+      .png()
+      .toBuffer();
+    const timestamp = Date.now().toString(16).padStart(12, '0');
+    const uploadId =
+      timestamp.slice(0, 8) + '-' + timestamp.slice(8) + '-7' + randomUUID().slice(15);
+    const staged = await f.http
+      .put('/api/v1/channels/' + f.channel.id + '/uploads/' + uploadId)
+      .set('Origin', origin)
+      .set('Cookie', student.cookie)
+      .set('X-CSRF-Token', student.data.csrfToken)
+      .set('X-Upload-Bytes', String(image.length))
+      .set('X-Upload-Sha256', createHash('sha256').update(image).digest('hex'))
+      .set(
+        'X-Meeting-Chat-Context',
+        JSON.stringify({
+          ...current(sender),
+          socketId: sender.socket.id,
+          destination: hostDestination,
+        }),
+      )
+      .attach('file', image, { filename: 'meeting.png', contentType: 'image/png' })
+      .expect(200);
+    const fileId = staged.body.data.fileId as string;
+    const send = (client: typeof host, value: object) =>
+      client.socket.timeout(5000).emitWithAck('meeting.chat.send', {
+        ...current(client),
+        requestId: randomUUID(),
+        clientMessageId: randomUUID(),
+        ...value,
+      });
+    expect(
+      await send(sender, { text: '', imageId: fileId, destination: { type: 'EVERYONE' } }),
+    ).toMatchObject({ error: { code: 'CONFLICT' } });
+    expect(
+      await send(sender, { text: '', imageId: fileId, destination: hostDestination }),
+    ).toMatchObject({ data: { message: { image: { fileId, mimeType: 'image/png' } } } });
+    const inbox = async (client: typeof host, conversationId?: string) =>
+      meetingChatInboxAckSchema.parse(
+        await client.socket.timeout(5000).emitWithAck('meeting.chat.inbox', {
+          ...current(client),
+          requestId: randomUUID(),
+          ...(conversationId && { conversationId }),
+        }),
+      );
+    expect(await inbox(peer)).toMatchObject({ data: { conversations: [] } });
+    const received = await inbox(host);
+    expect(received).toMatchObject({
+      data: { conversations: [{ partnerName: 'Người hỏi', canReply: true }] },
+    });
+    if (!('data' in received)) throw new Error('Host inbox unavailable');
+    const conversationId = received.data.conversations[0]!.id;
+    expect(await inbox(peer, conversationId)).toMatchObject({
+      data: { conversations: [], nextBefore: null },
+    });
+    expect(await inbox(host, conversationId)).toMatchObject({
+      data: { conversations: [{ id: conversationId, canReply: true }], nextBefore: null },
+    });
+    const history = (client: typeof host) =>
+      client.socket.timeout(5000).emitWithAck('meeting.chat.history', {
+        ...current(client),
+        requestId: randomUUID(),
+        conversationId,
+      });
+    expect(await history(peer)).toMatchObject({ error: { code: 'NOT_FOUND' } });
+    expect(await history(host)).toMatchObject({ data: { messages: [{ image: { fileId } }] } });
+    const transferTo = async (from: typeof host, to: typeof host) => {
+      const ack = hostTransferAckSchema.parse(
+        await from.socket.timeout(5000).emitWithAck('host.transfer', {
+          ...from.context,
+          expectedPolicyRevision: revision,
+          requestId: randomUUID(),
+          payload: { targetParticipantId: to.result.participantId },
+        }),
+      );
+      expect(ack).toMatchObject({ data: { status: 'completed' } });
+      revision = await f.registry.withContext(to.socket.id!, to.context, (resolved) => {
+        if (!resolved.ok) throw new Error(resolved.errorCode);
+        return resolved.context.policyRevision;
+      });
+    };
+    await transferTo(host, sender);
+    expect(await inbox(sender, conversationId)).toMatchObject({
+      data: { conversations: [{ id: conversationId, canReply: false }], nextBefore: null },
+    });
+    expect(
+      await send(sender, {
+        text: 'Chưa có tin từ người còn lại',
+        destination: { type: 'HOST_REPLY', conversationId },
+      }),
+    ).toMatchObject({ error: { code: 'FORBIDDEN' } });
+    await transferTo(sender, host);
+    expect(
+      await send(host, {
+        text: 'Đã nhận ảnh',
+        destination: { type: 'HOST_REPLY', conversationId },
+      }),
+    ).toMatchObject({ data: { message: { text: 'Đã nhận ảnh' } } });
+    expect(await history(sender)).toMatchObject({
+      data: { messages: [{ text: 'Đã nhận ảnh' }, { image: { fileId } }] },
+    });
+    const url = '/api/v1/channels/' + f.channel.id + '/files/' + fileId + '/content';
+    const download = (client: typeof host, cookie: string) =>
+      f.http
+        .get(url)
+        .set('Cookie', cookie)
+        .set(
+          'X-Meeting-Chat-Context',
+          JSON.stringify({ ...current(client), socketId: client.socket.id }),
+        );
+    await download(peer, unrelated.cookie).expect(404);
+    await download(host, unrelated.cookie).expect(403);
+    const body = await download(host, f.host.cookie)
+      .expect(200)
+      .expect('Content-Type', /image\/png/);
+    expect(body.body).toEqual(image);
+    await transferTo(host, peer);
+    expect(await inbox(peer)).toMatchObject({ data: { conversations: [] } });
+    expect(await history(peer)).toMatchObject({ error: { code: 'NOT_FOUND' } });
+    expect(await inbox(host)).toMatchObject({
+      data: { conversations: [{ id: conversationId, canReply: false }] },
+    });
+    expect(
+      await send(host, {
+        text: 'Không còn quyền trả lời',
+        destination: { type: 'HOST_REPLY', conversationId },
+      }),
+    ).toMatchObject({ error: { code: 'FORBIDDEN' } });
+  } finally {
+    await rm(scratchRoot, { recursive: true, force: true });
+  }
 });

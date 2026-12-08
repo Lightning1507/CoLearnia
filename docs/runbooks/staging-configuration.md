@@ -169,3 +169,19 @@ ATTACHMENT_UPLOAD_BUDGET_JSON={"processInFlight":2,"perWorkspaceInFlight":1,"pro
 Khi rollback, đóng admission và giữ nguyên metadata. Hàng `WRITING` vẫn giữ quota cho đến khi xác nhận byte đã dọn. Sweeper có thể tự xử lý lượt đã hết hạn nếu HEAD xác nhận metadata file ID và số byte. Sau lỗi HEAD, HEAD 404 hoặc khi object cũ thiếu metadata này, M2 đối soát key trong kho riêng theo upload ID, xác minh writer trước đã kết thúc và object đã dọn, rồi mới áp migration sửa dữ liệu được review. Một phản hồi HEAD 404 không chứng minh PUT trước đó đã dừng.
 
 Chạy DB và fault test với `pnpm exec vitest run --config vitest.database.config.ts apps/server/test/attachment-upload.integration.ts` sau khi build contracts. Chỉ khi đã cấp bucket test riêng thì đặt thêm `COLEARNIA_UPLOAD_TEST_BUCKET` trùng tên bucket test trong cấu hình R2 để chạy ca R2 thật. Ca đó kiểm privacy trước khi ghi, dùng dữ liệu synthetic và chạy dọn qua service.
+
+### Board LIVE và giữ chỗ freeze intent (SCRUM-135)
+
+Compose staging chuyển `MAIN_BOARD_ENABLED`, `GROUP_BOARD_CONFIG_JSON` và `BOARD_INTENT_CONFIG_JSON` vào container server. Đặt hai biến JSON trong file môi trường staging riêng sau khi người phụ trách duyệt TTL:
+
+```dotenv
+# Ví dụ cho môi trường test; không phải TTL sản phẩm đã chốt.
+GROUP_BOARD_CONFIG_JSON={"liveStrokeTtlMs":30000}
+BOARD_INTENT_CONFIG_JSON={"ttlMs":10000}
+```
+
+`liveStrokeTtlMs` nhận số nguyên từ 100 đến 120000 ms; `ttlMs` từ 1000 đến 120000 ms. Bỏ trống biến tương ứng giữ tính năng nhóm/intent đóng với `DEPENDENCY_UNAVAILABLE`; đặt biến trên máy host mà thiếu mapping Compose không bật được tính năng. Intent chỉ giữ chỗ, chưa tạo ảnh hoặc chuyển board sang FROZEN. Xem [contract](../contracts/group-board-intents.md).
+
+Trước rollout, kiểm cấu hình bằng `docker compose --env-file .env.staging -f docker-compose.staging.yml config --quiet`; không đưa bản render chứa bí mật vào log/evidence. Sau khi đổi môi trường, người triển khai được ủy quyền chạy `docker compose --env-file .env.staging -f docker-compose.staging.yml up -d --no-deps server` để tạo lại container server; `restart` đơn thuần không nạp lại môi trường Compose. Ghi SHA/image và kiểm luồng nhiều tài khoản trên bản đó.
+
+Đặt `MAIN_BOARD_ENABLED=false` và tạo lại container server để tắt toàn bộ board realtime/intent, gồm MAIN và nhóm. Biến mặc định `true`, không điều khiển share màn hình, camera hoặc microphone. Hai biến TTL mặc định trống trong mẫu staging; không tự bật trên môi trường đang chạy.

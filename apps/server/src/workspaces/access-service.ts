@@ -49,6 +49,7 @@ type WorkspaceInput = {
   workspaceId: string;
   action: WorkspaceAction;
   targetUserId?: string;
+  requireCurrentTarget?: boolean;
 };
 const maxTimeMS = 5000;
 const id = (value: string) => workspaceDocumentIdSchema.parse(value).toLowerCase();
@@ -289,43 +290,68 @@ export function createWorkspaceAccessService(
   async function requireWorkspacePermissionHeld(
     input: WorkspaceInput,
     context: CoordinationContext,
+    remaining?: DatabaseDeadline,
   ) {
     const actor = identity(input.identity);
     const workspaceId = id(input.workspaceId);
     const targetUserId = input.targetUserId === undefined ? undefined : id(input.targetUserId);
     context.assertHeld({ userId: actor.userId, workspaceId });
-    return read(actor, async (session) => {
-      const state = await readState(actor, workspaceId, session);
-      checkBarrier(actor, state, context);
-      if (!hasWorkspaceAccess(state, actor.userId)) throw new WorkspaceAccessError('NOT_FOUND');
-      const target = targetUserId
-        ? await Membership.findOne({
-            workspaceId,
-            userId: targetUserId,
-            status: 'ACTIVE',
-            removedAt: null,
-          })
-            .select('_id workspaceId userId role status incarnation revision')
-            .session(session)
-            .maxTimeMS(maxTimeMS)
-            .lean()
-        : null;
-      if (targetUserId && !target) throw new WorkspaceAccessError('NOT_FOUND');
-      const targetState = target
-        ? {
-            id: target._id.toHexString(),
-            workspaceId,
-            userId: target.userId.toHexString(),
-            role: target.role,
-            status: target.status,
-            incarnation: target.incarnation,
-            revision: target.revision,
-          }
-        : undefined;
-      if (!allowsWorkspaceAction(state, actor.userId, input.action, targetState))
-        throw new WorkspaceAccessError('FORBIDDEN');
-      return { membership: state.membership!, targetMembership: targetState ?? null };
-    });
+    return read(
+      actor,
+      async (session, queryTime) => {
+        const state = await readState(actor, workspaceId, session, queryTime);
+        checkBarrier(actor, state, context);
+        if (!hasWorkspaceAccess(state, actor.userId)) throw new WorkspaceAccessError('NOT_FOUND');
+        const target = targetUserId
+          ? await Membership.findOne({
+              workspaceId,
+              userId: targetUserId,
+              status: 'ACTIVE',
+              removedAt: null,
+            })
+              .select('_id workspaceId userId role status incarnation revision memberOperation')
+              .session(session)
+              .setOptions(queryTime ? databaseQueryOptions(queryTime) : { maxTimeMS })
+              .lean()
+          : null;
+        if (
+          targetUserId &&
+          (!target || (input.requireCurrentTarget && hasPendingMembershipRemoval(target)))
+        )
+          throw new WorkspaceAccessError('NOT_FOUND');
+        const targetState = target
+          ? {
+              id: target._id.toHexString(),
+              workspaceId,
+              userId: target.userId.toHexString(),
+              role: target.role,
+              status: target.status,
+              incarnation: target.incarnation,
+              revision: target.revision,
+            }
+          : undefined;
+        if (
+          input.requireCurrentTarget &&
+          (!targetState ||
+            !barrier.isWorkspaceMemberCurrent(
+              targetState.userId,
+              {
+                workspaceId,
+                membershipId: targetState.id,
+                membershipIncarnation: targetState.incarnation,
+                membershipRevision: targetState.revision,
+              },
+              context,
+            ))
+        )
+          throw new WorkspaceAccessError('NOT_FOUND');
+        if (!allowsWorkspaceAction(state, actor.userId, input.action, targetState))
+          throw new WorkspaceAccessError('FORBIDDEN');
+        return { membership: state.membership!, targetMembership: targetState ?? null };
+      },
+      remaining,
+      true,
+    );
   }
   const resolveChannelAccess: ResolveChannelAccess = async (input) => {
     const actor = identity(input.identity);

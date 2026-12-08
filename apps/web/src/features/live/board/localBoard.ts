@@ -8,12 +8,19 @@ import {
   toPixels,
 } from './boardGeometry';
 
-type Stroke = { id: string; color: string; width: number; points: BoardPoint[] };
+type Brush = { color: string; width: number; points: BoardPoint[] };
+type Stroke = Brush & { id: string };
+type RemoteDrawing = {
+  brush(): Pick<Brush, 'color' | 'width'>;
+  commit(stroke: Brush): void;
+  preview(stroke: Brush): void;
+};
 type Draft = { pointerId: number; stroke: Stroke; bytes: number };
 
 export function attachLocalBoard(
   canvas: HTMLCanvasElement,
   report: (state: 'ready' | 'full' | 'error') => void,
+  remote?: RemoteDrawing,
 ) {
   const context = canvas.getContext('2d');
   if (!context) {
@@ -22,6 +29,8 @@ export function attachLocalBoard(
   }
   const view = canvas.ownerDocument.defaultView!;
   const strokes: Stroke[] = [];
+  let projected: readonly Brush[] = [];
+  let preview: Brush | undefined;
   let draft: Draft | undefined;
   let frame: number | undefined;
   let totalPoints = 0;
@@ -39,7 +48,8 @@ export function attachLocalBoard(
     context.clearRect(0, 0, cssWidth, cssHeight);
     context.lineCap = 'round';
     context.lineJoin = 'round';
-    const render = ({ color, width, points }: Stroke) => {
+    const render = ({ color, width, points }: Brush) => {
+      if (!points.length) return;
       const first = toPixels(points[0]!, cssWidth, cssHeight);
       context.lineWidth = width * Math.min(cssWidth, cssHeight);
       context.beginPath();
@@ -57,7 +67,8 @@ export function attachLocalBoard(
       }
       context.stroke();
     };
-    for (const stroke of strokes) render(stroke);
+    for (const stroke of remote ? projected : strokes) render(stroke);
+    if (preview) render(preview);
     if (draft) render(draft.stroke);
   };
   const schedule = () => {
@@ -69,10 +80,16 @@ export function attachLocalBoard(
     draft = undefined;
     if (commit) {
       stroke.points = simplifyStroke(stroke.points);
-      totalPoints += stroke.points.length;
-      // Local stroke JSON is ASCII. Its string length equals its encoded byte length.
-      totalBytes += JSON.stringify(stroke).length;
-      strokes.push(stroke);
+      if (remote) {
+        const { id: _id, ...brush } = stroke;
+        void _id;
+        remote.commit(brush);
+      } else {
+        totalPoints += stroke.points.length;
+        // Local stroke JSON is ASCII. Its string length equals its encoded byte length.
+        totalBytes += JSON.stringify(stroke).length;
+        strokes.push(stroke);
+      }
     }
     if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
     schedule();
@@ -104,6 +121,7 @@ export function attachLocalBoard(
       id: view.crypto.randomUUID(),
       color: '#ff4655',
       width: 0.008,
+      ...remote?.brush(),
       points: [point],
     };
     const bytes = JSON.stringify(stroke).length;
@@ -147,6 +165,7 @@ export function attachLocalBoard(
     }
     points.push(point);
     draft.bytes = bytes;
+    remote?.preview({ color: draft.stroke.color, width: draft.stroke.width, points });
     schedule();
   };
   const pointerUp = (event: PointerEvent) => {
@@ -172,9 +191,14 @@ export function attachLocalBoard(
   canvas.addEventListener('lostpointercapture', cancel);
 
   return {
-    enable(next: boolean) {
+    project(strokes: readonly Brush[], transient?: Brush) {
+      projected = strokes;
+      preview = transient;
+      schedule();
+    },
+    enable(next: boolean, preserveDraft = false) {
       enabled = next;
-      if (!next) finish(false);
+      if (!next && !preserveDraft) finish(false);
     },
     clear() {
       finish(false);

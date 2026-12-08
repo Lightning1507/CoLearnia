@@ -7,6 +7,8 @@ import { Types } from 'mongoose';
 import type { ClientSession } from 'mongoose';
 import {
   stagedAttachmentSchema,
+  meetingChatImageSchema,
+  meetingChatImageMimeSchema,
   textAttachmentIdsSchema,
   textAttachmentSchema,
 } from '@colearnia/contracts';
@@ -14,6 +16,7 @@ import type { AuthenticatedContext, ChannelAccessSnapshot } from '@colearnia/con
 import type { Database, DatabaseDeadline } from '../lib/database.js';
 import { databaseQueryOptions } from '../lib/database.js';
 import type { CoordinationContext, OperationCoordinator } from '../lib/operation-coordinator.js';
+import type { DirectAccess, ResolveDirectAccess } from '../messaging/direct-access.js';
 import { conversationModel } from '../messaging/conversation.js';
 import type { MessagingRevocationTarget } from '../messaging/ports.js';
 import type { createR2Storage } from '../object-storage/r2-storage.js';
@@ -21,10 +24,20 @@ import type { createWorkspaceAccessService } from '../workspaces/access-service.
 import { channelModels } from '../workspaces/channel-models.js';
 import type { UploadBudget } from './upload-config.js';
 import { checkUploadClaim, inspectUpload, spoolUpload } from './upload-content.js';
+import type { MeetingFileGate } from './meeting-file-context.js';
+import { meetingFileStamp } from './meeting-file-context.js';
+import { prepareMeetingTarget } from '../messaging/meeting-send.js';
+import type { MeetingImageBinder } from '../messaging/meeting-send.js';
+import { matchesSessionResource } from './download-registry.js';
+import type { RuntimeDownload } from './download-registry.js';
+import type { SessionCleanupRequest } from '@colearnia/contracts';
 import { UploadError } from './upload-error.js';
 import type { AttachmentUploadDocument } from './upload-model.js';
 
-type Route = { actor: AuthenticatedContext; channelId: string; uploadId: string };
+type Route = { actor: AuthenticatedContext; uploadId: string } & (
+  | { channelId: string; meeting?: MeetingFileGate | undefined }
+  | { workspaceId: string; conversationId: string }
+);
 type UploadInput = {
   byteSize: number;
   sha256: string;
@@ -33,12 +46,17 @@ type UploadInput = {
 };
 type Slot = {
   actor: AuthenticatedContext;
-  channelId: string;
+  channelId?: string;
   workspaceId?: string;
+  conversationId?: string;
+  recipientId?: string;
   bytes: number;
   controller: AbortController;
   done: Promise<void>;
   fileId?: Types.ObjectId;
+  meeting?: MeetingFileGate | undefined;
+  runtime?: RuntimeDownload | undefined;
+  targetHostId?: string | undefined;
 };
 type Document = AttachmentUploadDocument;
 type Storage = Pick<ReturnType<typeof createR2Storage>, 'put' | 'delete' | 'matchesAttachment'>;
@@ -63,7 +81,8 @@ function matchesTarget(slot: Slot, target: MessagingRevocationTarget): boolean {
       return target.userId === actor.userId;
     case 'WORKSPACE':
       return (
-        target.workspaceId === workspaceId && (!target.userId || target.userId === actor.userId)
+        target.workspaceId === workspaceId &&
+        (!target.userId || target.userId === actor.userId || target.userId === slot.recipientId)
       );
     case 'CHANNEL':
       return (
@@ -84,6 +103,7 @@ export function createUploadService(options: {
   bucket: string;
   budget: UploadBudget;
   ready: () => boolean;
+  direct?: ResolveDirectAccess | undefined;
   reportCleanupFailure: () => void;
   reportScratchFailure: () => void;
 }) {
@@ -103,6 +123,24 @@ export function createUploadService(options: {
   };
   const filePath = (id: Types.ObjectId) => join(budget.scratchRoot, `upload-${id.toHexString()}`);
 
+  function directFileScope(
+    current: DirectAccess,
+  ): Pick<Document, 'authorization' | 'scope' | 'workspaceId'> {
+    const stamp = (member: DirectAccess['memberships'][number]) => ({
+      membershipId: objectId(member.id),
+      incarnation: member.incarnation,
+      revision: member.revision,
+    });
+    return {
+      workspaceId: objectId(current.workspaceId),
+      scope: { conversationId: current.id, channelId: null },
+      authorization: {
+        memberships: [stamp(current.memberships[0]), stamp(current.memberships[1])],
+        channel: null,
+      },
+    };
+  }
+
   async function inScope<T>(
     slot: Slot,
     signal: AbortSignal,
@@ -111,6 +149,60 @@ export function createUploadService(options: {
       minimumRevision: number,
     ) => Promise<T>,
   ) {
+    if (slot.meeting) {
+      const { destination } = slot.meeting;
+      if (!destination) throw new UploadError('VALIDATION_ERROR');
+      return slot.meeting.run(async (context) => {
+        signal.throwIfAborted();
+        const current = context.access;
+        if (current.channelId !== slot.channelId) throw new UploadError('FORBIDDEN');
+        slot.workspaceId = current.workspaceId;
+        slot.targetHostId = destination.type === 'HOST' ? destination.participantId : undefined;
+        slot.runtime = {
+          sessionId: context.sessionId,
+          epoch: context.epoch,
+          scope: context.scope,
+          participantId: context.participantId,
+          callGeneration: context.callGeneration,
+          audienceEpoch: context.audienceEpoch,
+          policyRevision: context.policyRevision,
+          ...(destination.type === 'HOST_REPLY' && { requiresHostRole: true }),
+        };
+        if (
+          [...active].filter((item) => item.workspaceId === slot.workspaceId).length >
+          budget.perWorkspaceInFlight
+        )
+          throw new UploadError('SERVER_BUSY');
+        const { id } = await prepareMeetingTarget(
+          database,
+          context,
+          destination,
+          () => budget.queryMs,
+        );
+        signal.throwIfAborted();
+        return work(
+          {
+            workspaceId: objectId(current.workspaceId),
+            scope: {
+              conversationId: id,
+              channelId: objectId(slot.channelId),
+              meetingStamp: meetingFileStamp(context),
+            },
+            authorization: {
+              memberships: [
+                {
+                  membershipId: objectId(current.membershipId),
+                  incarnation: current.membershipIncarnation,
+                  revision: current.membershipRevision,
+                },
+              ],
+              channel: { channelId: objectId(slot.channelId), revision: current.channelRevision },
+            },
+          },
+          current.channelRevision,
+        );
+      });
+    }
     if (!slot.workspaceId) {
       const channel = await Channel.findOne({ _id: slot.channelId, deletedAt: null })
         .select('workspaceId')
@@ -130,10 +222,24 @@ export function createUploadService(options: {
       async (held) => {
         signal.throwIfAborted();
         if (Date.parse(slot.actor.expiresAt) <= Date.now()) throw new UploadError('AUTH_REQUIRED');
+        if (slot.conversationId) {
+          if (!options.direct) throw new UploadError('DEPENDENCY_UNAVAILABLE');
+          const current = await options.direct(
+            slot.actor,
+            { workspaceId, conversationId: slot.conversationId },
+            held,
+            () => budget.queryMs,
+          );
+          slot.recipientId = current.recipientId;
+          signal.throwIfAborted();
+          return work(directFileScope(current), 0);
+        }
+        const channelId = slot.channelId;
+        if (!channelId) throw new UploadError('NOT_FOUND');
         const current = await access.resolveChannelAccessHeld(
           {
             identity: slot.actor,
-            channelId: slot.channelId,
+            channelId,
             workspaceId,
           },
           held,
@@ -144,7 +250,7 @@ export function createUploadService(options: {
         const conversation = await Conversation.findOne({
           kind: 'CHANNEL',
           workspaceId,
-          'scope.channelId': slot.channelId,
+          'scope.channelId': channelId,
           closedAt: null,
         })
           .select('_id')
@@ -155,7 +261,7 @@ export function createUploadService(options: {
         return work(
           {
             workspaceId: objectId(workspaceId),
-            scope: { conversationId: conversation._id, channelId: objectId(slot.channelId) },
+            scope: { conversationId: conversation._id, channelId: objectId(channelId) },
             authorization: {
               memberships: [
                 {
@@ -164,7 +270,7 @@ export function createUploadService(options: {
                   revision: current.membershipRevision,
                 },
               ],
-              channel: { channelId: objectId(slot.channelId), revision: current.channelRevision },
+              channel: { channelId: objectId(channelId), revision: current.channelRevision },
             },
           },
           current.privateGrantRevision ?? current.channelRevision,
@@ -193,19 +299,30 @@ export function createUploadService(options: {
   ) {
     if (
       !row.workspaceId.equals(scope.workspaceId) ||
-      !row.scope.channelId.equals(scope.scope.channelId) ||
-      !row.scope.conversationId.equals(scope.scope.conversationId)
+      (row.scope.channelId?.toHexString() ?? null) !==
+        (scope.scope.channelId?.toHexString() ?? null) ||
+      !row.scope.conversationId.equals(scope.scope.conversationId) ||
+      row.scope.meetingStamp !== scope.scope.meetingStamp
     )
       throw new UploadError('NOT_FOUND');
-    const [before] = row.authorization.memberships;
-    const [now] = scope.authorization.memberships;
+    const { memberships, channel } = scope.authorization;
+    const previousChannel = row.authorization.channel;
     if (
       !row.authSessionId.equals(actor.authSessionId) ||
-      !before.membershipId.equals(now.membershipId) ||
-      before.incarnation !== now.incarnation ||
-      before.revision !== now.revision ||
-      row.authorization.channel.revision < minimumRevision ||
-      row.authorization.channel.revision > scope.authorization.channel.revision
+      row.authorization.memberships.length !== memberships.length ||
+      row.authorization.memberships.some((before, position) => {
+        const now = memberships[position]!;
+        return (
+          !before.membershipId.equals(now.membershipId) ||
+          before.incarnation !== now.incarnation ||
+          before.revision !== now.revision
+        );
+      }) ||
+      (channel
+        ? !previousChannel ||
+          previousChannel.revision < minimumRevision ||
+          previousChannel.revision > channel.revision
+        : previousChannel !== null)
     )
       throw new UploadError('CONFLICT', 'Quyền hoặc phiên upload đã thay đổi.');
   }
@@ -256,7 +373,12 @@ export function createUploadService(options: {
     const controller = new AbortController();
     const slot: Slot = {
       actor: route.actor,
-      channelId: objectId(route.channelId).toHexString(),
+      ...('channelId' in route
+        ? { channelId: objectId(route.channelId).toHexString(), meeting: route.meeting }
+        : {
+            workspaceId: objectId(route.workspaceId).toHexString(),
+            conversationId: objectId(route.conversationId).toHexString(),
+          }),
       bytes,
       controller,
       done,
@@ -268,6 +390,12 @@ export function createUploadService(options: {
       controller.signal,
       AbortSignal.timeout(Math.min(budget.executionMs, sessionMs)),
     ]);
+    if (
+      slot.workspaceId &&
+      [...active].filter((item) => item.workspaceId === slot.workspaceId).length >=
+        budget.perWorkspaceInFlight
+    )
+      throw new UploadError('SERVER_BUSY');
     active.add(slot);
     try {
       return await work(slot, signal);
@@ -356,6 +484,8 @@ export function createUploadService(options: {
         const claim = await spoolUpload(input.request, path, input.byteSize, input.sha256, signal);
         const metadata = await inspectUpload(path, input.byteSize, budget.imagePixels, signal);
         checkUploadClaim(claim, metadata.mimeType);
+        if (slot.meeting && !meetingChatImageMimeSchema.safeParse(metadata.mimeType).success)
+          throw new UploadError('UNSUPPORTED_MEDIA_TYPE');
         await inScope(slot, signal, async (scope, minimumRevision) => {
           checkScope(row, scope, route.actor, minimumRevision);
           checkIntentDate(row.uploadId);
@@ -595,19 +725,67 @@ export function createUploadService(options: {
     if (Date.parse(input.actor.expiresAt) <= Date.now()) throw new UploadError('AUTH_REQUIRED');
     if (input.access.channelType !== 'TEXT' || !input.access.canReadContent)
       throw new UploadError('FORBIDDEN');
-    const attachments = [];
     const scope = {
       actor: input.actor,
       channelId: input.access.channelId,
       conversationId: input.conversationId,
     };
-    for (const fileId of textAttachmentIdsSchema.parse(input.fileIds)) {
+    return commitAttachments(input.fileIds, input.messageId, session, remaining, (fileId) =>
+      stagedFilter(scope, input.access, fileId),
+    );
+  }
+
+  function bindDirectAttachmentsHeld(
+    input: {
+      actor: AuthenticatedContext;
+      access: DirectAccess;
+      fileIds: readonly string[];
+      messageId: Types.ObjectId;
+    },
+    held: CoordinationContext,
+    session: ClientSession,
+    remaining: DatabaseDeadline,
+  ) {
+    held.assertHeld({ userId: input.actor.userId, workspaceId: input.access.workspaceId });
+    if (!session.inTransaction() || stopped || !options.ready())
+      throw new UploadError('DEPENDENCY_UNAVAILABLE');
+    if (Date.parse(input.actor.expiresAt) <= Date.now()) throw new UploadError('AUTH_REQUIRED');
+    const scope = directFileScope(input.access);
+    return commitAttachments(input.fileIds, input.messageId, session, remaining, (fileId) => ({
+      _id: objectId(fileId),
+      workspaceId: scope.workspaceId,
+      uploaderId: objectId(input.actor.userId),
+      authSessionId: objectId(input.actor.authSessionId),
+      'scope.channelId': { $type: 'null' as const },
+      'scope.conversationId': scope.scope.conversationId,
+      'authorization.channel': { $type: 'null' as const },
+      'authorization.memberships': scope.authorization.memberships,
+      purpose: 'ATTACHMENT' as const,
+      storageBucket: bucket,
+      state: 'STAGED' as const,
+      objectState: 'STORED' as const,
+      reservedBytes: 0,
+      binding: null,
+      byteSize: { $gt: 0 },
+      expiresAt: { $gt: new Date() },
+    }));
+  }
+
+  async function commitAttachments(
+    fileIds: readonly string[],
+    messageId: Types.ObjectId,
+    session: ClientSession,
+    remaining: DatabaseDeadline,
+    filter: (fileId: string) => import('mongoose').mongo.Filter<Document>,
+  ) {
+    const attachments = [];
+    for (const fileId of textAttachmentIdsSchema.parse(fileIds)) {
       const row = await files().findOneAndUpdate(
-        stagedFilter(scope, input.access, fileId),
+        filter(fileId),
         {
           $set: {
             state: 'READY',
-            binding: { kind: 'MESSAGE', messageId: input.messageId },
+            binding: { kind: 'MESSAGE', messageId },
             expiresAt: null,
             cleanupAfter: null,
           },
@@ -627,11 +805,57 @@ export function createUploadService(options: {
     return attachments;
   }
 
+  const bindMeetingImage: MeetingImageBinder = async (
+    { context, conversationId, fileId, messageId },
+    session,
+    remaining,
+  ) => {
+    if (stopped || !options.ready() || !session.inTransaction())
+      throw new UploadError('DEPENDENCY_UNAVAILABLE');
+    const row = await files().findOneAndUpdate(
+      {
+        ...stagedFilter(
+          { actor: context.auth, conversationId, channelId: context.access.channelId },
+          context.access,
+          fileId,
+        ),
+        'scope.meetingStamp': meetingFileStamp(context),
+        mimeType: { $in: meetingChatImageMimeSchema.options },
+      },
+      {
+        $set: {
+          state: 'READY',
+          binding: { kind: 'MESSAGE', messageId },
+          expiresAt: null,
+          cleanupAfter: null,
+        },
+      },
+      { session, returnDocument: 'after', ...databaseQueryOptions(remaining) },
+    );
+    if (!row) throw new UploadError('CONFLICT', 'Ảnh tạm đã hết hạn hoặc đích chat đã đổi.');
+    return meetingChatImageSchema.parse({ fileId, mimeType: row.mimeType, byteSize: row.byteSize });
+  };
+
   return {
+    bindMeetingImage,
+    closeMeetingUploads(request: SessionCleanupRequest) {
+      const matches = [...active].filter(
+        (slot) =>
+          matchesSessionResource(slot, request) ||
+          (request.target.type === 'HOST_ROLE' &&
+            slot.targetHostId === request.target.participantId &&
+            slot.runtime?.sessionId === request.sessionId &&
+            slot.runtime.epoch === request.epoch &&
+            slot.runtime.policyRevision <= request.target.policyRevision),
+      );
+      for (const slot of matches) slot.controller.abort(new UploadError('CONFLICT'));
+      // The worker observes the abort and moves unbound rows to reconciliation.
+    },
     status,
     upload,
     findStagedAttachmentHeld,
     bindStagedAttachmentsHeld,
+    bindDirectAttachmentsHeld,
     fence(target: MessagingRevocationTarget) {
       const matches = [...active].filter((slot) => matchesTarget(slot, target));
       for (const slot of matches) slot.controller.abort(new UploadError('FORBIDDEN'));
