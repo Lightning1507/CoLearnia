@@ -147,3 +147,36 @@ combined-load evidence và required gate còn lỗi ngoài task.
 User đã yêu cầu tạo PR; chuẩn bị Draft PR để review kết quả và giới hạn thực tế,
 không merge/deploy. Không có danh tính Co-Authored-By của agent do môi trường
 cung cấp nên không tự bịa email/model.
+
+## Sửa review P2 — 09/12/2026
+
+Review [WANNAREST](https://github.com/Lightning1507/CoLearnia/pull/218#discussion_r4844647697)
+chỉ ra `Boolean(stage || stream || board)` đẩy camera sang rail khi ACTIVITY
+chưa có nguồn, kể cả chưa từng freeze. Hai regression test RoomShell dùng hook/
+subscription FRAME thật và transport fixture tái hiện lỗi trước sửa: không có
+`.live-call-grid-layout` trước share và sau Resume về no-source.
+
+Tách quyền giữ board mounted khỏi quyết định layout. Drawing layer báo trạng thái
+FROZEN từ snapshot lên RoomShell, gắn board key theo session/call/audience/round.
+Stage lớn chỉ có khi có stage/stream hoặc frame hiện hành. Không có nguồn/frame
+thì stage ẩn nhưng board vẫn nhận snapshot/event; camera giữ grid. Resume xóa
+frame đưa về grid, frame tiếp theo vẫn mở được stage mà không remount subscription.
+Đổi scope không mang trạng thái FROZEN cũ về MAIN. Không sửa ACL/storage/quota.
+
+Kiểm thực chạy:
+
+- 5 suite RoomShell (cũ + regression), group board, FRAME retry và round cache:
+  **40 PASS, 2 skip theo mode**. Test mới còn kiểm DOM video/stream camera giữ
+  nguyên, không gọi track.stop, board canvas/subscription giữ nguyên qua Resume,
+  và nhận frame tiếp theo sau no-source.
+- Browser command ACTIVITY ở trên: **PASS 1, skip 1 MAIN case ngoài filter,
+  30.72 giây**. Thêm assertion camera grid trước share/sau Resume; giữ nguyên
+  assertions hai nhóm/frame/ink isolation, video tiếp tục và FROZEN sau source stop.
+- `pnpm --filter @colearnia/web typecheck` và integration tsconfig: PASS.
+- ESLint 5 file code/test thay đổi và `git diff --check`: PASS.
+- `pnpm check`: harness PASS 55, skip 1 Windows, 170 sources; dừng ở format
+  `.github/modernize/.runtime/agent-hooks/guardModernizeDelegation.mjs` (exit 1).
+  Giữ nguyên file runtime hook ignored ngoài task và gate.
+
+Không chạy lại R2 thật hoặc OS restart trong delta bố cục này. Review/CI trước
+sửa của reviewer không được dùng làm kết quả CI cho commit sửa mới.

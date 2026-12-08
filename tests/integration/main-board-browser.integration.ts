@@ -807,6 +807,12 @@ it.skipIf(!chrome)(
         if (activityMode) {
           assert(
             await a.evaluate<boolean>(
+              `Boolean(document.querySelector('.live-call-grid-layout')) && !document.querySelector('.live-call-share-layout')`,
+            ),
+            'ACTIVITY without share displaced the camera grid',
+          );
+          assert(
+            await a.evaluate<boolean>(
               `!document.querySelector('${canvas}')?.dataset.mainBoardSequence`,
             ),
             'ACTIVITY borrowed MAIN before its own share',
@@ -913,9 +919,9 @@ it.skipIf(!chrome)(
         await until(
           () =>
             b.evaluate<boolean>(
-              `document.body.innerText.includes('Chưa có nguồn chia sẻ sẵn sàng.')`,
+              `Boolean(document.querySelector('.live-call-grid-layout')) && !document.querySelector('.live-call-share-layout')`,
             ),
-          'ACTIVITY resume did not show no-source',
+          'ACTIVITY resume without source did not restore the camera grid',
         );
         assert(await c.evaluate<boolean>(frozen), 'ACTIVITY resume disturbed Beta');
         return;

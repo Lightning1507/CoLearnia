@@ -29,11 +29,13 @@ export function MainBoardDrawingLayer({
   canClear = canDraw,
   video,
   stream,
+  onFrozenChange,
 }: MainBoardView & {
   rect: StageVideoContentRect | null;
   ready: boolean;
   video?: RefObject<HTMLVideoElement | null>;
   stream?: MediaStream | undefined;
+  onFrozenChange?: ((frozen: boolean) => void) | undefined;
 }) {
   const capture = useCallback(
     (limits: BoardFrameCaptureLimits, signal: AbortSignal, isCurrent: () => boolean) => {
@@ -55,6 +57,9 @@ export function MainBoardDrawingLayer({
     return () => observer.disconnect();
   }, [frame]);
   const frozen = Boolean(frame);
+  useLayoutEffect(() => {
+    onFrozenChange?.(frozen);
+  }, [frozen, onFrozenChange]);
   const displayReady = frozen ? Boolean(state.frameUrl) : ready;
   const contentRect = frame
     ? containVideoRect(size.width, size.height, frame.width, frame.height)

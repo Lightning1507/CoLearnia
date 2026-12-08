@@ -22,7 +22,10 @@ ACTIVITY cần ACTIVE context do M4 cấp, phase ACTIVITY và deadline chưa h�
 server. Commit kiểm lại sau bind/publication I/O. FROZEN giữ nguồn/frame đã chốt
 khi SCREEN dừng/đổi; resume bỏ context cũ và lấy SCREEN hiện hành hoặc no-source.
 RoomShell giữ board mounted khi ACTIVITY mất nguồn để vẫn tải/render frame;
-không giữ media track hoặc tự phát lại video. Cache hook tách thêm roundId ngoài
+quyền đọc board không tự bật share layout. Khi chưa share hoặc Resume về no-source,
+lưới camera tiếp tục hiển thị; stage lớn chỉ bật khi có nguồn hình hoặc snapshot
+FROZEN hiện hành. Subscription board vẫn mounted trong stage ẩn để nhận frame.
+Board không giữ media track hoặc tự phát lại video. Cache hook tách thêm roundId ngoài
 session/epoch/callGeneration/audienceEpoch/group, hủy request cũ khi đổi lượt.
 GET frame gặp 503 do slot/dependency bận được retry tối đa hai lần (250/500 ms)
 trong cùng deadline 15 giây; không retry deny/stale hoặc replay write. Đổi scope/
