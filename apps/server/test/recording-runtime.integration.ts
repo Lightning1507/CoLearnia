@@ -296,11 +296,12 @@ it('reads back a lost R2 response, checks authorization again and commits a stab
     .reverse();
   let cursor: string | null = null;
   for (const offset of [0, 20, 40]) {
-    const page = await request(app)
-      .get(path)
-      .query(cursor ? { cursor } : {})
-      .expect(200);
-    expect(page.body.recordings.map((row: { recordingId: string }) => row.recordingId)).toEqual(
+    const page: { body: { recordings: { recordingId: string }[]; cursor: string | null } } =
+      await request(app)
+        .get(path)
+        .query(cursor ? { cursor } : {})
+        .expect(200);
+    expect(page.body.recordings.map((row) => row.recordingId)).toEqual(
       expectedIds.slice(offset, offset + 20),
     );
     cursor = page.body.cursor;
