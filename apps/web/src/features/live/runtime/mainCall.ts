@@ -15,6 +15,7 @@ import type {
 } from '@colearnia/contracts';
 import { createTextAttachmentApi } from '../../text/text-attachment-api';
 import { authApi } from '../../auth/session';
+import { createBoardFrameApi } from '../board/boardFrameApi';
 import type { CallControllerOwner, CallIdentity, CallHandle } from './callController';
 import type { LobbyDevicePreferences } from '../lobby/LobbyDeviceCheck';
 import { createSessionProjectionInitializer } from './sessionProjectionSocket';
@@ -69,6 +70,11 @@ function waitForRetry(ms: number, signal: AbortSignal) {
 // Authenticated application lifetime, never a panel/route lifetime. The existing
 // CallControllerOwner remains the sole owner of native media and AudioGraph.
 export class MainCall {
+  frames = createBoardFrameApi(import.meta.env.VITE_API_BASE_URL ?? '/api/v1', () => {
+    if (!this.#socket?.connected || this.#state.phase !== 'active')
+      throw new MainCallError('CONFLICT');
+    return this.#socket.id!;
+  });
   #state: MainCallState = { phase: 'idle', expanded: false, projection: null };
   #listeners = new Set<() => void>();
   #auth: AuthenticatedData | null = null;

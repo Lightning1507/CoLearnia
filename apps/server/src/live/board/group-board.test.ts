@@ -140,6 +140,162 @@ function reserved(
   return ack.data.intent;
 }
 
+describe('DISCUSSION published frame lifecycle', () => {
+  function frozen() {
+    const f = fixture();
+    const snapshot = f.snapshot();
+    const intent = reserved(f.runtime.executeIntent(f.begin(snapshot.context), f.resolved()).ack);
+    const frame = {
+      fileId: 'a'.repeat(24),
+      frameId: randomUUID(),
+      intentId: intent.intentId,
+      ownerParticipantId: actor.participantId,
+      width: 1280,
+      height: 720,
+      mimeType: 'image/png' as const,
+    };
+    const request = {
+      ...stamp(),
+      socketId: 'actor',
+      payload: { board: intent.context },
+      fileId: frame.fileId,
+      intentId: intent.intentId,
+      baseVersion: 1,
+    };
+    return { ...f, intent, frame, request };
+  }
+  it('rejects a source race and revoked owner between begin and publication', () => {
+    const f = frozen();
+    expect(() =>
+      f.runtime.publishFrame(
+        f.request,
+        f.resolved(actor, { ...source, sourceRevision: 2 }),
+        f.frame,
+      ),
+    ).toThrow('SOURCE_CHANGED');
+    f.runtime.revoke(cleanup());
+    expect(() => f.runtime.publishFrame(f.request, f.resolved(), f.frame)).toThrow('CONFLICT');
+    expect(f.snapshot().frame).toBeNull();
+  });
+  it('keeps published frame/strokes through source changes and one member leaving', () => {
+    const f = frozen();
+    const first = f.runtime.publishFrame(f.request, f.resolved(), f.frame);
+    expect(f.runtime.publishFrame(f.request, f.resolved(), f.frame)).toEqual(first);
+    const snapshot = f.snapshot();
+    const ink = f.runtime.execute(
+      {
+        ...stamp(other),
+        kind: 'COMMIT',
+        payload: {
+          board: snapshot.context,
+          baseVersion: snapshot.version,
+          stroke: brush,
+        },
+      },
+      f.resolved(other),
+    );
+    expect(ink.event).toMatchObject({
+      stroke: { frameId: f.frame.frameId, authorId: other.participantId },
+    });
+    if (ink.event?.kind !== 'COMMIT') throw new Error('Stroke required');
+    expect(ink.event.stroke.expiresAt).toBeUndefined();
+    f.runtime.endSource(actor.sessionId, actor.epoch, source);
+    f.runtime.sourceChanged(actor.sessionId, actor.epoch, { ...source, sourceRevision: 2 });
+    f.runtime.revoke(cleanup());
+    f.advance(3000);
+    const retained = f.snapshot(other);
+    expect(retained.frame).toEqual(f.frame);
+    expect(retained.strokes).toHaveLength(1);
+    const noSource = { ...f.resolved(other), source: undefined };
+    const resume = {
+      ...stamp(other),
+      socketId: 'other',
+      payload: { board: f.intent.context },
+      frameId: f.frame.frameId,
+      baseVersion: retained.version,
+    };
+    expect(f.runtime.resumeFrame(resume, noSource).event).toMatchObject({
+      kind: 'FRAME',
+      frame: null,
+    });
+    expect(() => f.runtime.publishFrame(f.request, f.resolved(), f.frame)).toThrow('CONFLICT');
+  });
+  it('uses the frame owner for clear and preserves actor-only undo while frozen', () => {
+    const f = frozen();
+    f.runtime.publishFrame(f.request, f.resolved(), f.frame);
+    expect(
+      f.runtime.execute(
+        {
+          ...stamp(other),
+          kind: 'CLEAR',
+          payload: {
+            board: f.intent.context,
+            baseVersion: 2,
+          },
+        },
+        { ...f.resolved(other), sourceOwnerId: other.participantId },
+      ).ack,
+    ).toMatchObject({ error: { code: 'FORBIDDEN' } });
+    expect(
+      f.runtime.execute(
+        {
+          ...stamp(),
+          kind: 'COMMIT',
+          payload: {
+            board: f.intent.context,
+            baseVersion: 2,
+            stroke: brush,
+          },
+        },
+        f.resolved(),
+      ).event,
+    ).toBeDefined();
+    expect(
+      f.runtime.execute(
+        {
+          ...stamp(other),
+          kind: 'UNDO',
+          payload: {
+            board: f.intent.context,
+            baseVersion: 3,
+          },
+        },
+        f.resolved(other),
+      ).ack,
+    ).toMatchObject({ error: { code: 'CONFLICT' } });
+  });
+  it('fences ink while a durable resume outcome is being reconciled', () => {
+    const f = frozen();
+    f.runtime.publishFrame(f.request, f.resolved(), f.frame);
+    const resume = {
+      ...stamp(),
+      socketId: 'actor',
+      payload: { board: f.intent.context },
+      frameId: f.frame.frameId,
+      baseVersion: 2,
+    };
+    f.runtime.beginFrameResume(resume, f.resolved());
+    expect(
+      f.runtime.execute(
+        {
+          ...stamp(),
+          kind: 'COMMIT',
+          payload: {
+            board: f.intent.context,
+            baseVersion: 2,
+            stroke: brush,
+          },
+        },
+        f.resolved(),
+      ).ack,
+    ).toMatchObject({ error: { code: 'CONFLICT' } });
+    expect(f.runtime.resumeFrame(resume, f.resolved()).event).toMatchObject({
+      frame: null,
+      version: 3,
+    });
+  });
+});
+
 describe('group boards: shared runtime and scope isolation', () => {
   it('stamps TTL snapshots and deliveries with server time and rejects TTL packets without it', () => {
     const f = fixture();

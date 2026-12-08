@@ -51,6 +51,12 @@ Vite proxy `/api`, `/health`, `/socket.io` tới local server. Production build 
 
 ## Board nhóm và freeze intent (SCRUM-135)
 
+Freeze/FROZEN/Resume DISCUSSION (SCRUM-136) cần thêm `BOARD_FRAME_CONFIG_JSON`,
+FRAME indexes/validator và private R2 preflight theo
+[hướng dẫn provider](../contracts/discussion-frames.md). Không tự áp schema vào
+DB hiện có. Browser test dùng object double có thể bật `COLEARNIA_BOARD_FRAMES=1`
+khi chạy kịch bản `syncs DISCUSSION` bên dưới; không phải evidence R2 thật.
+
 `MAIN_BOARD_ENABLED` là kill switch chung của board; tắt board không dừng media.
 Board nhóm cần `GROUP_BOARD_CONFIG_JSON={"liveStrokeTtlMs":number}` (100–120000 ms).
 Giữ chỗ freeze cần thêm `BOARD_INTENT_CONFIG_JSON={"ttlMs":number}` (1000–120000 ms).

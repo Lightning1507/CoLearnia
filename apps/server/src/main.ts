@@ -519,6 +519,7 @@ async function start() {
                   access: workspaceAccess,
                   barrier: accessRevocations.barrier,
                   media: runtime,
+                  frames: attachmentUpload?.frames,
                   ...(attachmentUpload?.bindMeetingImage && {
                     bindMeetingImage: attachmentUpload.bindMeetingImage,
                   }),

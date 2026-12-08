@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import type { RefObject } from 'react';
 import { mainBoardLimits } from '@colearnia/contracts';
 import type { MainBoardSource, SessionProjection } from '@colearnia/contracts';
 import { attachLocalBoard } from './localBoard';
@@ -6,10 +7,13 @@ import { useMainBoard } from './useMainBoard';
 import type { MainBoardTransport } from './useMainBoard';
 import type { StageVideoContentRect } from '../room/stageVideoContentRect';
 import { boardTime } from './boardClock';
+import { containVideoRect } from '../room/stageVideoContentRect';
+import { captureBoardFrame } from './captureBoardFrame';
+import type { BoardFrameCaptureLimits } from './captureBoardFrame';
 
 export type MainBoardView = {
   transport: MainBoardTransport;
-  source: MainBoardSource;
+  source: MainBoardSource | undefined;
   projection: SessionProjection;
   canDraw: boolean;
   canClear?: boolean;
@@ -23,8 +27,38 @@ export function MainBoardDrawingLayer({
   projection,
   canDraw,
   canClear = canDraw,
-}: MainBoardView & { rect: StageVideoContentRect | null; ready: boolean }) {
-  const { state, actions } = useMainBoard(transport, source, projection, canDraw);
+  video,
+  stream,
+}: MainBoardView & {
+  rect: StageVideoContentRect | null;
+  ready: boolean;
+  video?: RefObject<HTMLVideoElement | null>;
+  stream?: MediaStream | undefined;
+}) {
+  const capture = useCallback(
+    (limits: BoardFrameCaptureLimits, signal: AbortSignal, isCurrent: () => boolean) => {
+      if (!video?.current || !stream) return Promise.reject(new Error('VIDEO_NOT_READY'));
+      return captureBoardFrame({ video: video.current, stream, limits, signal, isCurrent });
+    },
+    [video, stream],
+  );
+  const { state, actions } = useMainBoard(transport, source, projection, canDraw, capture);
+  const root = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const frame = state.snapshot?.frame;
+  useLayoutEffect(() => {
+    if (!root.current || !frame) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setSize(entry.contentRect);
+    });
+    observer.observe(root.current);
+    return () => observer.disconnect();
+  }, [frame]);
+  const frozen = Boolean(frame);
+  const displayReady = frozen ? Boolean(state.frameUrl) : ready;
+  const contentRect = frame
+    ? containVideoRect(size.width, size.height, frame.width, frame.height)
+    : rect;
   const canvas = useRef<HTMLCanvasElement>(null);
   const control = useRef<HTMLButtonElement>(null);
   const renderer = useRef<ReturnType<typeof attachLocalBoard>>(undefined);
@@ -35,7 +69,7 @@ export function MainBoardDrawingLayer({
   const [clock, setClock] = useState(() => performance.now());
   const brush = useRef({ color, width });
   const enabled = Boolean(
-    canDraw && drawing && rect && state.snapshot && !state.busy && renderStatus !== 'error',
+    canDraw && drawing && contentRect && state.snapshot && !state.busy && renderStatus !== 'error',
   );
   useLayoutEffect(() => {
     brush.current = { color, width };
@@ -81,12 +115,13 @@ export function MainBoardDrawingLayer({
     return () => clearInterval(timer);
   }, [projection.viewer.scope.type]);
   useLayoutEffect(
-    () => renderer.current?.enable(enabled && ready, enabled && !ready),
-    [enabled, ready],
+    () => renderer.current?.enable(enabled && displayReady, enabled && !displayReady),
+    [enabled, displayReady],
   );
 
   return (
     <div
+      ref={root}
       className="pointer-events-none absolute inset-0"
       onKeyDown={(event) => {
         if (event.key === 'Escape' && enabled) {
@@ -96,23 +131,47 @@ export function MainBoardDrawingLayer({
         }
       }}
     >
-      {!ready && (
+      {frozen && state.frameUrl && contentRect && (
+        <img
+          alt="Hình đã tạm dừng của nhóm"
+          src={state.frameUrl}
+          className="absolute z-0"
+          draggable={false}
+          style={{
+            left: contentRect.x,
+            top: contentRect.y,
+            width: contentRect.width,
+            height: contentRect.height,
+          }}
+        />
+      )}
+      {!displayReady && (
         <span role="status" className="absolute left-2 top-2 text-xs text-white">
-          Đang chờ nguồn chia sẻ sẵn sàng.
+          {frozen
+            ? state.frameError
+              ? 'Không tải được frame. Hãy thử lại.'
+              : 'Đang tải hình của nhóm…'
+            : 'Chưa có nguồn chia sẻ sẵn sàng.'}
         </span>
       )}
       <canvas
         ref={canvas}
         aria-hidden="true"
         data-main-board-sequence={state.snapshot?.sequence}
-        className={`absolute z-10 ${ready && enabled ? 'pointer-events-auto touch-none cursor-crosshair' : 'pointer-events-none'} ${ready ? '' : 'opacity-0'}`}
+        data-board-frame-id={frame?.frameId}
+        className={`absolute z-10 ${displayReady && enabled ? 'pointer-events-auto touch-none cursor-crosshair' : 'pointer-events-none'} ${displayReady ? '' : 'opacity-0'}`}
         style={
-          rect
-            ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height }
+          contentRect
+            ? {
+                left: contentRect.x,
+                top: contentRect.y,
+                width: contentRect.width,
+                height: contentRect.height,
+              }
             : { width: 0, height: 0 }
         }
       />
-      {ready && canDraw && (
+      {(ready || frozen) && canDraw && (
         <div className="pointer-events-auto absolute right-2 top-2 z-20 flex flex-wrap gap-1 rounded-lg bg-slate-950/90 p-1 text-xs text-white">
           <button
             ref={control}
@@ -151,7 +210,13 @@ export function MainBoardDrawingLayer({
           </button>
           <button
             type="button"
-            disabled={!canClear || !state.snapshot?.strokes.length || state.busy}
+            disabled={
+              !(frozen
+                ? frame?.ownerParticipantId === projection.viewer.participantId
+                : canClear) ||
+              !state.snapshot?.strokes.length ||
+              state.busy
+            }
             className="rounded px-2 py-1 hover:bg-white/20 disabled:opacity-50"
             onClick={() => {
               const clear = actions.current?.clear;
@@ -167,10 +232,12 @@ export function MainBoardDrawingLayer({
                 <button
                   type="button"
                   className="rounded px-2 py-1 hover:bg-white/20 disabled:opacity-50"
-                  disabled={!state.snapshot || state.busy || Boolean(state.snapshot.intent)}
+                  disabled={
+                    !state.snapshot || state.busy || Boolean(state.snapshot.intent) || frozen
+                  }
                   onClick={() => actions.current?.begin()}
                 >
-                  Chuẩn bị tạm dừng hình
+                  Tạm dừng hình của nhóm
                 </button>
                 {state.snapshot?.intent && (
                   <span role="status" className="self-center px-2">
@@ -194,6 +261,19 @@ export function MainBoardDrawingLayer({
             <span role="status" className="self-center px-2">
               {renderStatus === 'error' ? 'Không thể mở vùng vẽ.' : state.status}
             </span>
+          )}
+          {frozen && (
+            <>
+              <span role="status">Hình đã tạm dừng · Âm thanh trực tiếp</span>
+              {state.frameError && (
+                <button type="button" onClick={() => actions.current?.reloadFrame()}>
+                  Tải lại hình
+                </button>
+              )}
+              <button type="button" disabled={state.busy} onClick={() => actions.current?.resume()}>
+                Cho nhóm trở lại trực tiếp
+              </button>
+            </>
           )}
         </div>
       )}

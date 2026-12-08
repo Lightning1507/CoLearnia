@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createFrameFixtureStorage } from '../../apps/server/test/board-frame-fixture.js';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -17,6 +18,7 @@ import {
 
 const chrome = process.env.COLEARNIA_BOARD_BROWSER;
 const manual = process.env.COLEARNIA_BOARD_MANUAL === '1';
+const frameMode = process.env.COLEARNIA_BOARD_FRAMES === '1';
 const manualActivity = manual && process.env.COLEARNIA_BOARD_MANUAL_ACTIVITY === '1';
 const origin = 'http://127.0.0.1:5188';
 const backendPort = 3108;
@@ -574,7 +576,9 @@ it.skipIf(!chrome)(
   async () => {
     console.info('SCRUM-135 browser: preparing isolated fixture');
     await disposeFixtures();
+    const frameStorage = frameMode ? await createFrameFixtureStorage() : undefined;
     const fixture = await setup({
+      ...(frameStorage && { boardFrames: frameStorage.options }),
       productionRuntime: true,
       text: true,
       localDirectMedia: true,
@@ -610,6 +614,7 @@ it.skipIf(!chrome)(
       },
     );
     const closers: (() => Promise<void>)[] = [
+      ...(frameStorage ? [frameStorage.dispose] : []),
       async () => {
         vite.kill();
       },
@@ -905,72 +910,101 @@ it.skipIf(!chrome)(
         'Alice did not receive Bob undo',
       );
       await draw(a, 5);
-      await a.click('Chuẩn bị tạm dừng hình');
-      await until(
-        () =>
-          b.evaluate<boolean>(
-            "document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
-          ),
-        'Reservation not delivered',
-      );
-      assert.equal(
-        await a.evaluate<boolean>("document.body.innerText.includes('Đã đóng băng')"),
-        false,
-      );
-      await a.click('Hủy giữ chỗ');
-      await until(
-        () =>
-          b.evaluate<boolean>(
-            "!document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
-          ),
-        'Cancel not delivered',
-      );
-      await until(
-        async () => (await time()) > before,
-        'Media stopped while drawing or reserving intent',
-      );
-      const expiryReads = [a.boardSnapshots(), b.boardSnapshots()];
-      assert(
-        expiryReads.every((count) => count > 0),
-        'Board snapshot instrumentation missing',
-      );
-      await a.click('Chuẩn bị tạm dừng hình');
-      await until(
-        () =>
-          b.evaluate<boolean>(
-            "document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
-          ),
-        'Second reservation not delivered',
-      );
-      await delay(2000);
-      for (const browser of [a, b]) {
-        assert(await browser.evaluate<boolean>(hasInk), 'Clock skew hid LIVE ink before its TTL');
-        assert(
-          await browser.evaluate<boolean>(
-            "document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
-          ),
-          'Clock skew expired intent early',
+      if (frameMode) {
+        await a.click('Tạm dừng hình của nhóm');
+        const frozen =
+          "(() => { const c = document.querySelector('[data-board-frame-id]'); const i = document.querySelector('img[alt=\"Hình đã tạm dừng của nhóm\"]'); return Boolean(c?.dataset.boardFrameId && i?.naturalWidth > 0); })()";
+        await Promise.all([
+          until(() => a.evaluate<boolean>(frozen), 'Alice FRAME not loaded'),
+          until(() => b.evaluate<boolean>(frozen), 'Bob FRAME not loaded'),
+        ]);
+        const frameId = "document.querySelector('[data-board-frame-id]').dataset.boardFrameId";
+        assert.equal(await a.evaluate<string>(frameId), await b.evaluate<string>(frameId));
+        await draw(a, 8);
+        await draw(b, 9);
+        await until(() => a.evaluate<boolean>(hasSequence(9)), 'Frozen ink not shared');
+        assert(await c.evaluate<boolean>(hasSequence(0)), 'FRAME leaked to another group');
+        assert(await host.evaluate<boolean>(hasSequence(0)), 'FRAME leaked to MAIN');
+        await until(async () => (await time()) > before, 'Video stopped while FROZEN');
+        await mkdir('test-results/scrum136-frame-browser', { recursive: true });
+        const screenshot = await a.cdp<{ data: string }>('Page.captureScreenshot', {
+          format: 'png',
+        });
+        await writeFile(
+          'test-results/scrum136-frame-browser/frozen.png',
+          Buffer.from(screenshot.data, 'base64'),
         );
-      }
-      await delay(29_000);
-      for (const [index, browser] of [a, b].entries()) {
-        await until(() => browser.evaluate<boolean>(`!${hasInk}`), 'LIVE ink survived server TTL');
+      } else {
+        await a.click('Tạm dừng hình của nhóm');
         await until(
           () =>
-            browser.evaluate<boolean>(
+            b.evaluate<boolean>(
+              "document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
+            ),
+          'Reservation not delivered',
+        );
+        assert.equal(
+          await a.evaluate<boolean>("document.body.innerText.includes('Đã đóng băng')"),
+          false,
+        );
+        await a.click('Hủy giữ chỗ');
+        await until(
+          () =>
+            b.evaluate<boolean>(
               "!document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
             ),
-          'Intent survived server TTL',
+          'Cancel not delivered',
         );
+        await until(
+          async () => (await time()) > before,
+          'Media stopped while drawing or reserving intent',
+        );
+        const expiryReads = [a.boardSnapshots(), b.boardSnapshots()];
         assert(
-          browser.boardSnapshots() - expiryReads[index]! <= 5,
-          'Intent expiry caused a snapshot loop',
+          expiryReads.every((count) => count > 0),
+          'Board snapshot instrumentation missing',
+        );
+        await a.click('Tạm dừng hình của nhóm');
+        await until(
+          () =>
+            b.evaluate<boolean>(
+              "document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
+            ),
+          'Second reservation not delivered',
+        );
+        await delay(2000);
+        for (const browser of [a, b]) {
+          assert(await browser.evaluate<boolean>(hasInk), 'Clock skew hid LIVE ink before its TTL');
+          assert(
+            await browser.evaluate<boolean>(
+              "document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
+            ),
+            'Clock skew expired intent early',
+          );
+        }
+        await delay(29_000);
+        for (const [index, browser] of [a, b].entries()) {
+          await until(
+            () => browser.evaluate<boolean>(`!${hasInk}`),
+            'LIVE ink survived server TTL',
+          );
+          await until(
+            () =>
+              browser.evaluate<boolean>(
+                "!document.body.innerText.includes('Đang giữ chỗ; hình vẫn trực tiếp.')",
+              ),
+            'Intent survived server TTL',
+          );
+          assert(
+            browser.boardSnapshots() - expiryReads[index]! <= 5,
+            'Intent expiry caused a snapshot loop',
+          );
+        }
+        console.info(
+          'SCRUM-135 clock skew: +60000/-60000 ms, LIVE/intent expiry PASS; snapshot deltas',
+          [a.boardSnapshots() - expiryReads[0]!, b.boardSnapshots() - expiryReads[1]!],
         );
       }
-      console.info(
-        'SCRUM-135 clock skew: +60000/-60000 ms, LIVE/intent expiry PASS; snapshot deltas',
-        [a.boardSnapshots() - expiryReads[0]!, b.boardSnapshots() - expiryReads[1]!],
-      );
       await b.click('Người tham gia');
       await b.evaluate("document.querySelector('.discussion-controls').open = true; true");
       await b.click('Về phòng chung');
@@ -988,9 +1022,21 @@ it.skipIf(!chrome)(
         false,
       );
       await host.click('Dừng chia sẻ màn hình');
+      if (frameMode) {
+        assert(
+          await a.evaluate<boolean>(
+            'Boolean(document.querySelector(\'img[alt="Hình đã tạm dừng của nhóm"]\')?.naturalWidth)',
+          ),
+          'Source end discarded FRAME',
+        );
+        await a.click('Cho nhóm trở lại trực tiếp');
+      }
       await until(
-        () => a.evaluate<boolean>(`!document.querySelector('${canvas}')`),
-        'Ended source overlay survived',
+        () =>
+          a.evaluate<boolean>(
+            `!document.querySelector('img[alt="Hình đã tạm dừng của nhóm"]') && (!document.querySelector('${canvas}') || document.querySelector('${canvas}').classList.contains('opacity-0'))`,
+          ),
+        'Ended source or resumed FRAME remained visible',
       );
     } finally {
       for (const close of closers.reverse()) await close();

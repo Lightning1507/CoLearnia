@@ -7,6 +7,7 @@ import {
 } from './board.js';
 import { commandAckSchema } from './common.js';
 import { boardIntentSchema } from './board-intent.js';
+import { boardFrozenFrameSchema } from './board-frame.js';
 import {
   sessionCommandEnvelopeSchema,
   sessionParticipantIdSchema,
@@ -47,6 +48,7 @@ const stroke = strokeDraft.extend({
   id: z.uuid(),
   authorId: sessionParticipantIdSchema,
   expiresAt: z.iso.datetime().optional(),
+  frameId: z.uuid().optional(),
 });
 const sequence = {
   context: mainBoardContextSchema,
@@ -59,7 +61,7 @@ const mutationContext = { board: mainBoardContextSchema, baseVersion: revision }
 
 export const mainBoardCommandSchema = z.discriminatedUnion('kind', [
   sessionCommandEnvelopeSchema({
-    source: mainBoardSourceSchema,
+    source: mainBoardSourceSchema.optional(),
     scope: sessionScopeRefSchema.optional(),
   }).extend({
     kind: z.literal('SNAPSHOT'),
@@ -88,6 +90,12 @@ export const mainBoardCommandSchema = z.discriminatedUnion('kind', [
 ]);
 
 export const mainBoardEventSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('FRAME'),
+    ...sequence,
+    context: boardFrameContextSchema,
+    frame: boardFrozenFrameSchema.nullable(),
+  }),
   z
     .strictObject({ kind: z.literal('COMMIT'), ...sequence, stroke })
     .refine((event) => !event.stroke.expiresAt || Boolean(event.serverTime)),
@@ -112,11 +120,17 @@ export const mainBoardAckSchema = commandAckSchema(
         ...sequence,
         strokes: z.array(stroke).max(mainBoardLimits.strokes),
         intent: boardIntentSchema.nullable().optional(),
+        frame: boardFrozenFrameSchema.nullable().optional(),
       })
       .refine(
         (snapshot) =>
           Boolean(snapshot.serverTime) ||
           (!snapshot.intent && snapshot.strokes.every((stroke) => !stroke.expiresAt)),
+      )
+      .refine(
+        (snapshot) =>
+          snapshot.context.scope.type === 'GROUP' ||
+          (!snapshot.frame && snapshot.strokes.every((stroke) => !stroke.frameId)),
       ),
     z.strictObject({
       kind: z.literal('MUTATION'),

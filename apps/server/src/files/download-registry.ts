@@ -58,6 +58,7 @@ export function matchesSessionResource(
     return false;
 
   const { target, reason } = request;
+  if (target.type === 'SCOPE') if (reason === 'SESSION_ENDED') return true;
   if (target.type === 'SCOPE')
     return (
       (reason === 'SESSION_ENDED' ||
