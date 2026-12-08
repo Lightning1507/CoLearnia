@@ -81,6 +81,27 @@ không bỏ assertion hoặc tăng deadline để làm xanh. Lượt chạy riê
 
 ## Giới hạn nghiệm thu và bàn giao
 
+### Bổ sung xử lý review WANNAREST trên baseline 23ebab2
+
+- Resume: mốc repair giữ cả boardId và sequence. Snapshot của board thay thế
+  xóa mốc của board cũ và timer retry; yêu cầu repair cho board khác đến trong
+  lúc snapshot đang chờ vẫn được giữ. Regression dùng fake timer kiểm không đọc
+  thêm trong 14.999 giây sau Resume khi MAIN còn share, rồi đọc đúng nhịp 15 giây.
+- Startup: lỗi index/validator FRAME được bắt riêng, framesReady=false và log
+  đúng miền. Test thực thi orchestration/timer/path checks, mô phỏng DB/storage:
+  attachment upload/download vẫn ready, refresh sau 60 giây vẫn chạy và recording
+  finalization worker được khởi tạo/sweep. Có ca thành công để kiểm FRAME vẫn bật
+  khi preflight hợp lệ. Không dùng các unit double này làm bằng chứng Mongo/R2.
+- Đã chạy regression trên source HEAD 23ebab2 trước sửa: bốn ca mới tái hiện lỗi
+  (poll 16 lần thay vì 2; bỏ repair mới; hai lỗi FRAME đóng readiness chung).
+  Sau đó phục hồi source đã sửa và chạy gần thay đổi: 4 file / 16 test PASS.
+- Lint bốn file code/test thay đổi và typecheck toàn repo PASS. Unit toàn repo
+  lượt cuối: 142 file / 1659 test PASS (36.50 giây), gồm cả regression race
+  snapshot. Media smoke PASS. pnpm check vẫn dừng ở
+  format runtime hook ignored ngoài task, đã giữ nguyên file và gate.
+
+### Phần acceptance còn mở
+
 **Chưa đủ nghiệm thu SCRUM-136 Done.** Chưa có test private R2 bucket thật,
 kill/restart process cùng DB/R2 tại các crash point, thiết bị thật/hai mạng/
 forced TURN, hoặc C-25/C-50. Không dùng object double/smoke thay các bằng chứng này.

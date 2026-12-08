@@ -110,7 +110,19 @@ export function useMainBoard(
     let expiryTimer: ReturnType<typeof setTimeout> | undefined;
     let expiryReadIntentId: string | undefined;
     const scope = JSON.parse(boardScopeKey) as SessionProjection['viewer']['scope'];
-    let wanted = 0;
+    let wanted: { boardId: string; sequence: number } | undefined;
+    const expectSequence = (boardId: string, sequence: number) => {
+      wanted = {
+        boardId,
+        sequence: wanted?.boardId === boardId ? Math.max(wanted.sequence, sequence) : sequence,
+      };
+    };
+    const needsRepair = () =>
+      Boolean(
+        wanted &&
+        (wanted.boardId !== view.snapshot?.context.boardId ||
+          wanted.sequence > view.snapshot.sequence),
+      );
     const stamp = () => ({
       requestId: crypto.randomUUID(),
       sessionId,
@@ -191,6 +203,7 @@ export function useMainBoard(
             kind: 'SNAPSHOT' as const,
             payload: { source: liveSource.current, scope },
           };
+          const repairBoardAtRequest = wanted?.boardId;
           const raw = await transport.requestBoard(input, signal);
           const receivedAt = performance.now();
           const ack = mainBoardAckSchema.parse(raw);
@@ -199,7 +212,7 @@ export function useMainBoard(
           if (ack.requestId !== input.requestId) return false;
           if ('error' in ack) {
             if (ack.error.code !== 'SERVER_BUSY' && ack.error.code !== 'CONFLICT') {
-              wanted = 0;
+              wanted = undefined;
               view = { busy: view.busy ?? false, status: 'Bảng vẽ chưa sẵn sàng.' };
               setState({ ...view, bindingKey });
               return false;
@@ -228,6 +241,14 @@ export function useMainBoard(
           )
             return true;
           const oldFrame = view.snapshot?.frame?.frameId;
+          // Resume/source replacement starts a new board sequence. A repair
+          // watermark from the retired board must not keep polling its successor.
+          if (
+            wanted?.boardId !== ack.data.context.boardId &&
+            wanted?.boardId === repairBoardAtRequest
+          )
+            wanted = undefined;
+          clearTimeout(retry);
           apply({
             snapshot: ack.data,
             clock: observeBoardTime(view.clock, ack.data.serverTime, receivedAt),
@@ -242,7 +263,7 @@ export function useMainBoard(
       } catch {
         timedOut = !signal.aborted;
       } finally {
-        if (!signal.aborted && (timedOut || wanted > (view.snapshot?.sequence ?? 0))) {
+        if (!signal.aborted && (timedOut || needsRepair())) {
           clearTimeout(retry);
           retry = setTimeout(() => void resync(), 1000);
         }
@@ -269,7 +290,7 @@ export function useMainBoard(
         return;
       const current = view.snapshot;
       if (event.kind === 'FRAME') {
-        wanted = Math.max(wanted, event.sequence);
+        expectSequence(event.context.boardId, event.sequence);
         if (
           current &&
           event.context.boardId === current.context.boardId &&
@@ -308,7 +329,7 @@ export function useMainBoard(
           previewTimer = setTimeout(() => apply({ preview: undefined }), 500);
         return;
       }
-      wanted = Math.max(wanted, event.sequence);
+      expectSequence(event.context.boardId, event.sequence);
       if (
         !current ||
         current.context.boardId !== event.context.boardId ||
@@ -394,14 +415,14 @@ export function useMainBoard(
               audienceEpoch,
               board: ack.data.event,
             });
-          wanted = Math.max(wanted, ack.data.sequence);
+          expectSequence(ack.data.context.boardId, ack.data.sequence);
         }
       } catch {
         recover = true;
       } finally {
         if (!signal.aborted) {
           apply({ busy: false });
-          if (recover || (view.snapshot?.sequence ?? 0) < wanted) resync();
+          if (recover || needsRepair()) resync();
         }
       }
     }

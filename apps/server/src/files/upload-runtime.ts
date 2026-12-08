@@ -252,20 +252,28 @@ export function createUploadRuntime(input: {
           storage,
           AbortSignal.any([lifetime.signal, AbortSignal.timeout(10_000)]),
         );
-        framesReady =
-          Boolean(frames) &&
-          (await preflightIndexes(input.database.connection, boardFrameIndexes)).ready;
-        if (framesReady) {
-          const collection = await input.database.connection
-            .db!.listCollections({ name: 'files' }, { nameOnly: false })
-            .next();
-          const validator = collection?.options?.validator as { $and?: unknown[] } | undefined;
+        framesReady = false;
+        try {
           framesReady =
-            (collection?.options?.validationAction ?? 'error') === 'error' &&
-            (collection?.options?.validationLevel ?? 'strict') === 'strict' &&
-            (isDeepStrictEqual(validator, boardFrameFileValidator) ||
-              (validator?.$and?.some((rule) => isDeepStrictEqual(rule, boardFrameFileValidator)) ??
-                false));
+            Boolean(frames) &&
+            (await preflightIndexes(input.database.connection, boardFrameIndexes)).ready;
+          if (framesReady) {
+            const collection = await input.database.connection
+              .db!.listCollections({ name: 'files' }, { nameOnly: false })
+              .next();
+            const validator = collection?.options?.validator as { $and?: unknown[] } | undefined;
+            framesReady =
+              (collection?.options?.validationAction ?? 'error') === 'error' &&
+              (collection?.options?.validationLevel ?? 'strict') === 'strict' &&
+              (isDeepStrictEqual(validator, boardFrameFileValidator) ||
+                (validator?.$and?.some((rule) =>
+                  isDeepStrictEqual(rule, boardFrameFileValidator),
+                ) ??
+                  false));
+          }
+        } catch {
+          framesReady = false;
+          logger.warn('Board FRAME preflight failed. FRAME admission remains closed.');
         }
         const recordingRoot = input.env.RECORDING_SCRATCH_ROOT;
         const ffprobe = input.env.RECORDING_FFPROBE_PATH;
