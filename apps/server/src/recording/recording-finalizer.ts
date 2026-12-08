@@ -233,6 +233,22 @@ export function createRecordingFinalizer(options: Options) {
     }
   }
 
+  async function requireScratchArtifact<T>(work: () => Promise<T>) {
+    try {
+      return await work();
+    } catch (error) {
+      if (
+        (error as NodeJS.ErrnoException)?.code === 'ENOENT' &&
+        (await lstat(options.scratchRoot)).isDirectory()
+      ) {
+        throw new InvalidRecordingMediaError('Closed recording artifact is missing', {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+  }
+
   async function finalize(
     identity: RecordingIdentity,
     operationId: string,
@@ -271,12 +287,18 @@ export function createRecordingFinalizer(options: Options) {
         commitOperationId: operationId,
       };
       let media: RecordingMedia;
+      let digest: string;
       try {
-        const stat = await lstat(path);
+        const stat = await requireScratchArtifact(() => lstat(path));
         if (!stat.isFile() || stat.size !== bytes || bytes > options.maxBytes) {
           throw new InvalidRecordingMediaError('Recording artifact size is invalid');
         }
         media = await options.inspectMedia(path, signal);
+        digest = await requireScratchArtifact(async () => {
+          const hash = createHash('sha256');
+          for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
+          return hash.digest('hex');
+        });
       } catch (error) {
         if (
           !(error instanceof InvalidRecordingMediaError) ||
@@ -317,9 +339,6 @@ export function createRecordingFinalizer(options: Options) {
         }
         return { status: 'FAILED', cleanupPending: await cleanupFailed(file, path) };
       }
-      const hash = createHash('sha256');
-      for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
-      const digest = hash.digest('hex');
       if (recording.transferStarted === false) {
         const marked = await recordings.updateOne(
           { ...operation, transferStarted: false },

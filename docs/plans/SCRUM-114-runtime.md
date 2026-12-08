@@ -10,6 +10,6 @@ Phạm vi kiểm ở PR này là provider nội bộ với MongoDB replica set v
 
 ## Finalizer SCRUM-115
 
-Sau khi recorder gọi handoff và ghi `PROCESSING`, worker của server dùng artifact đã đóng để xác minh media, lưu R2 và commit receipt. Worker chạy khi đường upload riêng tư đã qua preflight, có index `ix_recording_finalization` trên `recordings` với key `{ state: 1, _id: 1 }`, và có đường dẫn tuyệt đối `RECORDING_SCRATCH_ROOT` và `RECORDING_FFPROBE_PATH`. Dùng cùng scratch bền của recorder, tách khỏi scratch attachment. Image server có `/usr/bin/ffprobe`.
+Sau khi recorder gọi handoff và ghi `PROCESSING`, worker của server dùng artifact đã đóng để xác minh media, lưu R2 và commit receipt. Worker chạy khi đường upload riêng tư đã qua preflight, có index `ix_recording_pending_finalization` trên `files` với key `{ purpose: 1, "recordingArtifact.temporary.deletedAt": 1, _id: 1 }`, và có đường dẫn tuyệt đối `RECORDING_SCRATCH_ROOT` và `RECORDING_FFPROBE_PATH`. Dùng cùng scratch bền của recorder, tách khỏi scratch attachment. Image server có `/usr/bin/ffprobe`.
 
 Attempt có lỗi artifact xác định trước transfer chuyển sang `FAILED` và file sang `DELETE_PENDING` trong một transaction. Worker giữ reservation tới khi xác nhận xóa tệp. Sau khi bắt đầu transfer, retry dùng operation và bucket đã ghi bền. Kết quả chưa rõ tiếp tục chờ đối soát.
