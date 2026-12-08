@@ -1,7 +1,17 @@
 import { z } from 'zod';
-import { boardContextSchema, boardPointSchema, boardSourceRefSchema } from './board.js';
+import {
+  boardContextSchema,
+  boardFrameContextSchema,
+  boardPointSchema,
+  boardSourceRefSchema,
+} from './board.js';
 import { commandAckSchema } from './common.js';
-import { sessionCommandEnvelopeSchema, sessionParticipantIdSchema } from './session.js';
+import { boardIntentSchema } from './board-intent.js';
+import {
+  sessionCommandEnvelopeSchema,
+  sessionParticipantIdSchema,
+  sessionScopeRefSchema,
+} from './session.js';
 
 export const mainBoardLimits = {
   boards: 16,
@@ -16,11 +26,15 @@ export const mainBoardLimits = {
 
 const revision = z.number().int().nonnegative();
 const mainScope = z.strictObject({ type: z.literal('MAIN') });
-export const mainBoardSourceSchema = boardSourceRefSchema.extend({ scope: mainScope });
-export const mainBoardContextSchema = boardContextSchema.extend({
-  scope: mainScope,
-  source: mainBoardSourceSchema,
-});
+// Historical wire names stay compatible with MAIN; the same protocol serves group boards.
+export const mainBoardSourceSchema = boardSourceRefSchema;
+export const mainBoardContextSchema = z.union([
+  boardContextSchema.extend({
+    scope: mainScope,
+    source: boardSourceRefSchema.extend({ scope: mainScope }),
+  }),
+  boardFrameContextSchema,
+]);
 const style = {
   color: z.string().regex(/^#[\da-f]{6}$/i),
   width: z.number().min(0.001).max(0.05),
@@ -32,12 +46,22 @@ const strokeDraft = z.strictObject({
 const stroke = strokeDraft.extend({
   id: z.uuid(),
   authorId: sessionParticipantIdSchema,
+  expiresAt: z.iso.datetime().optional(),
 });
-const sequence = { context: mainBoardContextSchema, sequence: revision, version: revision };
+const sequence = {
+  context: mainBoardContextSchema,
+  sequence: revision,
+  version: revision,
+  // Additive for non-expiring MAIN packets; required below when a TTL is present.
+  serverTime: z.iso.datetime().optional(),
+};
 const mutationContext = { board: mainBoardContextSchema, baseVersion: revision };
 
 export const mainBoardCommandSchema = z.discriminatedUnion('kind', [
-  sessionCommandEnvelopeSchema({ source: mainBoardSourceSchema }).extend({
+  sessionCommandEnvelopeSchema({
+    source: mainBoardSourceSchema,
+    scope: sessionScopeRefSchema.optional(),
+  }).extend({
     kind: z.literal('SNAPSHOT'),
     audienceEpoch: revision,
   }),
@@ -64,9 +88,14 @@ export const mainBoardCommandSchema = z.discriminatedUnion('kind', [
 ]);
 
 export const mainBoardEventSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('COMMIT'), ...sequence, stroke }),
+  z
+    .strictObject({ kind: z.literal('COMMIT'), ...sequence, stroke })
+    .refine((event) => !event.stroke.expiresAt || Boolean(event.serverTime)),
   z.strictObject({ kind: z.literal('UNDO'), ...sequence, strokeId: z.uuid() }),
   z.strictObject({ kind: z.literal('CLEAR'), ...sequence }),
+  z
+    .strictObject({ kind: z.literal('INTENT'), ...sequence, intent: boardIntentSchema.nullable() })
+    .refine((event) => !event.intent || Boolean(event.serverTime)),
 ]);
 export const mainBoardPreviewSchema = z.strictObject({
   context: mainBoardContextSchema,
@@ -77,11 +106,18 @@ export const mainBoardPreviewSchema = z.strictObject({
 });
 export const mainBoardAckSchema = commandAckSchema(
   z.discriminatedUnion('kind', [
-    z.strictObject({
-      kind: z.literal('SNAPSHOT'),
-      ...sequence,
-      strokes: z.array(stroke).max(mainBoardLimits.strokes),
-    }),
+    z
+      .strictObject({
+        kind: z.literal('SNAPSHOT'),
+        ...sequence,
+        strokes: z.array(stroke).max(mainBoardLimits.strokes),
+        intent: boardIntentSchema.nullable().optional(),
+      })
+      .refine(
+        (snapshot) =>
+          Boolean(snapshot.serverTime) ||
+          (!snapshot.intent && snapshot.strokes.every((stroke) => !stroke.expiresAt)),
+      ),
     z.strictObject({
       kind: z.literal('MUTATION'),
       duplicate: z.boolean(),

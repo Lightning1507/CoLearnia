@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { messagingBudgetSchema } from '../messaging/budget.js';
 import { textSyncLimitsSchema } from '../messaging/text-sync.js';
+import { boardIntentConfigSchema, groupBoardConfigSchema } from '@colearnia/contracts';
 
 const envSchema = z
   .object({
@@ -78,6 +79,30 @@ const envSchema = z
       .enum(['true', 'false'])
       .default('true')
       .transform((value) => value === 'true'),
+    BOARD_INTENT_CONFIG_JSON: z
+      .string()
+      .optional()
+      .transform((value, ctx) => {
+        if (!value) return undefined;
+        try {
+          return boardIntentConfigSchema.parse(JSON.parse(value));
+        } catch {
+          ctx.addIssue({ code: 'custom', message: 'Invalid board intent configuration' });
+          return z.NEVER;
+        }
+      }),
+    GROUP_BOARD_CONFIG_JSON: z
+      .string()
+      .optional()
+      .transform((value, ctx) => {
+        if (!value) return undefined;
+        try {
+          return groupBoardConfigSchema.parse(JSON.parse(value));
+        } catch {
+          ctx.addIssue({ code: 'custom', message: 'Invalid group board configuration' });
+          return z.NEVER;
+        }
+      }),
     MEDIA_LISTEN_IP: z.string().default('127.0.0.1'),
     MEDIA_ANNOUNCED_ADDRESS: z.string().default('127.0.0.1'),
     MEDIA_PORT: z.coerce.number().int().min(1024).max(65535).default(40000),

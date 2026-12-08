@@ -4,8 +4,16 @@ import {
   mainBoardLimits,
   mainBoardSourceSchema,
   requestIdSchema,
+  sameSessionScope,
 } from '@colearnia/contracts';
-import type { AuthenticatedContext, MainBoardAck, MainBoardDelivery } from '@colearnia/contracts';
+import type {
+  AuthenticatedContext,
+  MainBoardAck,
+  MainBoardDelivery,
+  LiveContext,
+} from '@colearnia/contracts';
+import type { SessionPolicyInput } from '../policy/session-policy.js';
+import type { HeldShareLease } from '../session-manager/share-lease.js';
 import { CoordinationError } from '../../lib/operation-coordinator.js';
 import { MainJoinError } from '../session-manager/main-join-registry.js';
 import type { createMainJoinRegistry } from '../session-manager/main-join-registry.js';
@@ -21,6 +29,41 @@ type BoardSocket = {
     listener: (input: unknown, ack?: (output: MainBoardAck) => void) => void,
   ): unknown;
 };
+
+export function resolveBoardSource(
+  media: Pick<ReturnType<typeof createPausedReadySignaling>, 'visibleSources' | 'readOwnSources'>,
+  context: LiveContext,
+  policy: SessionPolicyInput,
+  share: HeldShareLease,
+) {
+  const scope =
+    context.scope.type === 'GROUP' && context.scope.mode === 'ACTIVITY'
+      ? context.scope
+      : { type: 'MAIN' as const };
+  const matches = (source: {
+    sourceKind: string;
+    publicationState: string;
+    scope: import('@colearnia/contracts').SessionScopeRef;
+  }) =>
+    source.sourceKind === 'SCREEN' &&
+    source.publicationState === 'PUBLISHING' &&
+    sameSessionScope(source.scope, scope);
+  const screen =
+    media.visibleSources(policy, share).find(matches) ??
+    media.readOwnSources(context, policy, share).ownProducers.find(({ source }) => matches(source))
+      ?.source;
+  return {
+    source: screen
+      ? mainBoardSourceSchema.parse({
+          sourceId: screen.sourceId,
+          sourceGeneration: screen.sourceGeneration,
+          sourceRevision: screen.sourceRevision,
+          scope: screen.scope,
+        })
+      : undefined,
+    ...(screen && { sourceOwnerId: screen.ownerParticipantId }),
+  };
+}
 
 export function createMainBoardSignaling({
   registry,
@@ -90,31 +133,19 @@ export function createMainBoardSignaling({
               )
                 return reject('AUTH_REQUIRED');
               if (!policy || !share || !peers) return reject('DEPENDENCY_UNAVAILABLE');
-              if (context.scope.type !== 'MAIN') return reject('FORBIDDEN');
-
-              const isMainScreen = (source: { sourceKind: string; scope: { type: string } }) =>
-                source.sourceKind === 'SCREEN' && source.scope.type === 'MAIN';
-              const screen =
-                media.visibleSources(policy, share).find(isMainScreen) ??
-                media
-                  .readOwnSources(context, policy, share)
-                  .ownProducers.find(({ source }) => isMainScreen(source))?.source;
-              const source = screen
-                ? mainBoardSourceSchema.parse({
-                    sourceId: screen.sourceId,
-                    sourceGeneration: screen.sourceGeneration,
-                    sourceRevision: screen.sourceRevision,
-                    scope: screen.scope,
-                  })
-                : undefined;
-              const result = board.execute(input, { context, phase: policy.session.phase, source });
+              const result = board.execute(input, {
+                context,
+                phase: policy.session.phase,
+                ...resolveBoardSource(media, context, policy, share),
+              });
               const event =
                 result.event ?? (result.preview && { ...result.preview, kind: 'PREVIEW' as const });
               // Recipient authority and source are still fenced by the same synchronous gate.
               if (writable()) ack(result.ack);
               if (event) {
                 for (const { socketId, context: viewer } of peers()) {
-                  if (socketId === socket.id) continue;
+                  if (socketId === socket.id || !sameSessionScope(viewer.scope, context.scope))
+                    continue;
                   try {
                     publish(socketId, viewer.auth, {
                       callGeneration: viewer.callGeneration,

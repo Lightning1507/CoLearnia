@@ -9,6 +9,7 @@ import {
 import type {
   AuthenticatedData,
   MainBoardCommand,
+  BoardIntentCommand,
   MeetingChatSendInput,
   SessionProjection,
 } from '@colearnia/contracts';
@@ -196,6 +197,12 @@ export class MainCall {
     return () => {
       socket?.off('board.main.changed', listener);
     };
+  };
+  requestFreeze = async (input: BoardIntentCommand, signal: AbortSignal): Promise<unknown> => {
+    const socket = this.#socket;
+    signal.throwIfAborted();
+    if (!socket?.connected || this.#state.phase !== 'active') throw new MainCallError('CONFLICT');
+    return mainCommand(socket, 'board.freeze.command', input, signal);
   };
   inspectAudio = async () => ({
     phase: this.#state.phase,

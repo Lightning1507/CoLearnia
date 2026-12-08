@@ -655,32 +655,46 @@ export function createMainJoinRegistry(options: {
   }
   async function refreshPeers(room: Room, held: CoordinationContext) {
     const destination = { workspaceId: room.state.workspaceId, channelId: room.state.channelId };
+    const participants: PolicyParticipant[] = [];
     for (const owner of ownerships.values()) {
       if (owner.room !== room) continue;
       const participant = owner.participant;
       participant.connected = !owner.reconnect && owner.binding.isConnected();
       if (participant.blocked || !participant.connected) continue;
       participant.currentAccess = { ...participant.currentAccess, canReadContent: false };
-      try {
-        const current = await authority(participant.auth, destination, held, true);
-        const previous = participant.access;
-        const continuous =
-          previous.membershipId === current.access.membershipId &&
-          previous.membershipIncarnation === current.access.membershipIncarnation &&
-          current.access.membershipRevision >= previous.membershipRevision &&
-          current.access.channelRevision >= previous.channelRevision &&
-          currentFence(current, held, previous);
-        participant.auth = current.auth;
-        participant.currentAccess = current.access;
-        if (!continuous) blockPeer(room, participant);
-        else participant.access = { ...current.access };
-      } catch (error) {
-        if (
-          error instanceof MainJoinError &&
-          ['AUTH_REQUIRED', 'FORBIDDEN', 'NOT_FOUND', 'CONFLICT'].includes(error.code)
-        ) {
-          blockPeer(room, participant);
-        } else throw error;
+      participants.push(participant);
+    }
+    // Each authority read owns its snapshot session. Bound concurrent reads; retain
+    // the configured DB pool cap and settle the batch before releasing the gate.
+    for (let offset = 0; offset < participants.length; offset += 4) {
+      const batch = participants.slice(offset, offset + 4);
+      const results = await Promise.allSettled(
+        batch.map((participant) => authority(participant.auth, destination, held, true)),
+      );
+      for (const [index, result] of results.entries()) {
+        const participant = batch[index]!;
+        try {
+          if (result.status === 'rejected') throw result.reason;
+          const current = result.value;
+          const previous = participant.access;
+          const continuous =
+            previous.membershipId === current.access.membershipId &&
+            previous.membershipIncarnation === current.access.membershipIncarnation &&
+            current.access.membershipRevision >= previous.membershipRevision &&
+            current.access.channelRevision >= previous.channelRevision &&
+            currentFence(current, held, previous);
+          participant.auth = current.auth;
+          participant.currentAccess = current.access;
+          if (!continuous) blockPeer(room, participant);
+          else participant.access = { ...current.access };
+        } catch (error) {
+          if (
+            error instanceof MainJoinError &&
+            ['AUTH_REQUIRED', 'FORBIDDEN', 'NOT_FOUND', 'CONFLICT'].includes(error.code)
+          ) {
+            blockPeer(room, participant);
+          } else throw error;
+        }
       }
     }
   }
@@ -3188,7 +3202,7 @@ export function createMainJoinRegistry(options: {
         share?: HeldShareLease,
         mainBoardPeers?: () => readonly { socketId: string; context: LiveContext }[],
       ) => T,
-      mode?: 'BOARD_PREVIEW' | 'BOUNDED_MEETING_WRITE',
+      mode?: 'BOARD_PREVIEW' | 'BOUNDED_MEETING_WRITE' | 'RECIPIENT_DELIVERY',
     ): Promise<T> {
       const owner = [...ownerships.values()].find((value) => value.binding.socketId === socketId);
       if (!owner || owner.transfer) return use({ ok: false, errorCode: 'CONFLICT' });
@@ -3209,7 +3223,11 @@ export function createMainJoinRegistry(options: {
             return use({ ok: false, errorCode: 'CONFLICT' });
           usable(owner.room);
           const participant = owner.participant;
-          if (mode !== 'BOARD_PREVIEW') await refreshPeers(owner.room, held);
+          // An already-built recipient packet does not enumerate peers. Recheck
+          // this recipient's persisted authority and all in-memory revoke fences
+          // under the same gate, without N extra DB snapshots per outgoing part.
+          if (mode !== 'BOARD_PREVIEW' && mode !== 'RECIPIENT_DELIVERY')
+            await refreshPeers(owner.room, held);
           const current =
             mode === 'BOARD_PREVIEW'
               ? {
@@ -3261,7 +3279,7 @@ export function createMainJoinRegistry(options: {
                   },
                 }
               : undefined,
-            resolved.ok
+            resolved.ok && mode !== 'RECIPIENT_DELIVERY'
               ? () => {
                   held.assertHeld({ workspaceId: owner.room.state.workspaceId });
                   const peers: { socketId: string; context: LiveContext }[] = [];
@@ -3283,7 +3301,10 @@ export function createMainJoinRegistry(options: {
                       },
                       access: p.currentAccess,
                     });
-                    if (peerContext.ok && peerContext.context.scope.type === 'MAIN')
+                    if (
+                      peerContext.ok &&
+                      sameSessionScope(peerContext.context.scope, resolved.context.scope)
+                    )
                       peers.push({ socketId: peer.binding.socketId, context: peerContext.context });
                   }
                   return peers;

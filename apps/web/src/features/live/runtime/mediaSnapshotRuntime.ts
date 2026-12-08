@@ -437,7 +437,9 @@ export class MediaSnapshotRuntime {
         next.participantId !== this.identity.participantId ||
         (latest &&
           (!isSessionProjectionCurrent(next, latest) ||
-            (!previous && next.projectionSequence <= latest.projectionSequence))))
+            (!previous &&
+              next.audienceEpoch === latest.audienceEpoch &&
+              next.projectionSequence <= latest.projectionSequence))))
     )
       return false;
 

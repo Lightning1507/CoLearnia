@@ -3,8 +3,18 @@ import type {
   LiveContext,
   SessionCleanupRequest,
   SessionCleanupResult,
+  BoardIntentCommand,
+  BoardIntentConfig,
+  BoardIntentResolve,
+  BoardIntentAck,
 } from '@colearnia/contracts';
-import { mainBoardLimits } from '@colearnia/contracts';
+import {
+  mainBoardLimits,
+  mainBoardContextSchema,
+  sameSessionScope,
+  groupBoardConfigSchema,
+} from '@colearnia/contracts';
+import { createFreezeIntents } from './freeze-intents.js';
 import type {
   MainBoardAck,
   MainBoardCommand,
@@ -29,6 +39,7 @@ type ResolvedBoard = {
   context: LiveContext;
   phase: 'GUIDANCE' | 'ACTIVITY_STARTING' | 'ACTIVITY' | 'ACTIVITY_ENDING';
   source: MainBoardSource | undefined;
+  sourceOwnerId?: string;
 };
 type Result = { ack: MainBoardAck; event?: MainBoardEvent; preview?: MainBoardPreview };
 
@@ -36,7 +47,8 @@ function sameSource(a: MainBoardSource, b: MainBoardSource): boolean {
   return (
     a.sourceId === b.sourceId &&
     a.sourceGeneration === b.sourceGeneration &&
-    a.sourceRevision === b.sourceRevision
+    a.sourceRevision === b.sourceRevision &&
+    sameSessionScope(a.scope, b.scope)
   );
 }
 
@@ -46,6 +58,7 @@ function sameBoard(a: MainBoardContext, b: MainBoardContext): boolean {
     a.epoch === b.epoch &&
     a.boardId === b.boardId &&
     a.contextVersion === b.contextVersion &&
+    sameSessionScope(a.scope, b.scope) &&
     sameSource(a.source, b.source)
   );
 }
@@ -57,13 +70,22 @@ export function boardError(requestId: string, code: string): MainBoardAck {
 export function createMainBoardRuntime({
   enabled: initiallyEnabled,
   now = () => performance.now(),
+  intentConfig,
+  wallClock = Date.now,
+  groupConfig,
 }: {
   enabled: boolean;
   now?(): number;
+  intentConfig?: BoardIntentConfig | undefined;
+  wallClock?(): number;
+  groupConfig?: { liveStrokeTtlMs: number } | undefined;
 }) {
   const boards = new Map<string, Board>();
+  if (groupConfig) groupBoardConfigSchema.parse(groupConfig);
+  const intents = createFreezeIntents(intentConfig, wallClock);
   let enabled = initiallyEnabled;
-  const keyOf = (sessionId: string, epoch: string) => `${sessionId}:${epoch}`;
+  const keyOf = (sessionId: string, epoch: string, scope: LiveContext['scope']) =>
+    `${sessionId}:${epoch}:${scope.type === 'MAIN' ? 'MAIN' : scope.groupId}`;
 
   return {
     // Composition must call this synchronously inside registry.withContext.
@@ -73,7 +95,9 @@ export function createMainBoardRuntime({
       const { context, source, phase } = resolved;
       const fail = (code: string): Result => ({ ack: boardError(requestId, code) });
       if (!enabled) return fail('DEPENDENCY_UNAVAILABLE');
-      if (context.scope.type !== 'MAIN') return fail('FORBIDDEN');
+      const expectedScope =
+        'board' in payload ? payload.board.scope : (payload.scope ?? { type: 'MAIN' as const });
+      if (!sameSessionScope(expectedScope, context.scope)) return fail('FORBIDDEN');
       if (
         command.sessionId !== context.sessionId ||
         command.epoch !== context.epoch ||
@@ -83,16 +107,40 @@ export function createMainBoardRuntime({
       )
         return fail('CONFLICT');
       if (
+        context.scope.type === 'MAIN' &&
         kind !== 'SNAPSHOT' &&
         (phase !== 'GUIDANCE' ||
           context.role !== 'HOST' ||
           context.host?.participantId !== context.participantId)
       )
         return fail('FORBIDDEN');
+      if (context.scope.type === 'GROUP') {
+        if (!groupConfig) return fail('DEPENDENCY_UNAVAILABLE');
+        if (
+          (context.scope.mode === 'DISCUSSION' && phase !== 'GUIDANCE') ||
+          (context.scope.mode === 'ACTIVITY' &&
+            (phase !== 'ACTIVITY' || Date.parse(context.scope.deadline) <= wallClock()))
+        )
+          return fail('CONFLICT');
+        if (
+          kind === 'CLEAR' &&
+          context.role !== 'HOST' &&
+          resolved.sourceOwnerId !== context.participantId
+        )
+          return fail('FORBIDDEN');
+      }
+      if (
+        source &&
+        (context.scope.type === 'MAIN' || context.scope.mode === 'DISCUSSION'
+          ? source.scope.type !== 'MAIN'
+          : !sameSessionScope(source.scope, context.scope))
+      )
+        return fail('SOURCE_CHANGED');
 
-      const key = keyOf(context.sessionId, context.epoch);
+      const key = keyOf(context.sessionId, context.epoch, context.scope);
       let board = boards.get(key);
       if (board && (!source || !sameSource(board.context.source, source))) {
+        intents.retire(board.context, source ? 'SOURCE_CHANGED' : 'SOURCE_ENDED');
         boards.delete(key);
         board = undefined;
       }
@@ -106,14 +154,17 @@ export function createMainBoardRuntime({
         if (!board) {
           if (boards.size >= mainBoardLimits.boards) return fail('SERVER_BUSY');
           board = {
-            context: {
+            context: mainBoardContextSchema.parse({
               sessionId: context.sessionId,
               epoch: context.epoch,
-              scope: { type: 'MAIN' },
+              scope:
+                context.scope.type === 'MAIN'
+                  ? { type: 'MAIN' }
+                  : { type: 'GROUP', groupId: context.scope.groupId, mode: context.scope.mode },
               boardId: randomUUID(),
               contextVersion: source.sourceRevision,
               source,
-            },
+            }),
             version: 0,
             sequence: 0,
             bytes: 0,
@@ -128,10 +179,14 @@ export function createMainBoardRuntime({
             requestId,
             data: {
               kind: 'SNAPSHOT',
+              serverTime: new Date(wallClock()).toISOString(),
               context: board.context,
               sequence: board.sequence,
               version: board.version,
               strokes: [...board.strokes.values()].map(({ stroke }) => stroke),
+              ...(context.scope.type === 'GROUP' && {
+                intent: intents.current(board.context.boardId),
+              }),
             },
           },
         };
@@ -178,6 +233,7 @@ export function createMainBoardRuntime({
       if (board.version === Number.MAX_SAFE_INTEGER) return fail('SERVER_BUSY');
 
       const stamp = {
+        serverTime: new Date(wallClock()).toISOString(),
         context: board.context,
         sequence: board.sequence + 1,
         version: board.version + 1,
@@ -189,6 +245,10 @@ export function createMainBoardRuntime({
             ...command.payload.stroke,
             id: randomUUID(),
             authorId: context.participantId,
+            ...(context.scope.type === 'GROUP' &&
+              groupConfig && {
+                expiresAt: new Date(wallClock() + groupConfig.liveStrokeTtlMs).toISOString(),
+              }),
           };
           const bytes = Buffer.byteLength(JSON.stringify(stroke));
           if (
@@ -233,16 +293,141 @@ export function createMainBoardRuntime({
       };
     },
     // A late callback for an old publication cannot delete its replacement.
+    sourceChanged(sessionId: string, epoch: string, source: MainBoardSource): void {
+      for (const [key, board] of boards) {
+        if (
+          board.context.sessionId !== sessionId ||
+          board.context.epoch !== epoch ||
+          !sameSessionScope(board.context.source.scope, source.scope) ||
+          sameSource(board.context.source, source)
+        )
+          continue;
+        intents.retire(board.context, 'SOURCE_CHANGED');
+        boards.delete(key);
+      }
+    },
     endSource(sessionId: string, epoch: string, source: MainBoardSource): void {
-      const key = keyOf(sessionId, epoch);
-      const board = boards.get(key);
-      if (board && sameSource(board.context.source, source)) boards.delete(key);
+      for (const [key, board] of boards) {
+        if (
+          board.context.sessionId !== sessionId ||
+          board.context.epoch !== epoch ||
+          !sameSource(board.context.source, source)
+        )
+          continue;
+        intents.retire(board.context, 'SOURCE_ENDED');
+        boards.delete(key);
+      }
+    },
+    // The signaling adapter has already resolved actor + source under the M4 gate.
+    executeIntent(
+      command: BoardIntentCommand,
+      resolved: ResolvedBoard,
+    ): { ack: BoardIntentAck; event?: MainBoardEvent } {
+      // Validate authority without admitting preview traffic or mutating the preview budget.
+      const { context, source } = resolved;
+      const fail = (code: string): { ack: BoardIntentAck } => ({
+        ack: {
+          requestId: command.requestId,
+          error: { code, message: 'Không thể giữ chỗ tạm dừng hình của nhóm.' },
+        },
+      });
+      if (!enabled) return fail('DEPENDENCY_UNAVAILABLE');
+      if (context.scope.type !== 'GROUP') return fail('FORBIDDEN');
+      if (!groupConfig) return fail('DEPENDENCY_UNAVAILABLE');
+      if (
+        command.sessionId !== context.sessionId ||
+        command.epoch !== context.epoch ||
+        command.callGeneration !== context.callGeneration ||
+        command.audienceEpoch !== context.audienceEpoch ||
+        command.expectedPolicyRevision !== context.policyRevision
+      )
+        return fail('CONFLICT');
+      if (!sameSessionScope(command.payload.board.scope, context.scope)) return fail('FORBIDDEN');
+      const board = boards.get(keyOf(context.sessionId, context.epoch, context.scope));
+      if (
+        !source ||
+        !board ||
+        !sameSource(board.context.source, source) ||
+        !sameBoard(board.context, command.payload.board)
+      )
+        return fail('SOURCE_CHANGED');
+      if (
+        (context.scope.mode === 'DISCUSSION' && resolved.phase !== 'GUIDANCE') ||
+        (context.scope.mode === 'ACTIVITY' &&
+          (resolved.phase !== 'ACTIVITY' || Date.parse(context.scope.deadline) <= wallClock()))
+      )
+        return fail('CONFLICT');
+      const previous = intents.current(board.context.boardId);
+      const ack = intents.execute(command, context, board.version);
+      const current = intents.current(board.context.boardId);
+      if ('data' in ack && previous?.intentId !== current?.intentId) {
+        board.version++;
+        board.sequence++;
+        return {
+          ack,
+          event: {
+            kind: 'INTENT',
+            serverTime: new Date(wallClock()).toISOString(),
+            context: board.context,
+            sequence: board.sequence,
+            version: board.version,
+            intent: current,
+          },
+        };
+      }
+      return { ack };
+    },
+    resolveIntent(
+      input: BoardIntentResolve,
+      context: LiveContext,
+      source: MainBoardSource | undefined,
+    ) {
+      if (!enabled) return { ok: false as const, errorCode: 'DEPENDENCY_UNAVAILABLE' as const };
+      const board = boards.get(keyOf(context.sessionId, context.epoch, context.scope));
+      if (context.scope.type !== 'GROUP' || !sameSessionScope(input.context.scope, context.scope))
+        return { ok: false as const, errorCode: 'FORBIDDEN' as const };
+      if (
+        !source ||
+        !board ||
+        !sameSource(board.context.source, source) ||
+        !sameBoard(board.context, input.context)
+      )
+        return { ok: false as const, errorCode: 'CONFLICT' as const };
+      return intents.resolve(input, context);
+    },
+    sweep() {
+      intents.sweep();
+      for (const board of boards.values()) {
+        for (const [id, { stroke, bytes }] of board.strokes) {
+          if (stroke.expiresAt && Date.parse(stroke.expiresAt) <= wallClock()) {
+            board.strokes.delete(id);
+            board.bytes -= bytes;
+          }
+        }
+      }
     },
     revoke(request: SessionCleanupRequest): SessionCleanupResult {
       const { reason: _reason, ...identity } = request;
       void _reason;
-      if (request.target.type === 'SCOPE' && request.target.scope.type === 'MAIN')
-        boards.delete(keyOf(request.sessionId, request.epoch));
+      intents.revoke(request);
+      if (request.target.type === 'SCOPE') {
+        for (const [key, board] of boards) {
+          if (
+            board.context.sessionId !== request.sessionId ||
+            board.context.epoch !== request.epoch ||
+            !(
+              request.reason === 'SESSION_ENDED' ||
+              sameSessionScope(board.context.scope, request.target.scope)
+            )
+          )
+            continue;
+          intents.retire(
+            board.context,
+            request.reason === 'SESSION_ENDED' ? 'SESSION_ENDED' : 'SCOPE_CLOSED',
+          );
+          boards.delete(key);
+        }
+      }
       return {
         ...identity,
         outcome: { permissionRevoked: true, pendingInvalidated: true, cleanupPending: false },
@@ -253,10 +438,14 @@ export function createMainBoardRuntime({
     },
     setEnabled(next: boolean): void {
       enabled = next;
-      if (!enabled) boards.clear();
+      if (!enabled) {
+        boards.clear();
+        intents.clear();
+      }
     },
     clear(): void {
       boards.clear();
+      intents.clear();
     },
   };
 }
