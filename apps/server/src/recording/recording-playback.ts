@@ -154,7 +154,9 @@ export function createRecordingPlayback(input: {
             throw new UploadError('NOT_FOUND');
           }
           const range = downloadRange(
-            req.method === 'HEAD' ? undefined : req.get('range'),
+            req.method === 'GET' && req.get('If-Range') === undefined
+              ? req.get('Range')
+              : undefined,
             file.byteSize,
           );
           if (!range) {
