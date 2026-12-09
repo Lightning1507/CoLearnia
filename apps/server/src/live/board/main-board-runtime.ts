@@ -94,6 +94,7 @@ export function createMainBoardRuntime({
   if (groupConfig) groupBoardConfigSchema.parse(groupConfig);
   const intents = createFreezeIntents(intentConfig, wallClock);
   let enabled = initiallyEnabled;
+  const captureChecks = { accepted: 0, rejected: 0 };
   const keyOf = (sessionId: string, epoch: string, scope: LiveContext['scope']) =>
     `${sessionId}:${epoch}:${scope.type === 'MAIN' ? 'MAIN' : scope.groupId}`;
 
@@ -127,6 +128,41 @@ export function createMainBoardRuntime({
   });
 
   return {
+    inspectCaptures: () => ({ ...captureChecks }),
+    validateCapture(
+      capture: { board: MainBoardContext; frameId: string | null },
+      resolved: ResolvedBoard,
+    ) {
+      let accepted = false;
+      try {
+        const input = capture.board;
+        const { context, phase, source } = resolved;
+        if (!enabled) throw new Error('DEPENDENCY_UNAVAILABLE');
+        if (!sameSessionScope(input.scope, context.scope)) throw new Error('FORBIDDEN');
+        const board = boards.get(keyOf(context.sessionId, context.epoch, context.scope));
+        if (
+          !board ||
+          board.frameRetiring ||
+          !sameBoard(board.context, input) ||
+          (board.frame?.frameId ?? null) !== capture.frameId
+        )
+          throw new Error('CONFLICT');
+        if (!board.frame && !sameSource(board.context.source, source))
+          throw new Error('SOURCE_CHANGED');
+        if (
+          context.scope.type === 'GROUP' &&
+          (!groupConfig ||
+            (context.scope.mode === 'DISCUSSION' && phase !== 'GUIDANCE') ||
+            (context.scope.mode === 'ACTIVITY' &&
+              (phase !== 'ACTIVITY' || Date.parse(context.scope.deadline) <= wallClock())))
+        )
+          throw new Error('CONFLICT');
+        accepted = true;
+      } finally {
+        const key = accepted ? 'accepted' : 'rejected';
+        captureChecks[key] = Math.min(Number.MAX_SAFE_INTEGER, captureChecks[key] + 1);
+      }
+    },
     // Composition must call this synchronously inside registry.withContext.
     // The supplied source comes from the media runtime, never from the command.
     execute(command: MainBoardCommand, resolved: ResolvedBoard): Result {

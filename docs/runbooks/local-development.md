@@ -89,6 +89,31 @@ Fixture tạo DB ngẫu nhiên và bốn profile tạm: host ở MAIN, Alice/Bob
 
 ## Lệnh kiểm tra
 
+### Chụp board gửi chat — SCRUM-138
+
+Trong cuộc họp có nguồn/FRAME hợp lệ và nét đã commit, mở Chat cuộc họp, chọn
+Everyone hoặc Hộp thư Host rồi bấm “Chụp bảng và gửi tới …”. Browser người nhận
+bấm “Mở ảnh”; kiểm hình nguồn+nét, cùng kích thước intrinsic. Browser nhóm khác
+không được thấy tin/GET ảnh; Host nhận ảnh riêng vẫn không được GET FRAME nhóm.
+Đổi host/nhóm khi upload đang chờ phải bị từ chối, không chuyển ảnh sang đích mới.
+Kết quả chưa xác định: kiểm lịch sử và retry cùng thao tác; không tự chụp lại khi
+chưa biết tin cũ đã commit. Xem [contract/cleanup/diagnostics](../contracts/board-chat-capture.md).
+
+Fixture browser có thể bật `COLEARNIA_BOARD_CHAT=1` trong kịch bản `syncs DISCUSSION`
+hoặc `syncs ACTIVITY` ở trên. Fixture mount upload/bind/download M2 và Mongo test,
+dùng object storage double và source synthetic; không là chứng nhận private R2.
+Ảnh/evidence local tại `test-results/scrum138-board-chat` (không commit).
+Integration upload có barrier Host transfer trong
+`apps/server/test/group-board.integration.ts`, test name `binds fresh board`.
+Chạy các integration native tuần tự vì harness dùng cùng cổng media `40188`.
+
+Trên bucket R2 test được cấp phép, kiểm `pnpm file:preflight` với config M2 hiện
+hành, rồi lặp lại upload/bind/GET/revoke/orphan qua app thực. Không dùng credential
+production hoặc tự áp index/validator vào DB hiện có. Preflight không thay bằng
+chứng browser và test R2 hai chiều. Inspect `files` theo uploadId/conversation
+test để phân biệt STAGED chưa bind, READY có message owner và DELETE_PENDING;
+dùng sweeper M2, không xóa tay shared refs. Không log ảnh/cookie/signed URL.
+
 ```sh
 pnpm check
 pnpm media:smoke

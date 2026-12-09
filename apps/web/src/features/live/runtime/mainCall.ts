@@ -127,6 +127,7 @@ export class MainCall {
     projection: SessionProjection,
     signal: AbortSignal,
     destination?: MeetingChatSendInput['destination'],
+    boardCapture?: MeetingChatSendInput['boardCapture'],
   ) {
     const socket = this.#socket;
     const channelId = this.#state.target?.channelId;
@@ -146,6 +147,7 @@ export class MainCall {
       expectedPolicyRevision: projection.policyRevision,
       scope: scope.type === 'GROUP' ? { type: 'GROUP', groupId: scope.groupId } : { type: 'MAIN' },
       ...(destination && { destination }),
+      ...(boardCapture && { boardCapture }),
     };
     return createTextAttachmentApi(
       import.meta.env.VITE_API_BASE_URL ?? '/api/v1',

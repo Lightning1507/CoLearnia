@@ -6,6 +6,7 @@ import { sessionScopeRefSchema } from './session.js';
 import { textMessageSendBodySchema } from './text-messaging.js';
 import { sessionParticipantIdSchema } from './session.js';
 import { workspaceDocumentIdSchema } from './workspace.js';
+import { mainBoardContextSchema } from './main-board.js';
 
 export const meetingChatContextSchema = liveContextRequestSchema.omit({ auth: true }).extend({
   requestId: requestIdSchema,
@@ -41,20 +42,28 @@ export const meetingChatDestinationSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('HOST_REPLY'), conversationId: workspaceDocumentIdSchema }),
 ]);
 
+export const meetingBoardCaptureSchema = z.strictObject({
+  board: mainBoardContextSchema,
+  frameId: z.uuid().nullable(),
+});
+
 export const meetingChatSendInputSchema = meetingChatContextSchema
   .extend({
     clientMessageId: textMessageSendBodySchema.shape.clientMessageId,
     text: meetingChatMessageSchema.shape.text,
     imageId: workspaceDocumentIdSchema.optional(),
+    boardCapture: meetingBoardCaptureSchema.optional(),
     destination: meetingChatDestinationSchema,
   })
-  .refine((value) => Boolean(value.text || value.imageId));
+  .refine((value) => Boolean(value.text || value.imageId))
+  .refine((value) => !value.boardCapture || Boolean(value.imageId));
 
 export const meetingChatFileContextSchema = meetingChatContextSchema
   .omit({ requestId: true })
   .extend({
     socketId: z.string().min(1).max(128),
     destination: meetingChatDestinationSchema.optional(),
+    boardCapture: meetingBoardCaptureSchema.optional(),
   });
 export type MeetingChatFileContext = z.infer<typeof meetingChatFileContextSchema>;
 

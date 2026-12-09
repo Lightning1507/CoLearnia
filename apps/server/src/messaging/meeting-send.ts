@@ -23,6 +23,8 @@ import { UploadError } from '../files/upload-error.js';
 import { CoordinationError } from '../lib/operation-coordinator.js';
 import type { createMainJoinRegistry } from '../live/session-manager/main-join-registry.js';
 import type { createMeetingChatAdmission } from './meeting-chat-admission.js';
+import type { SessionPolicyInput } from '../live/policy/session-policy.js';
+import type { HeldShareLease } from '../live/session-manager/share-lease.js';
 import {
   meetingPrivatePair,
   meetingIncomingMessage,
@@ -285,6 +287,12 @@ export function createMeetingSend(options: {
   withContext: Registry['withContext'];
   bindImage?: MeetingImageBinder;
   admit: ReturnType<typeof createMeetingChatAdmission>;
+  validateCapture?(
+    context: LiveContext,
+    input: MeetingChatSendInput,
+    policy: SessionPolicyInput,
+    share: HeldShareLease,
+  ): void;
   recipients: Registry['meetingChatRecipients'];
   publish(
     socketId: string,
@@ -320,7 +328,7 @@ export function createMeetingSend(options: {
         .withContext(
           socket.id,
           input,
-          async (current) => {
+          async (current, _, policy, share) => {
             if (!current.ok) throw new SendDenied(current.errorCode);
             const { context } = current;
             if (
@@ -329,6 +337,11 @@ export function createMeetingSend(options: {
               !sameSessionScope(context.scope, input.scope)
             )
               throw new SendDenied('CONFLICT');
+            if (input.boardCapture) {
+              if (!policy || !share || !options.validateCapture)
+                throw new SendDenied('DEPENDENCY_UNAVAILABLE');
+              options.validateCapture(context, input, policy, share);
+            }
             const { message, inserted, privateUsers } = await persist(
               options.database,
               context,

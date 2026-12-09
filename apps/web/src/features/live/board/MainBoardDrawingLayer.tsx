@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { mainBoardLimits } from '@colearnia/contracts';
 import type { MainBoardSource, SessionProjection } from '@colearnia/contracts';
@@ -10,6 +10,8 @@ import { boardTime } from './boardClock';
 import { containVideoRect } from '../room/stageVideoContentRect';
 import { captureBoardFrame } from './captureBoardFrame';
 import type { BoardFrameCaptureLimits } from './captureBoardFrame';
+import { BoardCaptureContext } from './boardCaptureContext';
+import { captureBoardImage } from './captureBoardImage';
 
 export type MainBoardView = {
   transport: MainBoardTransport;
@@ -45,6 +47,65 @@ export function MainBoardDrawingLayer({
     [video, stream],
   );
   const { state, actions } = useMainBoard(transport, source, projection, canDraw, capture);
+  const bridge = useContext(BoardCaptureContext);
+  const frozenImage = useRef<HTMLImageElement>(null);
+  const latestCapture = useRef({ state, source, projection, stream });
+  useLayoutEffect(() => {
+    latestCapture.current = { state, source, projection, stream };
+  });
+  useLayoutEffect(() => {
+    if (!bridge) return;
+    return bridge.register(async (signal) => {
+      const initial = latestCapture.current;
+      const snapshot = initial.state.snapshot;
+      const element = snapshot?.frame ? frozenImage.current : video?.current;
+      if (!snapshot || !element || initial.state.busy) throw new Error('VIDEO_NOT_READY');
+      const identity = (value: typeof initial) =>
+        JSON.stringify([
+          value.projection.sessionId,
+          value.projection.epoch,
+          value.projection.policyRevision,
+          value.projection.viewer,
+          value.projection.hostParticipantId,
+          value.state.snapshot?.context,
+          value.state.snapshot?.frame?.frameId,
+          ...(value.state.snapshot?.frame ? [] : [value.source]),
+        ]);
+      const key = identity(initial);
+      const isCurrent = () =>
+        identity(latestCapture.current) === key &&
+        Boolean(latestCapture.current.projection.permissions.readBoard) &&
+        (snapshot.frame
+          ? frozenImage.current === element
+          : video?.current === element &&
+            element instanceof HTMLVideoElement &&
+            element.srcObject === initial.stream &&
+            latestCapture.current.stream === initial.stream);
+      const frame = snapshot.frame;
+      const width = frame?.width ?? (element as HTMLVideoElement).videoWidth;
+      const height = frame?.height ?? (element as HTMLVideoElement).videoHeight;
+      const strokes = snapshot.strokes.filter(
+        (stroke) =>
+          !stroke.expiresAt ||
+          (initial.state.clock &&
+            Date.parse(stroke.expiresAt) > boardTime(initial.state.clock, performance.now())),
+      );
+      const blob = await captureBoardImage({
+        source: element,
+        width,
+        height,
+        strokes,
+        signal,
+        isCurrent,
+      });
+      return {
+        file: new File([blob], 'board.png', { type: blob.type }),
+        board: snapshot.context,
+        frameId: frame?.frameId ?? null,
+        isCurrent,
+      };
+    });
+  }, [bridge, video]);
   const root = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const frame = state.snapshot?.frame;
@@ -136,18 +197,23 @@ export function MainBoardDrawingLayer({
         }
       }}
     >
-      {frozen && state.frameUrl && contentRect && (
+      {frozen && state.frameUrl && (
         <img
+          ref={frozenImage}
           alt="Hình đã tạm dừng của nhóm"
           src={state.frameUrl}
           className="absolute z-0"
           draggable={false}
-          style={{
-            left: contentRect.x,
-            top: contentRect.y,
-            width: contentRect.width,
-            height: contentRect.height,
-          }}
+          style={
+            contentRect
+              ? {
+                  left: contentRect.x,
+                  top: contentRect.y,
+                  width: contentRect.width,
+                  height: contentRect.height,
+                }
+              : { width: 0, height: 0 }
+          }
         />
       )}
       {!displayReady && (
@@ -217,7 +283,8 @@ export function MainBoardDrawingLayer({
             type="button"
             disabled={
               !(frozen
-                ? frame?.ownerParticipantId === projection.viewer.participantId
+                ? frame?.ownerParticipantId === projection.viewer.participantId ||
+                  projection.viewer.role === 'HOST'
                 : canClear) ||
               !state.snapshot?.strokes.length ||
               state.busy
