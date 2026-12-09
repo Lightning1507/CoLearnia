@@ -3,7 +3,7 @@ import sharp from 'sharp';
 import { createFrameFixtureStorage } from './board-frame-fixture.js';
 import { createSessionBootstrap } from '../src/live/session-manager/session-bootstrap.js';
 import { createStaleSessionArtifactReconciler } from '../src/files/stale-session-artifacts.js';
-import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import {
   boardIntentAckSchema,
   mainBoardAckSchema,
@@ -36,11 +36,15 @@ function data<T extends { data: unknown } | { error: { code: string } }>(ack: T)
   if ('error' in ack) throw new Error(ack.error.code);
   return ack.data as Extract<T, { data: unknown }>['data'];
 }
-async function fixture(boardFrames?: NonNullable<Parameters<typeof setup>[0]>['boardFrames']) {
+async function fixture(
+  boardFrames?: NonNullable<Parameters<typeof setup>[0]>['boardFrames'],
+  now?: () => number,
+) {
   const f = await setup({
     productionRuntime: true,
     boardConfig: { liveStrokeTtlMs: 30_000, intentTtlMs: 5000 },
     ...(boardFrames && { boardFrames }),
+    ...(now && { now }),
   });
   async function enter(account: typeof f.host) {
     const socket = await f.connect(account, { sessionProjectionVersion: 2 });
@@ -522,12 +526,262 @@ it('uses only the current ACTIVITY share and authorizes host help and source-own
 
 // Mongo/auth/Socket.IO/native composition are real. Object I/O is an explicit
 // test double; this is not evidence for private R2 or a decoded browser frame.
-async function frameFixture() {
+async function frameFixture(now?: () => number) {
   const storage = await createFrameFixtureStorage();
   registerDisposer(storage.dispose);
-  const f = await fixture(storage.options);
+  const f = await fixture(storage.options, now);
   return { f, ...storage };
 }
+
+// source-s2-m5-05: use the mounted M4 start and M2 FRAME API, not direct board grants.
+async function startActivities(s: Awaited<ReturnType<typeof fixture>>) {
+  const { expectedPolicyRevision: _revision, ...read } = await s.host.control();
+  void _revision;
+  const previous = data(
+    activityDraftAckSchema.parse(
+      await s.host.send('activity.draft.get', {
+        ...read,
+        payload: {},
+      }),
+    ),
+  ).result.draft;
+  const draft = data(
+    activityDraftAckSchema.parse(
+      await s.host.send('activity.draft.save', {
+        ...(await s.host.control()),
+        payload: {
+          draftId: previous?.draftId ?? null,
+          expectedDraftRevision: previous?.draftRevision ?? null,
+          durationMinutes: 1,
+          assignment: {
+            mode: 'MANUAL',
+            groups: [
+              { name: 'A', participantIds: [s.a.participantId, s.b.participantId] },
+              { name: 'B', participantIds: [s.c.participantId, s.d.participantId] },
+            ],
+          },
+        },
+      }),
+    ),
+  ).result.draft!;
+  const started = data(
+    activityLifecycleAckSchema.parse(
+      await s.host.send('activity.start', {
+        ...(await s.host.control()),
+        payload: { draftId: draft.draftId, draftRevision: draft.draftRevision },
+      }),
+    ),
+  );
+  expect(started.status).toBe('completed');
+  return started.result.round;
+}
+
+async function stageActivityFrame(
+  s: Awaited<ReturnType<typeof fixture>>,
+  actor: Awaited<ReturnType<typeof fixture>>['a'],
+  source: MainBoardSource,
+) {
+  const initial = await s.snapshot(actor, source);
+  const begun = data(
+    boardIntentAckSchema.parse(
+      await actor.send('board.freeze.command', {
+        ...(await actor.stamp()),
+        kind: 'BEGIN',
+        payload: { board: initial.context, baseVersion: initial.version },
+      }),
+    ),
+  );
+  if (begun.kind !== 'BEGIN') throw new Error('Intent required');
+  const request = {
+    ...(await actor.stamp()),
+    socketId: actor.socket.id!,
+    payload: { board: initial.context },
+  };
+  const api = '/api/v1/live-sessions/board/frames';
+  const post = (route: string, body: object) =>
+    s.f.http
+      .post(api + route)
+      .set('Origin', origin)
+      .set('Cookie', actor.account.cookie)
+      .set('X-CSRF-Token', actor.account.data.csrfToken)
+      .send(body);
+  const prepared = await post('/prepare', { ...request, intent: begun.intent }).expect(200);
+  const fileId = prepared.body.data.fileId as string;
+  const png = await sharp({ create: { width: 16, height: 9, channels: 3, background: '#234567' } })
+    .png()
+    .toBuffer();
+  await s.f.http
+    .put(`${api}/${fileId}`)
+    .set('Origin', origin)
+    .set('Cookie', actor.account.cookie)
+    .set('X-CSRF-Token', actor.account.data.csrfToken)
+    .set('X-Board-Context', JSON.stringify(request))
+    .set('X-Upload-Bytes', String(png.length))
+    .set('X-Upload-Sha256', createHash('sha256').update(png).digest('hex'))
+    .attach('file', png, { filename: 'frame.png', contentType: 'image/png' })
+    .expect(200);
+  const commit = {
+    ...request,
+    fileId,
+    intentId: begun.intent.intentId,
+    baseVersion: initial.version + 1,
+  };
+  const get = async (viewer: typeof actor) =>
+    s.f.http
+      .get(`${api}/${fileId}/content`)
+      .set('Cookie', viewer.account.cookie)
+      .set(
+        'X-Board-Context',
+        JSON.stringify({ ...request, ...(await viewer.stamp()), socketId: viewer.socket.id! }),
+      );
+  return { request, fileId, commit, post, get };
+}
+
+it('isolates simultaneous ACTIVITY frames, host help, self-return/rejoin and source-free resume through real APIs', async () => {
+  const { f: s } = await frameFixture();
+  const round = await startActivities(s);
+  const sourceA = await s.share(s.a),
+    sourceB = await s.share(s.c);
+  const [a, b] = await Promise.all([
+    stageActivityFrame(s, s.a, sourceA),
+    stageActivityFrame(s, s.c, sourceB),
+  ]);
+  const [frozenA, frozenB] = await Promise.all([
+    a.post('/commit', a.commit).expect(200),
+    b.post('/commit', b.commit).expect(200),
+  ]);
+  expect(frozenA.body.data.frame.frameId).not.toBe(frozenB.body.data.frame.frameId);
+  expect((await s.snapshot(s.b, sourceA)).frame?.fileId).toBe(a.fileId);
+  expect((await s.snapshot(s.d, sourceB)).frame?.fileId).toBe(b.fileId);
+  const outsider: unknown[] = [];
+  s.c.socket.on('board.main.changed', (packet) => outsider.push(packet));
+  const snap = await s.snapshot(s.b, sourceA);
+  expect(
+    await s.b.send('board.main.command', {
+      ...(await s.b.stamp()),
+      kind: 'COMMIT',
+      payload: { board: snap.context, baseVersion: snap.version, stroke: brush },
+    }),
+  ).toMatchObject({ data: { event: { stroke: { frameId: snap.frame!.frameId } } } });
+  expect((await s.snapshot(s.d, sourceB)).strokes).toEqual([]);
+  expect(outsider).toEqual([]);
+  expect((await a.get(s.b)).status).toBe(200);
+  expect((await a.get(s.c)).status).toBe(409);
+  expect((await a.get(s.host)).status).toBe(403);
+  expect(
+    await s.c.send('board.freeze.command', {
+      ...(await s.c.stamp()),
+      kind: 'BEGIN',
+      payload: { board: a.request.payload.board, baseVersion: 2 },
+    }),
+  ).toMatchObject({ error: { code: 'FORBIDDEN' } });
+  expect(
+    (await a.post('/commit', { ...a.commit, ...(await s.c.stamp()), socketId: s.c.socket.id! }))
+      .status,
+  ).toBe(403);
+  for (const [frame, actor] of [
+    [a, s.a],
+    [b, s.c],
+  ] as const) {
+    const scope = (await actor.context()).scope;
+    if (scope.type !== 'GROUP') throw new Error('Group expected');
+    expect(
+      await s.host.send('host.help.enter', {
+        ...(await s.host.control()),
+        payload: { groupId: scope.groupId },
+      }),
+    ).toMatchObject({ data: { status: 'completed' } });
+    expect((await frame.get(s.host)).status).toBe(200);
+    if (frame === b) expect((await a.get(s.host)).status).toBe(409);
+  }
+  await s.host.send('host.help.leave', { ...(await s.host.control()), payload: {} });
+  expect((await b.get(s.host)).status).toBe(403);
+  const scopeA = (await s.a.context()).scope;
+  if (scopeA.type !== 'GROUP') throw new Error('Group expected');
+  expect(
+    await s.a.send('activity.leave', {
+      ...(await s.a.control()),
+      payload: { roundId: round.roundId, groupId: scopeA.groupId },
+    }),
+  ).toMatchObject({ data: { status: 'completed' } });
+  expect((await a.get(s.a)).status).toBe(403);
+  const retained = await s.snapshot(s.b, sourceA);
+  expect(retained.frame?.fileId).toBe(a.fileId);
+  expect(
+    await s.a.send('activity.join', {
+      ...(await s.a.control()),
+      payload: { roundId: round.roundId, groupId: scopeA.groupId },
+    }),
+  ).toMatchObject({ data: { status: 'completed' } });
+  expect((await a.get(s.a)).status).toBe(200);
+  // Leaving the source owner closed A's SCREEN, but must preserve its FROZEN context.
+  const resume = {
+    ...a.request,
+    ...(await s.b.stamp()),
+    socketId: s.b.socket.id!,
+    frameId: retained.frame!.frameId,
+    baseVersion: retained.version,
+  };
+  await s.f.http
+    .post('/api/v1/live-sessions/board/frames/resume')
+    .set('Origin', origin)
+    .set('Cookie', s.b.account.cookie)
+    .set('X-CSRF-Token', s.b.account.data.csrfToken)
+    .send(resume)
+    .expect(200);
+  expect(
+    await s.b.send('board.main.command', {
+      ...(await s.b.stamp()),
+      kind: 'SNAPSHOT',
+      payload: {
+        scope: scopeA.type === 'GROUP' ? { type: 'GROUP', groupId: scopeA.groupId } : scopeA,
+        source: sourceA,
+      },
+    }),
+  ).toMatchObject({ error: { code: 'SOURCE_CHANGED' } });
+  expect((await s.snapshot(s.d, sourceB)).frame?.fileId).toBe(b.fileId);
+}, 60_000);
+
+it('expires ACTIVITY through M4, rejects a staged commit and keeps replacement-round frames through old cleanup', async () => {
+  let time = Date.now();
+  const { f: s } = await frameFixture(() => time);
+  const round = await startActivities(s);
+  const source = await s.share(s.a);
+  const staged = await stageActivityFrame(s, s.a, source);
+  const otherSource = await s.share(s.c);
+  const published = await stageActivityFrame(s, s.c, otherSource);
+  await published.post('/commit', published.commit).expect(200);
+  const oldScope = (await s.a.context()).scope;
+  let returned = false;
+  s.host.socket.on('session.changed', (event: { projection?: { phase?: string } }) => {
+    if (event.projection?.phase === 'GUIDANCE') returned = true;
+  });
+  time = Date.parse(round.deadline);
+  await s.f.registry.sweepExpired();
+  expect((await staged.post('/commit', staged.commit)).status).toBe(409);
+  await vi.waitFor(() => expect(returned).toBe(true), { timeout: 6000 });
+  expect((await published.get(s.d)).status).toBe(403);
+  expect((await s.a.context()).scope).toEqual({ type: 'MAIN' });
+  expect(
+    await s.a.send('activity.join', {
+      ...(await s.a.control()),
+      payload: {
+        roundId: round.roundId,
+        groupId: oldScope.type === 'GROUP' ? oldScope.groupId : randomUUID(),
+      },
+    }),
+  ).toMatchObject({ error: { code: 'CONFLICT' } });
+  const replacement = await startActivities(s);
+  expect(replacement.roundId).not.toBe(round.roundId);
+  const freshSource = await s.share(s.a);
+  const fresh = await stageActivityFrame(s, s.a, freshSource);
+  await fresh.post('/commit', fresh.commit).expect(200);
+  await s.f.registry.sweepExpired();
+  await s.f.frames!.sweep();
+  expect((await s.snapshot(s.a, freshSource)).frame?.fileId).toBe(fresh.fileId);
+  expect((await fresh.get(s.b)).status).toBe(200);
+  expect((await s.f.frames!.row(staged.fileId)).state).toBe('DELETE_PENDING');
+}, 60_000);
 
 it('rejects non-PNG and oversize dimensions before a FRAME object can be published', async () => {
   const {
@@ -590,87 +844,105 @@ it('rejects non-PNG and oversize dimensions before a FRAME object can be publish
   }
 }, 60_000);
 
-it('cold-invalidates a durable FRAME allocation before reopening admission and keeps an unrelated canary', async () => {
-  const {
-    f: { f, host, a, b, share, snapshot },
-  } = await frameFixture();
-  await group(a, [a, b]);
-  const source = await share(host);
-  const initial = await snapshot(a, source);
-  const begun = data(
-    boardIntentAckSchema.parse(
-      await a.send('board.freeze.command', {
-        ...(await a.stamp()),
-        kind: 'BEGIN',
-        payload: { board: initial.context, baseVersion: initial.version },
-      }),
-    ),
-  );
-  if (begun.kind !== 'BEGIN') throw new Error('Intent required');
-  const request = {
-    ...(await a.stamp()),
-    socketId: a.socket.id!,
-    payload: { board: initial.context },
-  };
-  const api = '/api/v1/live-sessions/board/frames';
-  const prepared = await f.http
-    .post(api + '/prepare')
-    .set('Origin', origin)
-    .set('Cookie', a.account.cookie)
-    .set('X-CSRF-Token', a.account.data.csrfToken)
-    .send({ ...request, intent: begun.intent })
-    .expect(200);
-  const fileId = prepared.body.data.fileId as string;
-  const png = await sharp({ create: { width: 16, height: 9, channels: 3, background: '#123456' } })
-    .png()
-    .toBuffer();
-  await f.http
-    .put(`${api}/${fileId}`)
-    .set('Origin', origin)
-    .set('Cookie', a.account.cookie)
-    .set('X-CSRF-Token', a.account.data.csrfToken)
-    .set('X-Board-Context', JSON.stringify(request))
-    .set('X-Upload-Bytes', String(png.length))
-    .set('X-Upload-Sha256', createHash('sha256').update(png).digest('hex'))
-    .attach('file', png, { filename: 'frame.png', contentType: 'image/png' })
-    .expect(200);
-  const beforeCrash = await snapshot(a, source);
-  await f.http
-    .post(api + '/commit')
-    .set('Origin', origin)
-    .set('Cookie', a.account.cookie)
-    .set('X-CSRF-Token', a.account.data.csrfToken)
-    .send({ ...request, fileId, intentId: begun.intent.intentId, baseVersion: beforeCrash.version })
-    .expect(200);
-  const allocated = await f.frames!.row(fileId);
-  const files = database.connection.db!.collection('files');
-  const canary = await files.insertOne({ purpose: 'ATTACHMENT', canary: randomUUID() });
-  // Simulates loss of admission/RAM. This is a provider/bootstrap integration,
-  // not an OS process kill or an R2 crash-recovery acceptance claim.
-  f.setRuntimeReady(false);
-  const bootstrap = createSessionBootstrap(database, {
-    isOffline: () => true,
-    prepareStaleSession: createStaleSessionArtifactReconciler(database),
-  });
-  expect(bootstrap.isReady()).toBe(false);
-  await bootstrap.run();
-  expect(bootstrap.isReady()).toBe(true);
-  expect(await files.findOne({ _id: allocated._id })).toMatchObject({
-    purpose: 'FRAME',
-    state: 'DELETE_PENDING',
-  });
-  expect(await f.frames!.port.bind(allocated.boardFrame.bind!)).toMatchObject({
-    status: 'rejected',
-  });
-  await f.http
-    .get(`${api}/${fileId}/content`)
-    .set('Cookie', a.account.cookie)
-    .set('X-Board-Context', JSON.stringify(request))
-    .expect(503);
-  await f.frames!.sweep();
-  expect(await files.findOne({ _id: allocated._id })).toBeNull();
-  expect(await files.findOne({ _id: canary.insertedId })).toBeTruthy();
-}, 60_000);
+it.each(['DISCUSSION', 'ACTIVITY'] as const)(
+  'cold-invalidates a durable %s FRAME allocation before reopening admission and keeps an unrelated canary',
+  async (mode) => {
+    const { f: scenario } = await frameFixture();
+    const { f, host, a, b, share, snapshot } = scenario;
+    if (mode === 'ACTIVITY') await startActivities(scenario);
+    else await group(a, [a, b]);
+    const source = await share(mode === 'ACTIVITY' ? a : host);
+    const initial = await snapshot(a, source);
+    const begun = data(
+      boardIntentAckSchema.parse(
+        await a.send('board.freeze.command', {
+          ...(await a.stamp()),
+          kind: 'BEGIN',
+          payload: { board: initial.context, baseVersion: initial.version },
+        }),
+      ),
+    );
+    if (begun.kind !== 'BEGIN') throw new Error('Intent required');
+    const request = {
+      ...(await a.stamp()),
+      socketId: a.socket.id!,
+      payload: { board: initial.context },
+    };
+    const api = '/api/v1/live-sessions/board/frames';
+    const prepared = await f.http
+      .post(api + '/prepare')
+      .set('Origin', origin)
+      .set('Cookie', a.account.cookie)
+      .set('X-CSRF-Token', a.account.data.csrfToken)
+      .send({ ...request, intent: begun.intent })
+      .expect(200);
+    const fileId = prepared.body.data.fileId as string;
+    const png = await sharp({
+      create: { width: 16, height: 9, channels: 3, background: '#123456' },
+    })
+      .png()
+      .toBuffer();
+    await f.http
+      .put(`${api}/${fileId}`)
+      .set('Origin', origin)
+      .set('Cookie', a.account.cookie)
+      .set('X-CSRF-Token', a.account.data.csrfToken)
+      .set('X-Board-Context', JSON.stringify(request))
+      .set('X-Upload-Bytes', String(png.length))
+      .set('X-Upload-Sha256', createHash('sha256').update(png).digest('hex'))
+      .attach('file', png, { filename: 'frame.png', contentType: 'image/png' })
+      .expect(200);
+    const beforeCrash = await snapshot(a, source);
+    await f.http
+      .post(api + '/commit')
+      .set('Origin', origin)
+      .set('Cookie', a.account.cookie)
+      .set('X-CSRF-Token', a.account.data.csrfToken)
+      .send({
+        ...request,
+        fileId,
+        intentId: begun.intent.intentId,
+        baseVersion: beforeCrash.version,
+      })
+      .expect(200);
+    const allocated = await f.frames!.row(fileId);
+    const files = database.connection.db!.collection('files');
+    const canary = await files.insertOne({ purpose: 'ATTACHMENT', canary: randomUUID() });
+    // Simulates loss of admission/RAM. This is a provider/bootstrap integration,
+    // not an OS process kill or an R2 crash-recovery acceptance claim.
+    f.setRuntimeReady(false);
+    const bootstrap = createSessionBootstrap(database, {
+      isOffline: () => true,
+      prepareStaleSession: createStaleSessionArtifactReconciler(database),
+    });
+    expect(bootstrap.isReady()).toBe(false);
+    await bootstrap.run();
+    expect(bootstrap.isReady()).toBe(true);
+    expect(await files.findOne({ _id: allocated._id })).toMatchObject({
+      purpose: 'FRAME',
+      state: 'DELETE_PENDING',
+    });
+    expect(await f.frames!.port.bind(allocated.boardFrame.bind!)).toMatchObject({
+      status: 'rejected',
+    });
+    await f.http
+      .get(`${api}/${fileId}/content`)
+      .set('Cookie', a.account.cookie)
+      .set('X-Board-Context', JSON.stringify(request))
+      .expect(503);
+    // The production maintenance sweep may already own the bounded cleanup pass.
+    // Observe its completed deletion rather than treating a coalesced call as an ACK.
+    await vi.waitFor(
+      async () => {
+        await f.frames!.sweep();
+        expect(await files.findOne({ _id: allocated._id })).toBeNull();
+      },
+      { timeout: 5000 },
+    );
+    expect(await files.findOne({ _id: canary.insertedId })).toBeTruthy();
+  },
+  60_000,
+);
 
 it('freezes a real PNG through the mounted FRAME API, shares it after owner leave and resumes without a source', async () => {
   const {

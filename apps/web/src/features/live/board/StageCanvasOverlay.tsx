@@ -10,10 +10,12 @@ export function StageCanvasOverlay({
   video,
   stream,
   board,
+  onFrozenChange,
 }: {
   video: RefObject<HTMLVideoElement | null>;
   stream: MediaStream | undefined;
   board?: MainBoardView | undefined;
+  onFrozenChange?: ((frozen: boolean) => void) | undefined;
 }) {
   const [rect, setRect] = useState<StageVideoContentRect | null>(null);
   const [readyStream, setReadyStream] = useState<MediaStream>();
@@ -59,7 +61,14 @@ export function StageCanvasOverlay({
   const ready = Boolean(stream && readyStream === stream);
   if (board)
     return (
-      <MainBoardDrawingLayer rect={rect} ready={ready} video={video} stream={stream} {...board} />
+      <MainBoardDrawingLayer
+        rect={rect}
+        ready={ready}
+        video={video}
+        stream={stream}
+        onFrozenChange={onFrozenChange}
+        {...board}
+      />
     );
 
   return ready ? (

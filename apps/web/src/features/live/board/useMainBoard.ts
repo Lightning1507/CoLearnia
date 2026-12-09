@@ -84,6 +84,9 @@ export function useMainBoard(
       ? []
       : [sourceId, sourceGeneration, sourceRevision, sourceScopeKey]),
     boardScopeKey,
+    projection.viewer.scope.type === 'GROUP' && projection.viewer.scope.mode === 'ACTIVITY'
+      ? projection.viewer.scope.roundId
+      : null,
     canDraw,
   ]);
   const [state, setState] = useState<State>({});

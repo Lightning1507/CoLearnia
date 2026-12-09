@@ -140,11 +140,34 @@ function reserved(
   return ack.data.intent;
 }
 
-describe('DISCUSSION published frame lifecycle', () => {
+describe.each(['DISCUSSION', 'ACTIVITY'] as const)('%s published frame lifecycle', (mode) => {
+  const actor: LiveContext = {
+    ...other,
+    participantId: '7'.repeat(24),
+    scope:
+      mode === 'DISCUSSION'
+        ? { type: 'GROUP', groupId: groupA, mode }
+        : {
+            type: 'GROUP',
+            groupId: groupA,
+            mode,
+            roundId: randomUUID(),
+            deadline: '2026-12-07T10:01:00Z',
+          },
+  };
+  const source: MainBoardSource = {
+    sourceId: randomUUID(),
+    sourceGeneration: 1,
+    sourceRevision: 1,
+    scope: mode === 'DISCUSSION' ? { type: 'MAIN' } : { type: 'GROUP', groupId: groupA },
+  };
+  const otherMember = { ...actor, participantId: other.participantId };
   function frozen() {
     const f = fixture();
-    const snapshot = f.snapshot();
-    const intent = reserved(f.runtime.executeIntent(f.begin(snapshot.context), f.resolved()).ack);
+    const snapshot = f.snapshot(actor, source);
+    const intent = reserved(
+      f.runtime.executeIntent(f.begin(snapshot.context, actor), f.resolved(actor, source)).ack,
+    );
     const frame = {
       fileId: 'a'.repeat(24),
       frameId: randomUUID(),
@@ -155,14 +178,22 @@ describe('DISCUSSION published frame lifecycle', () => {
       mimeType: 'image/png' as const,
     };
     const request = {
-      ...stamp(),
+      ...stamp(actor),
       socketId: 'actor',
       payload: { board: intent.context },
       fileId: frame.fileId,
       intentId: intent.intentId,
       baseVersion: 1,
     };
-    return { ...f, intent, frame, request };
+    return {
+      ...f,
+      intent,
+      frame,
+      request,
+      snapshot: (context = actor, screen = source) => f.snapshot(context, screen),
+      resolved: (context = actor, screen: MainBoardSource | undefined = source) =>
+        f.resolved(context, screen),
+    };
   }
   it('rejects a source race and revoked owner between begin and publication', () => {
     const f = frozen();
@@ -173,10 +204,62 @@ describe('DISCUSSION published frame lifecycle', () => {
         f.frame,
       ),
     ).toThrow('SOURCE_CHANGED');
-    f.runtime.revoke(cleanup());
+    f.runtime.revoke(cleanup(actor));
     expect(() => f.runtime.publishFrame(f.request, f.resolved(), f.frame)).toThrow('CONFLICT');
     expect(f.snapshot().frame).toBeNull();
   });
+  it.runIf(mode === 'ACTIVITY')(
+    'rechecks the deadline at publication, reads and resume, even before cleanup',
+    () => {
+      const pending = frozen();
+      pending.advance(60_000);
+      expect(() =>
+        pending.runtime.publishFrame(pending.request, pending.resolved(), pending.frame),
+      ).toThrow('CONFLICT');
+      const published = frozen();
+      published.runtime.publishFrame(published.request, published.resolved(), published.frame);
+      published.advance(60_000);
+      expect(() =>
+        published.runtime.validateFrame(published.request, published.resolved()),
+      ).toThrow('CONFLICT');
+      expect(() =>
+        published.runtime.resumeFrame(
+          {
+            ...published.request,
+            frameId: published.frame.frameId,
+            baseVersion: 2,
+          },
+          published.resolved(),
+        ),
+      ).toThrow('CONFLICT');
+    },
+  );
+  it.runIf(mode === 'ACTIVITY')(
+    'denies a different group and non-active phases on the frame boundary',
+    () => {
+      const f = frozen();
+      expect(() =>
+        f.runtime.validateFrame(
+          f.request,
+          f.resolved({
+            ...actor,
+            scope: {
+              ...actor.scope,
+              type: 'GROUP',
+              groupId: groupB,
+              mode: 'ACTIVITY',
+              roundId: randomUUID(),
+              deadline: '2026-12-07T10:01:00Z',
+            },
+          }),
+        ),
+      ).toThrow('CONFLICT');
+      for (const phase of ['GUIDANCE', 'ACTIVITY_STARTING', 'ACTIVITY_ENDING'] as const)
+        expect(() =>
+          f.runtime.publishFrame(f.request, { ...f.resolved(), phase }, f.frame),
+        ).toThrow('CONFLICT');
+    },
+  );
   it('keeps published frame/strokes through source changes and one member leaving', () => {
     const f = frozen();
     const first = f.runtime.publishFrame(f.request, f.resolved(), f.frame);
@@ -184,7 +267,7 @@ describe('DISCUSSION published frame lifecycle', () => {
     const snapshot = f.snapshot();
     const ink = f.runtime.execute(
       {
-        ...stamp(other),
+        ...stamp(otherMember),
         kind: 'COMMIT',
         payload: {
           board: snapshot.context,
@@ -192,7 +275,7 @@ describe('DISCUSSION published frame lifecycle', () => {
           stroke: brush,
         },
       },
-      f.resolved(other),
+      f.resolved(otherMember),
     );
     expect(ink.event).toMatchObject({
       stroke: { frameId: f.frame.frameId, authorId: other.participantId },
@@ -201,14 +284,14 @@ describe('DISCUSSION published frame lifecycle', () => {
     expect(ink.event.stroke.expiresAt).toBeUndefined();
     f.runtime.endSource(actor.sessionId, actor.epoch, source);
     f.runtime.sourceChanged(actor.sessionId, actor.epoch, { ...source, sourceRevision: 2 });
-    f.runtime.revoke(cleanup());
+    f.runtime.revoke(cleanup(actor));
     f.advance(3000);
-    const retained = f.snapshot(other);
+    const retained = f.snapshot(otherMember);
     expect(retained.frame).toEqual(f.frame);
     expect(retained.strokes).toHaveLength(1);
-    const noSource = { ...f.resolved(other), source: undefined };
+    const noSource = { ...f.resolved(otherMember), source: undefined };
     const resume = {
-      ...stamp(other),
+      ...stamp(otherMember),
       socketId: 'other',
       payload: { board: f.intent.context },
       frameId: f.frame.frameId,
@@ -226,20 +309,20 @@ describe('DISCUSSION published frame lifecycle', () => {
     expect(
       f.runtime.execute(
         {
-          ...stamp(other),
+          ...stamp(otherMember),
           kind: 'CLEAR',
           payload: {
             board: f.intent.context,
             baseVersion: 2,
           },
         },
-        { ...f.resolved(other), sourceOwnerId: other.participantId },
+        { ...f.resolved(otherMember), sourceOwnerId: other.participantId },
       ).ack,
     ).toMatchObject({ error: { code: 'FORBIDDEN' } });
     expect(
       f.runtime.execute(
         {
-          ...stamp(),
+          ...stamp(actor),
           kind: 'COMMIT',
           payload: {
             board: f.intent.context,
@@ -253,14 +336,14 @@ describe('DISCUSSION published frame lifecycle', () => {
     expect(
       f.runtime.execute(
         {
-          ...stamp(other),
+          ...stamp(otherMember),
           kind: 'UNDO',
           payload: {
             board: f.intent.context,
             baseVersion: 3,
           },
         },
-        f.resolved(other),
+        f.resolved(otherMember),
       ).ack,
     ).toMatchObject({ error: { code: 'CONFLICT' } });
   });
@@ -268,7 +351,7 @@ describe('DISCUSSION published frame lifecycle', () => {
     const f = frozen();
     f.runtime.publishFrame(f.request, f.resolved(), f.frame);
     const resume = {
-      ...stamp(),
+      ...stamp(actor),
       socketId: 'actor',
       payload: { board: f.intent.context },
       frameId: f.frame.frameId,
@@ -278,7 +361,7 @@ describe('DISCUSSION published frame lifecycle', () => {
     expect(
       f.runtime.execute(
         {
-          ...stamp(),
+          ...stamp(actor),
           kind: 'COMMIT',
           payload: {
             board: f.intent.context,

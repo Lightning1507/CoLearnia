@@ -2,7 +2,7 @@
 
 `source-s2-m5-04` · FR-06-02–05. Tái sử dụng board/intent M5-03,
 StageCanvasOverlay, M3 source/stage, M4 authority/closers và R2/parser/Sharp M2.
-ACTIVITY thuộc S2-M5-05; MAIN không có FRAME.
+ACTIVITY dùng cùng luồng theo [SCRUM-137](activity-boards.md); MAIN không có FRAME.
 
 ## API và quyền
 
