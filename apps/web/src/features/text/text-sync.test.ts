@@ -170,7 +170,7 @@ it('keeps newer live counts over a late snapshot and rehydrates counts after dis
     counts: [{ rootMessageId: message(1).id, replyCount: 5, revision: 10 }],
   });
   await f.sync.reconcile();
-  expect(f.sync.snapshot().messages[0]?.replyCount).toBe(5);
+  await vi.waitFor(() => expect(f.sync.snapshot().messages[0]?.replyCount).toBe(5));
 });
 
 it('does not revive a revoked projection with a late count snapshot or send receipt', async () => {
@@ -243,6 +243,74 @@ it('does not exhaust visible count state from replies to many unloaded roots', a
   expect(f.sync.snapshot().phase).toBe('live');
   expect(f.sync.snapshot().messages[0]?.replyCount).toBe(4);
 });
+
+it('keeps snapshot and older messages live while counts are busy, then retries counts separately', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const counts = vi.fn().mockRejectedValue({ code: 'SERVER_BUSY' });
+  f.port.counts = counts;
+  await f.sync.reconcile();
+  expect(f.sync.snapshot().phase).toBe('live');
+  expect(f.sync.snapshot().messages).toHaveLength(1);
+  expect(f.unsubscribe).not.toHaveBeenCalled();
+  counts.mockResolvedValue({
+    channelId,
+    conversationId: scope.conversationId,
+    counts: [{ rootMessageId: message(1).id, replyCount: 7, revision: 7 }],
+  });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(f.sync.snapshot().messages[0]?.replyCount).toBe(7);
+  f.sync.stop();
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(counts).toHaveBeenCalledTimes(2);
+});
+
+it('publishes older history while count requests remain busy and bounds background retries', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.rows.push(message(2), message(3));
+  const history = f.port.history;
+  f.port.history = async (...args) => {
+    const response = (await history(...args)) as {
+      data: { mode: string; throughCheckpoint?: string };
+    };
+    if (response.data.mode === 'history') delete response.data.throughCheckpoint;
+    return response;
+  };
+  const counts = vi.fn().mockRejectedValue({ code: 'SERVER_BUSY' });
+  f.port.counts = counts;
+  const controller = createTextSynchronizer(
+    f.port,
+    channelId,
+    { ...limits, pageSize: 1 },
+    () => {},
+  );
+  disposers.push(controller.stop);
+  await controller.reconcile();
+  expect(controller.snapshot().olderCursor).not.toBeNull();
+  await controller.loadOlder();
+  expect(controller.snapshot().messages).toHaveLength(2);
+  expect(controller.snapshot().phase).toBe('live');
+  await vi.advanceTimersByTimeAsync(20000);
+  const calls = counts.mock.calls.length;
+  expect(calls).toBeLessThanOrEqual(5);
+  await vi.advanceTimersByTimeAsync(20000);
+  expect(counts).toHaveBeenCalledTimes(calls);
+  expect(f.unsubscribe).not.toHaveBeenCalled();
+});
+
+it.each(['AUTH_REQUIRED', 'FORBIDDEN', 'NOT_FOUND'])(
+  'revokes live history on count ACL failure %s',
+  async (code) => {
+    const f = fixture();
+    f.port.counts = async () => {
+      throw { code };
+    };
+    await f.sync.reconcile();
+    await vi.waitFor(() => expect(f.sync.snapshot().phase).toBe('revoked'));
+    expect(f.sync.snapshot().messages).toEqual([]);
+  },
+);
 
 it('buffers events before ACK, drains all catch-up pages, deduplicates and keeps the fixed H checkpoint', async () => {
   const f = fixture();

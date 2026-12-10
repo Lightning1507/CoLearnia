@@ -22,6 +22,10 @@ Ngày 10/12/2026, Windows, Node/pnpm theo môi trường dự án, MongoDB repli
 - `pnpm exec vitest run --config vitest.browser-thread.config.ts`: một hành trình hai context đạt. Kiểm browser dùng Edge cài sẵn; không tải thêm browser hoặc package.
 - `VITEST_MAX_WORKERS=1 pnpm check`: đạt harness, format, lint, typecheck, 151 file unit test với 1.728 test đạt/2 skip và build. Build web còn cảnh báo chunk trên 500 kB; không bỏ hoặc đổi ngưỡng kiểm để làm xanh.
 
-## Giới hạn
+## Bổ sung theo review M2
+
+Test count bận xác nhận snapshot và load older vẫn live, giữ tin/count hiện có và lease, retry nền hữu hạn rồi dừng; ACL count vẫn xóa projection. Snapshot count muộn sau revoke không hồi dữ liệu. 66 test TEXT/DIRECT gần thay đổi đạt. Browser Edge hai context chạy lại đạt, thêm Tab/Shift+Tab trên mobile không vào timeline bị che; focus lập trình vào composer nền cũng bị chặn bằng inert. Desktop giữ cả hai cột focus được, Escape trả focus về nút mở như cũ. Không kiểm lại Nginx/R2 thật.
+
+## Giới hạn nghiệm thu
 
 Chưa kiểm browser với kho private R2 staging hoặc Nginx thật, chưa chạy toàn bộ DB suite hoặc kiểm tải kết hợp. Proxy browser fixture mô phỏng ranh giới API/health, không chứng minh triển khai staging đã áp dụng đủ cấu hình/index. G09/MS2 cần bằng chứng kho thật và review M2; không đóng Jira Done hoặc merge/deploy trong lượt triển khai này.

@@ -299,6 +299,49 @@ it('uses TEXT root/reply UI across isolated browsers, uploads files and drops PR
     await click(a, 'Đóng thread');
     await click(a, 'Trả lời trong thread: Câu hỏi thứ nhất');
     await wait(a, 'Reply phân trang 30', '.text-thread-panel');
+    await a.viewport(1360, 844);
+    expect(
+      await a.evaluate<boolean>(
+        "document.querySelector('.text-with-thread > .text-channel-main').inert",
+      ),
+    ).toBe(false);
+    await a.evaluate(
+      "document.querySelector('.text-with-thread > .text-channel-main textarea').focus()",
+    );
+    expect(
+      await a.evaluate<boolean>(
+        "document.activeElement===document.querySelector('.text-with-thread > .text-channel-main textarea')",
+      ),
+    ).toBe(true);
+    await a.viewport(390, 844);
+    await vi.waitFor(async () =>
+      expect(
+        await a.evaluate<boolean>(
+          "document.querySelector('.text-with-thread > .text-channel-main').inert",
+        ),
+      ).toBe(true),
+    );
+    await a.evaluate('document.querySelector(\'[aria-label="Đóng thread"]\').focus()');
+    await a.pressTab(true);
+    expect(
+      await a.evaluate<boolean>(
+        "Boolean(document.activeElement?.closest('.text-with-thread > .text-channel-main'))",
+      ),
+    ).toBe(false);
+    await a.pressTab();
+    expect(
+      await a.evaluate<boolean>(
+        "Boolean(document.activeElement?.closest('.text-with-thread > .text-channel-main'))",
+      ),
+    ).toBe(false);
+    await a.evaluate(
+      "document.querySelector('.text-with-thread > .text-channel-main textarea').focus()",
+    );
+    expect(
+      await a.evaluate<boolean>(
+        "document.activeElement===document.querySelector('.text-with-thread > .text-channel-main textarea')",
+      ),
+    ).toBe(false);
     for (const width of [1360, 390])
       for (const theme of ['light', 'dark']) {
         await a.viewport(width, 844);

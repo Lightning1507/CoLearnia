@@ -128,6 +128,52 @@ export function createTextSynchronizer(
     let olderCursor = state.olderCursor;
     let unlisten = () => {};
     let unlistenCounts = () => {};
+    let countTimer: ReturnType<typeof setTimeout> | undefined;
+    let countFlight = false;
+    let countRetry = 0;
+    let countRequested = false;
+    function updateCounts() {
+      if (!valid() || rootMessageId !== null || !port.counts) return;
+      if (countFlight) {
+        countRequested = true;
+        return;
+      }
+      clearTimeout(countTimer);
+      countFlight = true;
+      void refreshCounts()
+        .then(() => {
+          if (!valid()) return;
+          countRetry = 0;
+          state.messages = ordered();
+          notify();
+        })
+        .catch((error: unknown) => {
+          if (!valid()) return;
+          const code =
+            error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+          if (['AUTH_REQUIRED', 'FORBIDDEN', 'NOT_FOUND'].includes(code)) {
+            invalidate(true);
+            return;
+          }
+          if (
+            ['SERVER_BUSY', 'DEPENDENCY_UNAVAILABLE', 'RATE_LIMITED'].includes(code) ||
+            error instanceof TypeError ||
+            (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name))
+          ) {
+            if (countRetry < 3)
+              countTimer = setTimeout(updateCounts, [1000, 2500, 5000][countRetry++]);
+            return;
+          }
+          invalidate(false, true);
+        })
+        .finally(() => {
+          countFlight = false;
+          if (valid() && countRequested) {
+            countRequested = false;
+            updateCounts();
+          }
+        });
+    }
     function countEvent(value: unknown) {
       if (!valid()) return;
       try {
@@ -256,6 +302,7 @@ export function createTextSynchronizer(
     if (rootMessageId === null) unlistenCounts = port.listenCounts?.(countEvent) ?? (() => {});
     cleanup = () => {
       clearTimeout(deadline);
+      clearTimeout(countTimer);
       controller.abort();
       unlisten();
       unlistenCounts();
@@ -375,8 +422,6 @@ export function createTextSynchronizer(
         visited.add(page.nextCursor);
         cursor = page.nextCursor;
       }
-      await refreshCounts();
-      if (!valid()) return;
       const pending = buffered;
       buffered = [];
       bufferBytes = 0;
@@ -404,6 +449,7 @@ export function createTextSynchronizer(
         }
       };
       notify();
+      updateCounts();
       readOlder = async () => {
         const cursor = state.olderCursor;
         if (!valid() || !cursor) return;
@@ -427,10 +473,9 @@ export function createTextSynchronizer(
           )
             throw new SnapshotRequired('Wrong older-history scope');
           for (const row of page.items) merge(row);
-          await refreshCounts();
-          if (!valid()) return;
           state = { ...state, messages: ordered(), olderCursor: page.nextCursor };
           notify();
+          updateCounts();
         } catch (error) {
           if (error instanceof ProjectionCapacityError) invalidate(false, true, true);
           else {

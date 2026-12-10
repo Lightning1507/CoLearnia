@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react';
 import type { AuthenticatedData, TextHistoryMessage } from '@colearnia/contracts';
 import { io } from 'socket.io-client';
 import { TextTimeline } from './TextTimeline';
@@ -19,6 +19,15 @@ const limits = {
   pageSize: 30,
   roundMs: 12_000,
 };
+const narrowQuery = '(max-width: 900px)';
+function watchNarrow(changed: () => void) {
+  const query = window.matchMedia?.(narrowQuery);
+  query?.addEventListener('change', changed);
+  return () => query?.removeEventListener('change', changed);
+}
+function isNarrow() {
+  return window.matchMedia?.(narrowQuery).matches ?? false;
+}
 
 export function TextChannel({
   channelId,
@@ -45,6 +54,7 @@ export function TextChannel({
   }) => void;
 }) {
   const memory = useTextMemory();
+  const narrow = useSyncExternalStore(watchNarrow, isNarrow, () => false);
   const [state, setState] = useState<TextSyncState>({
     phase: 'idle',
     messages: [],
@@ -178,7 +188,7 @@ export function TextChannel({
     <div
       className={rootMessage ? 'text-channel text-thread-content' : 'text-channel text-with-thread'}
     >
-      <div className="text-channel-main">
+      <div className="text-channel-main" inert={!rootMessage && selected && !!threadRoot && narrow}>
         {rootMessage && (
           <article className="text-thread-root" aria-label="Tin nhắn gốc">
             <strong>{rootMessage.senderDisplayName ?? 'Tin nhắn gốc'}</strong>
