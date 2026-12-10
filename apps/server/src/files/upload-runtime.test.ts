@@ -40,7 +40,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it.each(['indexes reject', 'validator lookup rejects', 'success'] as const)(
+it.each([
+  'indexes reject',
+  'validator lookup rejects',
+  'success',
+  'direct preflight rejects',
+] as const)(
   'isolates FRAME preflight (%s) from attachment admission, refresh and recording startup',
   async (failure) => {
     const root = await mkdtemp(join(tmpdir(), 'colearnia-upload-runtime-'));
@@ -79,7 +84,7 @@ it.each(['indexes reject', 'validator lookup rejects', 'success'] as const)(
       },
     });
     vi.mocked(prepareUploadScratch).mockResolvedValue(undefined);
-    vi.mocked(preflightUpload).mockResolvedValue(true);
+    vi.mocked(preflightUpload).mockResolvedValue(failure !== 'direct preflight rejects');
     vi.mocked(preflightRecordingInspector).mockResolvedValue(undefined);
     vi.mocked(verifyPrivateUploadBucket).mockResolvedValue(undefined);
     vi.mocked(preflightIndexes).mockImplementation(async (_connection, indexes) => {
@@ -114,7 +119,10 @@ it.each(['indexes reject', 'validator lookup rejects', 'success'] as const)(
       return { sweep, stop } as unknown as ReturnType<typeof createBoardFrameService>;
     });
     vi.mocked(createRecordingFinalizationWorker).mockReturnValue({ sweep: recordingSweep });
+    const directReady = vi.fn(() => true);
     const runtime = createUploadRuntime({
+      direct: vi.fn(),
+      directReady,
       database: {
         isConnected: () => true,
         connection: { db: { listCollections: () => ({ next: lookup }) } },
@@ -144,16 +152,24 @@ it.each(['indexes reject', 'validator lookup rejects', 'success'] as const)(
       },
     });
     try {
+      const capability = vi
+        .mocked(createUploadRouter)
+        .mock.calls.find((call) => call[4] === true)![2];
+      expect(capability()).toBe(false);
       await runtime.start();
+      expect(capability()).toBe(failure !== 'direct preflight rejects');
+      directReady.mockReturnValue(false);
+      expect(capability()).toBe(false);
+      directReady.mockReturnValue(true);
       expect(preflightUpload).toHaveBeenCalledOnce();
       expect(runtime.ready()).toBe(true);
       expect(uploadReady?.()).toBe(true);
       expect(downloadReady?.()).toBe(true);
-      expect(frameReady?.()).toBe(failure === 'success');
+      expect(frameReady?.()).toBe(failure === 'success' || failure === 'direct preflight rejects');
       expect(createRecordingFinalizationWorker).toHaveBeenCalledOnce();
       expect(preflightRecordingInspector).toHaveBeenCalledWith(ffprobe);
       expect(runtime.recordingReady()).toBe(true);
-      if (failure !== 'success')
+      if (failure === 'indexes reject' || failure === 'validator lookup rejects')
         expect(logger.warn).toHaveBeenCalledWith(
           'Board FRAME preflight failed. FRAME admission remains closed.',
         );
@@ -162,7 +178,7 @@ it.each(['indexes reject', 'validator lookup rejects', 'success'] as const)(
       await vi.advanceTimersByTimeAsync(80_000);
       expect(storage.checkBucket).toHaveBeenCalledOnce();
       expect(runtime.ready()).toBe(true);
-      expect(frameReady?.()).toBe(failure === 'success');
+      expect(frameReady?.()).toBe(failure === 'success' || failure === 'direct preflight rejects');
     } finally {
       await runtime.stop();
       vi.useRealTimers();

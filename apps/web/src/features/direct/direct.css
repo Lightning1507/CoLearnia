@@ -1,0 +1,74 @@
+.direct-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 1rem;
+  gap: 0.75rem;
+}
+.direct-panel > header p {
+  color: var(--workspace-muted);
+}
+.direct-panel > header h2 {
+  font-size: 1.2rem;
+  font-weight: 650;
+}
+.direct-panel .text-chat {
+  flex: 1;
+  min-height: 0;
+}
+.direct-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 0.25rem;
+}
+.direct-list button {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  text-align: left;
+  min-height: 44px;
+}
+.direct-list [aria-current='page'] {
+  background: var(--workspace-channel-selected-bg);
+  color: var(--workspace-channel-selected-text);
+}
+.direct-picker {
+  width: min(30rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  padding: 1.25rem;
+  border: 1px solid var(--workspace-border);
+  border-radius: 1rem;
+  color: var(--workspace-text);
+  background: var(--workspace-content-bg);
+}
+.direct-picker::backdrop {
+  background: #08162688;
+}
+.direct-picker label {
+  display: grid;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+.direct-picker input {
+  min-height: 44px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 0.5rem;
+  padding: 0.5rem;
+  color: inherit;
+  background: transparent;
+}
+.direct-picker button:focus-visible,
+.direct-list button:focus-visible {
+  outline: 2px solid var(--workspace-channel-selected-text);
+  outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .direct-panel {
+    padding: 0.5rem;
+  }
+}

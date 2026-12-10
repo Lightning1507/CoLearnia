@@ -24,6 +24,7 @@ import { TextChannel } from '../text/TextChannel';
 import { WorkspaceApiError, workspaceListOptions } from '../workspaces/workspace-api';
 import { useTextMemory } from '../text/text-memory';
 import { useTransientNotice } from '../../app/useTransientNotice';
+import { useDirectWorkspace } from '../direct/DirectWorkspace';
 
 function accessRejected(error: unknown): error is ChannelApiError {
   return error instanceof ChannelApiError && [401, 403, 404].includes(error.status);
@@ -57,7 +58,7 @@ export function ChannelWorkspace({
   const client = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
-  const { channelId } = useParams();
+  const { channelId, conversationId } = useParams();
   const [manage, setManage] = useState(false);
   const [accessChannel, setAccessChannel] = useState<ChannelSummary>();
   const [pickerOpened, setPickerOpened] = useState(false);
@@ -137,6 +138,16 @@ export function ChannelWorkspace({
   const selected = channels.find((row) => row.id === channelId);
   const { data: session } = useQuery({ ...sessionOptions, enabled: false });
   const hasSession = session?.user.id === userId && session.expiresAt === expiresAt;
+  const direct = useDirectWorkspace(
+    workspace.id,
+    hasSession ? session : null,
+    conversationId,
+    (id) => {
+      setManage(false);
+      mainCall.expand(false);
+      navigate(`/workspaces/${workspace.id}/direct/${id}`);
+    },
+  );
   useEffect(() => {
     // An incomplete page cannot prove that a channel's access was withdrawn.
     if (
@@ -335,6 +346,7 @@ export function ChannelWorkspace({
           : []
       }
       chatPanel={selectedPanel}
+      directSidebar={direct.sidebar}
       membersPanel={
         <WorkspaceAdministration
           key={`${userId}:${expiresAt}:${workspace.id}`}
@@ -349,7 +361,7 @@ export function ChannelWorkspace({
       retainedChatPanel={
         hasSession && retainedText.length > 0
           ? retainedText.map((id) => {
-              const visible = id === selectedTextId && !(manage && canManage);
+              const visible = !conversationId && id === selectedTextId && !(manage && canManage);
               return (
                 <div
                   key={`${userId}:${expiresAt}:${id}`}
@@ -495,6 +507,8 @@ export function ChannelWorkspace({
               </button>
             )}
           </section>
+        ) : conversationId ? (
+          direct.panel
         ) : channelId && !selected ? (
           <section
             className="grid min-h-80 flex-1 content-center gap-3 p-6 text-center"

@@ -35,6 +35,17 @@ import { conversationModel } from '../src/messaging/conversation.js';
 import { textMessageModel } from '../src/messaging/text-message.js';
 import { createTextService } from '../src/messaging/text-service.js';
 import type { TextSendLedger } from '../src/messaging/text-send-ledger.js';
+import { createTextSendLedger, textSendLedgerIndex } from '../src/messaging/text-send-ledger.js';
+import { createDirectAccess } from '../src/messaging/direct-access.js';
+import {
+  createDirectChat,
+  createDirectChatRouter,
+  createDirectSocket,
+} from '../src/messaging/direct-chat.js';
+import {
+  createDirectConversationRouter,
+  createDirectConversationService,
+} from '../src/messaging/direct-conversation.js';
 import {
   createTextRouter,
   createTextSocketSend,
@@ -194,6 +205,7 @@ export async function setup(
       Parameters<typeof createMainRuntime>[0]['closeRuntimeDownloads']
     >;
     text?: boolean;
+    direct?: boolean;
     members?: boolean;
     privateAccess?: boolean;
     heartbeatMs?: number;
@@ -298,17 +310,18 @@ export async function setup(
         indexesReady: () => true,
       })
     : undefined;
-  const workspaces = options.text
-    ? createWorkspaceRouter(
-        httpAuth,
-        createWorkspaceCreator(creation),
-        access,
-        createChannelCreator(creation),
-        members,
-        invitations,
-        privateAccess,
-      )
-    : undefined;
+  const workspaces =
+    options.text || options.direct
+      ? createWorkspaceRouter(
+          httpAuth,
+          createWorkspaceCreator(creation),
+          access,
+          createChannelCreator(creation),
+          members,
+          invitations,
+          privateAccess,
+        )
+      : undefined;
   const textHandler = {
     processInFlight: 4,
     processQueued: 4,
@@ -350,6 +363,42 @@ export async function setup(
         options.bindAttachments,
       )
     : undefined;
+  const directLedger = options.direct ? createTextSendLedger(database, 16) : undefined;
+  if (directLedger) {
+    const { collection, name, key, unique } = textSendLedgerIndex;
+    await database.connection.db!.collection(collection).createIndex(key, { name, unique });
+    await directLedger.start(() => 5000);
+  }
+  const directBudget = {
+    process: { inFlight: 8, queued: 8, bytes: 16_000_000 },
+    database: { maxPoolSize: 10, waitQueueTimeoutMs: 5000, queryTimeoutMs: 2000 },
+    revocation: { reservedInFlight: 1, cleanupBatchSize: 8, executionMs: 1000 },
+    handlers: { text: textHandler, history: textHandler, subscription: textHandler },
+  };
+  const directChat = options.direct
+    ? createDirectChat({
+        database,
+        coordinator,
+        resolve: createDirectAccess(database, access, () => true),
+        ready: () => true,
+        sendReady: () => true,
+        bind: options.meetingImages
+          ? (...args) => upload!.bindDirectAttachmentsHeld(...args)
+          : undefined,
+        ledger: directLedger,
+        budget: directBudget,
+        syncLimits: { subscriptions: 16, perUser: 4, leaseMs: 60_000, revocationRecords: 16 },
+      })
+    : undefined;
+  if (directChat && workspaces) {
+    workspaces.use(
+      createDirectConversationRouter(
+        httpAuth,
+        createDirectConversationService(database, coordinator, access, () => true, directBudget),
+      ),
+    );
+    workspaces.use(createDirectChatRouter(httpAuth, directChat));
+  }
   let mainRuntime: ReturnType<typeof createMainRuntime> | undefined;
   const frames =
     options.boardFrames &&
@@ -376,6 +425,7 @@ export async function setup(
       access,
       bucket: 'test-meeting-images',
       storage: options.meetingImages.storage,
+      ...(options.direct && { direct: createDirectAccess(database, access, () => true) }),
       ready: () => true,
       budget: {
         scratchRoot: options.meetingImages.scratchRoot,
@@ -397,14 +447,16 @@ export async function setup(
       access,
       bucket: 'test-meeting-images',
       storage: options.meetingImages.storage,
+      ...(options.direct && { direct: createDirectAccess(database, access, () => true) }),
       ready: () => true,
       processLimit: 2,
       workspaceLimit: 2,
       queryMs: 750,
       resolveMeetingFile,
     });
-  if (upload || frames)
+  if (upload || frames || directChat)
     revocations.bindUploadFence(async (target) => {
+      directChat?.fence(target);
       await Promise.all([upload?.fence(target), download?.fence(target), frames?.fence(target)]);
     });
   const uploadRouter =
@@ -417,6 +469,21 @@ export async function setup(
     );
   if (download)
     uploadRouter!.get('/:channelId/files/:fileId/content', httpAuth.requireAuth, download.handle);
+  if (upload && download && options.direct && workspaces) {
+    const router = createUploadRouter(
+      httpAuth,
+      () => upload,
+      () => true,
+      undefined,
+      true,
+    );
+    router.get(
+      '/:workspaceId/direct-conversations/:conversationId/files/:fileId/content',
+      httpAuth.requireAuth,
+      download.handle,
+    );
+    workspaces.use(router);
+  }
   const server = createServer(
     createApp(
       config,
@@ -438,6 +505,7 @@ export async function setup(
     (auth) => !revocations.isSessionDenied(auth),
     textService && createTextSocketSend(textService),
     textService && createTextSocketSync(textService),
+    directChat && createDirectSocket(directChat),
   );
   if (options.heartbeatMs) {
     io.engine.opts.pingInterval = options.heartbeatMs;
@@ -668,6 +736,7 @@ export async function setup(
     release?.();
     for (const socket of clients) socket.disconnect();
     textService?.stop();
+    directChat?.stop();
     connections.stop();
     await new Promise<void>((resolve) => io.close(() => resolve()));
     registry.close();

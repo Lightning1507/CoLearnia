@@ -33,8 +33,12 @@ export function createTextAttachmentApi(
   channelId: string,
   csrfToken: string,
   headers?: Record<string, string>,
+  directScope?: { workspaceId: string; conversationId: string },
 ) {
-  const uploads = `${base}/channels/${encodeURIComponent(channelId)}/uploads`;
+  const scopePath = directScope
+    ? `${base}/workspaces/${encodeURIComponent(directScope.workspaceId)}/direct-conversations/${encodeURIComponent(directScope.conversationId)}`
+    : `${base}/channels/${encodeURIComponent(channelId)}`;
+  const uploads = scopePath + '/uploads';
   const url = (id: string) => `${uploads}/${id}`;
   let downloading = false;
   return {
@@ -42,15 +46,12 @@ export function createTextAttachmentApi(
       if (downloading) throw new AttachmentApiError('SERVER_BUSY');
       downloading = true;
       try {
-        const response = await fetch(
-          base +
-            '/channels/' +
-            encodeURIComponent(channelId) +
-            '/files/' +
-            encodeURIComponent(id) +
-            '/content',
-          { credentials: 'include', cache: 'no-store', signal, ...(headers && { headers }) },
-        );
+        const response = await fetch(scopePath + '/files/' + encodeURIComponent(id) + '/content', {
+          credentials: 'include',
+          cache: 'no-store',
+          signal,
+          ...(headers && { headers }),
+        });
         const length = Number(response.headers.get('Content-Length'));
         if (
           !response.ok ||
@@ -69,7 +70,9 @@ export function createTextAttachmentApi(
       }
     },
     async available(signal: AbortSignal) {
+      // Readiness is capability only; each DIRECT request still checks both memberships.
       const response = await fetch(uploads, {
+        ...(headers && { headers }),
         credentials: 'include',
         cache: 'no-store',
         signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
