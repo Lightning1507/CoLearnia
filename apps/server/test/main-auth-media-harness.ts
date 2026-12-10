@@ -353,7 +353,10 @@ export async function setup(
           ),
         undefined,
         options.textSendLedger,
-        options.bindAttachments,
+        options.bindAttachments ??
+          (options.meetingImages
+            ? (...args) => upload!.bindStagedAttachmentsHeld(...args)
+            : undefined),
       )
     : undefined;
   const directLedger = options.direct ? createTextSendLedger(database, 16) : undefined;

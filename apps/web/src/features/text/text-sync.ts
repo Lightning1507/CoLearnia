@@ -5,18 +5,30 @@ import {
   textMessageCreatedEventSchema,
   textConversationInvalidatedEventSchema,
   textHistoryMaxLimit,
+  textThreadReplyCountUpdatedEventSchema,
+  textHistoryMessageSchema,
   type TextHistoryMessage,
   type TextMessageHistoryQuery,
 } from '@colearnia/contracts';
+import { createThreadCounts } from './thread-counts';
 
 export type TextSyncPort = {
+  listenCounts?(receive: (event: unknown) => void): () => void;
+  counts?(
+    ids: string[],
+    signal: AbortSignal,
+  ): Promise<{
+    channelId: string;
+    conversationId: string;
+    counts: { rootMessageId: string; replyCount: number; revision: number }[];
+  }>;
   listen(
     message: (event: unknown) => void,
     invalidated: (event: unknown) => void,
     disconnected: () => void,
   ): () => void;
   subscribe(
-    input: { channelId: string; rootMessageId: null; afterCheckpoint?: string },
+    input: { channelId: string; rootMessageId: string | null; afterCheckpoint?: string },
     signal: AbortSignal,
   ): Promise<unknown>;
   history(channelId: string, query: TextMessageHistoryQuery, signal: AbortSignal): Promise<unknown>;
@@ -50,6 +62,7 @@ export function createTextSynchronizer(
   limits: Limits,
   changed: (state: TextSyncState) => void,
   releaseHiddenSubscription?: () => (() => boolean) | undefined,
+  rootMessageId: string | null = null,
 ) {
   const { pageSize, ...budgets } = limits;
   for (const value of [...Object.values(budgets), pageSize ?? textHistoryMaxLimit])
@@ -70,6 +83,7 @@ export function createTextSynchronizer(
   let inFlight: Promise<void> | undefined;
   let readOlder: (() => Promise<void>) | undefined;
   let olderInFlight: Promise<void> | undefined;
+  let confirmLive: ((message: TextHistoryMessage) => void) | undefined;
   const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
   const notify = () => changed({ ...state, messages: [...state.messages] });
   function stop() {
@@ -79,10 +93,12 @@ export function createTextSynchronizer(
     inFlight = undefined;
     readOlder = undefined;
     olderInFlight = undefined;
+    confirmLive = undefined;
     state = { phase: 'idle', messages: [], checkpoint: undefined, olderCursor: null };
     notify();
   }
   async function run() {
+    confirmLive = undefined;
     readOlder = undefined;
     const turn = ++generation;
     cleanup?.();
@@ -95,14 +111,56 @@ export function createTextSynchronizer(
     const after = state.checkpoint;
     const initialSnapshotLimit = snapshotLimit;
     const rows = new Map(state.messages.map((row) => [row.id, row]));
+    const counts = createThreadCounts(limits.messages + limits.events, (id) => rows.has(id));
+    const countBuffer: unknown[] = [];
     let rowBytes = bytes(state.messages);
     const ordered = () =>
-      [...rows.values()].sort(
-        (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id),
-      );
+      [...rows.values()]
+        .sort(
+          (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id),
+        )
+        .map((row) =>
+          rootMessageId === null && counts.get(row.id) !== undefined
+            ? { ...row, replyCount: counts.get(row.id)! }
+            : row,
+        );
     let completed = false;
     let olderCursor = state.olderCursor;
     let unlisten = () => {};
+    let unlistenCounts = () => {};
+    function countEvent(value: unknown) {
+      if (!valid()) return;
+      try {
+        const event = textThreadReplyCountUpdatedEventSchema.parse(value);
+        if (!subscriptionId) {
+          if (countBuffer.length >= limits.events) throw new Error('Count buffer exceeded');
+          countBuffer.push(value);
+          return;
+        }
+        if (event.subscriptionId !== subscriptionId) return;
+        if (event.channelId !== channelId || event.conversationId !== conversationId)
+          throw new Error('Wrong count scope');
+        counts.accept(event);
+        if (completed) {
+          state.messages = ordered();
+          notify();
+        }
+      } catch {
+        invalidate(false, true);
+        if (turn === generation) void reconcile();
+      }
+    }
+    async function refreshCounts() {
+      if (rootMessageId !== null || !port.counts) return;
+      const ids = [...rows.keys()];
+      for (let i = 0; i < ids.length; i += textHistoryMaxLimit) {
+        const data = await port.counts(ids.slice(i, i + textHistoryMaxLimit), controller.signal);
+        if (!valid()) return;
+        if (data.channelId !== channelId || data.conversationId !== conversationId)
+          throw new Error('Wrong count snapshot scope');
+        for (const item of data.counts) counts.accept(item);
+      }
+    }
     function invalidate(revoked: boolean, forgetCheckpoint = false, capacityBlocked = false) {
       if (!valid()) return;
       cleanup?.();
@@ -131,7 +189,7 @@ export function createTextSynchronizer(
     function merge(message: TextHistoryMessage) {
       if (
         message.channelId !== channelId ||
-        message.rootMessageId !== null ||
+        message.rootMessageId !== rootMessageId ||
         message.conversationId !== conversationId ||
         (message.commitSeq !== undefined && !Number.isSafeInteger(message.commitSeq))
       )
@@ -195,10 +253,12 @@ export function createTextSynchronizer(
       (value) => event(value, true),
       () => invalidate(false),
     );
+    if (rootMessageId === null) unlistenCounts = port.listenCounts?.(countEvent) ?? (() => {});
     cleanup = () => {
       clearTimeout(deadline);
       controller.abort();
       unlisten();
+      unlistenCounts();
       if (subscriptionId) port.unsubscribe(subscriptionId);
     };
     state = { ...state, phase: 'syncing' };
@@ -207,7 +267,7 @@ export function createTextSynchronizer(
       const subscribe = async () =>
         textConversationSubscribeAckSchema.parse(
           await port.subscribe(
-            { channelId, rootMessageId: null, ...(after && { afterCheckpoint: after }) },
+            { channelId, rootMessageId, ...(after && { afterCheckpoint: after }) },
             controller.signal,
           ),
         );
@@ -230,9 +290,11 @@ export function createTextSynchronizer(
       if ('error' in ack) throw ack.error;
       subscriptionId = ack.data.subscriptionId;
       const scope = ack.data.scope;
-      if (scope.channelId !== channelId || scope.rootMessageId !== null)
+      if (scope.channelId !== channelId || scope.rootMessageId !== rootMessageId)
         throw new Error('Wrong ACK scope');
       conversationId = scope.conversationId;
+      for (const item of countBuffer.splice(0)) countEvent(item);
+      if (!valid()) return;
       if (!after) {
         rows.clear();
         rowBytes = 2;
@@ -313,6 +375,8 @@ export function createTextSynchronizer(
         visited.add(page.nextCursor);
         cursor = page.nextCursor;
       }
+      await refreshCounts();
+      if (!valid()) return;
       const pending = buffered;
       buffered = [];
       bufferBytes = 0;
@@ -327,6 +391,17 @@ export function createTextSynchronizer(
         messages: ordered(),
         checkpoint: through,
         olderCursor,
+      };
+      confirmLive = (message) => {
+        if (!valid() || state.phase !== 'live') return;
+        try {
+          merge(textHistoryMessageSchema.parse(message));
+          state.messages = ordered();
+          notify();
+        } catch (error) {
+          invalidate(false, error instanceof SnapshotRequired);
+          if (turn === generation) void reconcile();
+        }
       };
       notify();
       readOlder = async () => {
@@ -352,6 +427,8 @@ export function createTextSynchronizer(
           )
             throw new SnapshotRequired('Wrong older-history scope');
           for (const row of page.items) merge(row);
+          await refreshCounts();
+          if (!valid()) return;
           state = { ...state, messages: ordered(), olderCursor: page.nextCursor };
           notify();
         } catch (error) {
@@ -407,5 +484,6 @@ export function createTextSynchronizer(
     loadOlder,
     stop,
     snapshot: () => ({ ...state, messages: [...state.messages] }),
+    confirm: (message: TextHistoryMessage) => confirmLive?.(message),
   };
 }
