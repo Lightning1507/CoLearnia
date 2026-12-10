@@ -38,6 +38,7 @@ export function createUploadRuntime(input: {
   access: Parameters<typeof createUploadService>[0]['access'];
   authReady: () => boolean;
   direct?: Parameters<typeof createUploadService>[0]['direct'];
+  directReady?: () => boolean;
   poolSize: number;
   env: NodeJS.ProcessEnv;
   resolveMeetingFile?: ResolveMeetingFile;
@@ -187,7 +188,13 @@ export function createUploadRuntime(input: {
         })
       : undefined;
 
-  const directRouter = createUploadRouter(input.httpAuth, () => service, ready, undefined, true);
+  const directRouter = createUploadRouter(
+    input.httpAuth,
+    () => service,
+    () => Boolean(service && input.direct && input.directReady?.() && directFilesReady && ready()),
+    undefined,
+    true,
+  );
   directRouter.get(
     '/:workspaceId/direct-conversations/:conversationId/files/:fileId/content',
     input.httpAuth.requireAuth,

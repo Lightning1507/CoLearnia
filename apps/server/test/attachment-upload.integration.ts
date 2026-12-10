@@ -388,6 +388,25 @@ it('sends DIRECT text and files, catches up after reconnect and revokes both sid
   const opened = await write(routes).send({ recipientId: peer.auth.userId }).expect(200);
   const conversationId = opened.body.data.id as string;
   const conversation = routes + '/' + conversationId;
+  await f.api.get(conversation + '/uploads').expect(401);
+  expect(
+    (
+      await f.api
+        .get(conversation + '/uploads')
+        .set('Cookie', f.host.cookie)
+        .expect(200)
+    ).body.data,
+  ).toEqual({ ready: true });
+  f.ready.mockReturnValue(false);
+  expect(
+    (
+      await f.api
+        .get(conversation + '/uploads')
+        .set('Cookie', f.host.cookie)
+        .expect(200)
+    ).body.data,
+  ).toEqual({ ready: false });
+  f.ready.mockReturnValue(true);
   const messages = conversation + '/messages';
   const payload = { workspaceId: f.workspaceId, conversationId };
   const b = await f.dmConnect!(peer);

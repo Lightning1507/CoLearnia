@@ -44,11 +44,14 @@ export function createUploadRouter(
   direct = false,
 ) {
   const router = Router();
-  if (!direct)
-    router.get('/:channelId/uploads', auth.requireAuth, (_req, res: AuthResponse) => {
+  router.get(
+    direct ? '/:workspaceId/direct-conversations/:conversationId/uploads' : '/:channelId/uploads',
+    auth.requireAuth,
+    (_req, res: AuthResponse) => {
       res.setHeader('Cache-Control', 'no-store');
       res.json({ data: { ready: ready() }, requestId: res.locals.requestId });
-    });
+    },
+  );
   const url = direct
     ? '/:workspaceId/direct-conversations/:conversationId/uploads/:uploadId'
     : '/:channelId/uploads/:uploadId';

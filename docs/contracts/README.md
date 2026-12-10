@@ -1,5 +1,7 @@
 # Contracts
 
+**DM UI (SCRUM-104):** [route, provider, checkpoint, cache và bàn giao G09](direct-client.md).
+
 **Recorder MAIN runtime (SCRUM-123):** [control/status, helper/writer, input-stop và bàn giao cấu hình](../runbooks/main-recording.md). Schema public ở `recording.ts`; READY vẫn do finalizer M2 xác minh. UI xem/ghi tiếp tục ở SCRUM-124.
 
 **Board LIVE nhóm / freeze intent (SCRUM-135):** [scope/source, CAS, resolver và cleanup](group-board-intents.md).
