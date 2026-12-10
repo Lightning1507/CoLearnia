@@ -19,7 +19,8 @@ import {
 const chrome = process.env.COLEARNIA_BOARD_BROWSER;
 const manual = process.env.COLEARNIA_BOARD_MANUAL === '1';
 const activityMode = process.env.COLEARNIA_BOARD_ACTIVITY === '1';
-const frameMode = activityMode || process.env.COLEARNIA_BOARD_FRAMES === '1';
+const captureMode = process.env.COLEARNIA_BOARD_CHAT === '1';
+const frameMode = captureMode || activityMode || process.env.COLEARNIA_BOARD_FRAMES === '1';
 const manualActivity = manual && process.env.COLEARNIA_BOARD_MANUAL_ACTIVITY === '1';
 const origin = 'http://127.0.0.1:5188';
 const backendPort = 3108;
@@ -288,6 +289,154 @@ async function startBrowser(cookie: string, closers: (() => Promise<void>)[], sl
   };
 }
 
+async function verifyBoardChat(
+  sender: Awaited<ReturnType<typeof startBrowser>>,
+  receiver: Awaited<ReturnType<typeof startBrowser>>,
+  outsider: Awaited<ReturnType<typeof startBrowser>>,
+  host: Awaited<ReturnType<typeof startBrowser>>,
+  label: string,
+) {
+  const stageTime = () =>
+    sender.evaluate<number>(
+      `document.querySelector('video[aria-label="Hình ảnh sân khấu"]')?.currentTime ?? 0`,
+    );
+  const beforeCapture = await stageTime();
+  const openChat = (browser: typeof sender) => browser.click('Chat cuộc họp');
+  await Promise.all([sender, receiver, outsider, host].map(openChat));
+  await until(
+    () =>
+      receiver.evaluate<boolean>(
+        `!document.querySelector('.live-room-panel')?.innerText.includes('Đang tải chat…')`,
+      ),
+    'Receiver chat not loaded',
+  );
+  const previousMessages = await receiver.evaluate<number>(
+    `document.querySelectorAll('[aria-label="Lịch sử chat"] li').length`,
+  );
+  const send = async (target: 'Everyone' | 'Host') => {
+    await until(
+      () =>
+        sender.evaluate<boolean>(`(() => {
+      const b = [...document.querySelectorAll('button')].find(el => el.textContent.startsWith('Chụp bảng và gửi tới ${target}') && !el.disabled);
+      if (!b) return false; b.click(); return true;
+    })()`),
+      'Capture action unavailable',
+    );
+    await until(
+      () =>
+        sender.evaluate<boolean>(
+          `document.body.innerText.includes('${target === 'Host' ? 'Đã gửi riêng cho Host' : 'Đã gửi ảnh hoặc tin nhắn.'}')`,
+        ),
+      'Capture/send did not commit',
+    ).catch(async () => {
+      throw new Error(
+        `Capture/send did not commit: ${JSON.stringify(await sender.evaluate(`[...document.querySelectorAll('[role=status]')].map(el => el.textContent)`))}; codes: ${sender.errors().join(',')}`,
+      );
+    });
+  };
+  await send('Everyone');
+  await until(
+    () =>
+      receiver.evaluate<boolean>(
+        `document.querySelectorAll('[aria-label="Lịch sử chat"] li').length > ${previousMessages}`,
+      ),
+    'Group did not receive board image',
+  );
+  await receiver.evaluate(
+    `(() => { const b = [...document.querySelectorAll('button')].filter(b => b.textContent === 'Mở ảnh').at(-1); b.click(); return true; })()`,
+  );
+  const imageReady = `Boolean(document.querySelector('img[alt="Ảnh gửi trong cuộc họp"]')?.naturalWidth)`;
+  const download = (browser: typeof sender) =>
+    until(
+      () =>
+        browser.evaluate<boolean>(
+          `(() => { if (${imageReady}) return true; const b=[...document.querySelectorAll('[aria-label="Lịch sử chat"] li button')].filter(el => el.textContent === 'Mở ảnh').at(-1); if(b)b.click(); return false; })()`,
+        ),
+      'Recipient could not GET/decode attachment',
+    );
+  await download(receiver);
+  const inspect = () =>
+    `(() => { const i = document.querySelector('img[alt="Ảnh gửi trong cuộc họp"]'); const c = document.createElement('canvas'); c.width = i.naturalWidth; c.height = i.naturalHeight; const x = c.getContext('2d'); x.drawImage(i,0,0); const p=x.getImageData(0,0,c.width,c.height).data; let red=0,green=0; for(let n=0;n<p.length;n+=4){ if(p[n]>180 && p[n+1]<140)red++; if(p[n+1]>p[n] && p[n+1]>p[n+2])green++; } return {width:c.width,height:c.height,red,green}; })()`;
+  const pixels = await receiver.evaluate<{
+    width: number;
+    height: number;
+    red: number;
+    green: number;
+  }>(inspect());
+  assert.equal(pixels.width, 640);
+  assert.equal(pixels.height, 360);
+  // The fixture commits a single round dot (radius 1.44 source pixels), not a line.
+  assert(
+    pixels.red > 0 && pixels.green > 1000,
+    `Image lacks source or committed ink: ${JSON.stringify(pixels)}`,
+  );
+  for (const browser of [outsider, host])
+    assert.equal(
+      await browser.evaluate<number>(
+        `document.querySelectorAll('[aria-label="Lịch sử chat"] li button, img[alt="Ảnh gửi trong cuộc họp"]').length`,
+      ),
+      0,
+      'Everyone image leaked outside group',
+    );
+  await sender.click('Hộp thư Host');
+  await send('Host');
+  await host.click('Hộp thư Host');
+  await until(
+    () =>
+      host.evaluate<boolean>(
+        `(() => { const s=document.querySelector('.live-room-panel select'); if(!s?.options[1])return false; s.value=s.options[1].value; s.dispatchEvent(new Event('change',{bubbles:true})); return true; })()`,
+      ),
+    'Host pair missing',
+  );
+  await until(
+    () =>
+      host.evaluate<boolean>(
+        `[...document.querySelectorAll('button')].some(b => b.textContent === 'Mở ảnh')`,
+      ),
+    'Host did not receive image',
+  ).catch(async () => {
+    throw new Error(
+      `Host did not receive image: ${JSON.stringify(await host.evaluate("document.querySelector('.live-room-panel')?.innerText"))}`,
+    );
+  });
+  await host.evaluate(
+    `(() => { [...document.querySelectorAll('button')].filter(b => b.textContent === 'Mở ảnh').at(-1).click(); return true; })()`,
+  );
+  await download(host);
+  assert.equal(
+    await host.evaluate<boolean>(
+      `Boolean(document.querySelector('[data-board-frame-id]')?.dataset.boardFrameId)`,
+    ),
+    false,
+    'Host received private frame access',
+  );
+  const directory = 'test-results/scrum138-board-chat';
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, `${label}.json`), JSON.stringify(pixels));
+  for (const [name, browser] of [
+    ['group', receiver],
+    ['host', host],
+  ] as const) {
+    const shot = await browser.cdp<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+    await writeFile(join(directory, `${label}-${name}.png`), Buffer.from(shot.data, 'base64'));
+  }
+  await Promise.all(
+    [sender, receiver, outsider, host].map((browser) => browser.click('Đóng panel')),
+  );
+  await Promise.all(
+    [sender, receiver, outsider, host].map((browser) =>
+      until(
+        () =>
+          browser.evaluate<boolean>(
+            `(() => { const c=document.querySelector('canvas[data-main-board-sequence]'); return Boolean(c?.width && c?.height); })()`,
+          ),
+        'Board did not regain its bitmap after closing chat',
+      ),
+    ),
+  );
+  await until(async () => (await stageTime()) > beforeCapture, 'Capture stopped the source video');
+}
+
 // Manual mode prepares synthetic accounts/groups only. All review actions are
 // performed in the visible app; capture.txt requests observation, never actions.
 // Returning from this fixture is not an automated acceptance result.
@@ -344,10 +493,158 @@ async function reviewManually(browsers: Awaited<ReturnType<typeof startBrowser>>
   throw new Error('Manual fixture review timed out');
 }
 
+it.skipIf(!chrome || !captureMode)(
+  'captures the current MAIN source and committed ink into meeting chat',
+  async () => {
+    const storage = await createFrameFixtureStorage();
+    const f = await setup({
+      productionRuntime: true,
+      text: true,
+      localDirectMedia: true,
+      port: backendPort,
+      origin,
+      meetingImages: {
+        scratchRoot: storage.options.budget.scratchRoot,
+        storage: storage.storage,
+        imagePixels: 4_194_304,
+      },
+    });
+    const account = await f.signUp('MAIN capture sender');
+    await f.member(account);
+    const web = fileURLToPath(new URL('../../apps/web/', import.meta.url));
+    const vite = spawn(
+      process.execPath,
+      [
+        join(web, 'node_modules', 'vite', 'bin', 'vite.js'),
+        '--host',
+        '127.0.0.1',
+        '--port',
+        '5188',
+        '--strictPort',
+      ],
+      {
+        cwd: web,
+        env: { ...process.env, PORT: String(backendPort) },
+        stdio: 'ignore',
+        windowsHide: true,
+      },
+    );
+    const closers: (() => Promise<void>)[] = [
+      storage.dispose,
+      async () => {
+        vite.kill();
+      },
+    ];
+    try {
+      await until(async () => (await fetch(origin).catch(() => undefined))?.ok, 'Vite not ready');
+      const host = await startBrowser(f.host.cookie, closers),
+        member = await startBrowser(account.cookie, closers);
+      const url = `${origin}/workspaces/${f.target.workspaceId}/channels/${f.target.channelId}/live`;
+      await host.cdp('Page.navigate', { url });
+      await host.click('Tham gia cuộc họp');
+      await until(
+        () => host.evaluate<boolean>(`document.body.innerText.includes('Bạn là host')`),
+        'Host not joined',
+      );
+      await member.cdp('Page.navigate', { url });
+      await member.click('Tham gia cuộc họp');
+      await member.click('Chia sẻ màn hình');
+      await until(
+        () =>
+          host.evaluate<boolean>(
+            `document.querySelector('canvas[data-main-board-sequence]')?.dataset.mainBoardSequence === '0'`,
+          ),
+        'MAIN board missing',
+      );
+      await host.click('Vẽ trên màn hình');
+      await until(
+        () =>
+          host.evaluate<boolean>(
+            `document.querySelector('canvas[data-main-board-sequence]')?.classList.contains('pointer-events-auto')`,
+          ),
+        'Drawing not enabled',
+      );
+      const point = await host.evaluate<{ x: number; y: number }>(
+        `(() => { const r=document.querySelector('canvas[data-main-board-sequence]').getBoundingClientRect(); return {x:r.x+r.width*.4,y:r.y+r.height*.5}; })()`,
+      );
+      await host.cdp('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        button: 'left',
+        clickCount: 1,
+        ...point,
+      });
+      await host.cdp('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        button: 'left',
+        clickCount: 1,
+        ...point,
+      });
+      await until(
+        () =>
+          member.evaluate<boolean>(
+            `document.querySelector('canvas[data-main-board-sequence]')?.dataset.mainBoardSequence === '1'`,
+          ),
+        'MAIN ink not delivered',
+      );
+      const before = await member.evaluate<number>(
+        `document.querySelector('video[aria-label="Hình ảnh sân khấu"]').currentTime`,
+      );
+      await Promise.all([host.click('Chat cuộc họp'), member.click('Chat cuộc họp')]);
+      await until(
+        () =>
+          member.evaluate<boolean>(
+            `(() => { const b=[...document.querySelectorAll('button')].find(el=>el.textContent.startsWith('Chụp bảng và gửi tới Everyone')&&!el.disabled); if(!b)return false; b.click(); return true; })()`,
+          ),
+        'MAIN capture action missing',
+      );
+      await until(
+        () =>
+          member.evaluate<boolean>(`document.body.innerText.includes('Đã gửi ảnh hoặc tin nhắn.')`),
+        'MAIN send did not commit',
+      );
+      await until(
+        () =>
+          host.evaluate<boolean>(
+            `(() => { const i=document.querySelector('img[alt="Ảnh gửi trong cuộc họp"]'); if(i?.naturalWidth===640)return true; const b=[...document.querySelectorAll('[aria-label="Lịch sử chat"] li button')].find(el=>el.textContent==='Mở ảnh'); if(b)b.click(); return false; })()`,
+          ),
+        'MAIN image not decoded',
+      );
+      const pixels = await host.evaluate<{ red: number; green: number }>(
+        `(() => { const i=document.querySelector('img[alt="Ảnh gửi trong cuộc họp"]'); const c=document.createElement('canvas'); c.width=i.naturalWidth;c.height=i.naturalHeight;const x=c.getContext('2d');x.drawImage(i,0,0);const p=x.getImageData(0,0,c.width,c.height).data;let red=0,green=0;for(let n=0;n<p.length;n+=4){if(p[n]>180&&p[n+1]<140)red++;if(p[n+1]>p[n]&&p[n+1]>p[n+2])green++;}return {red,green}; })()`,
+      );
+      assert(pixels.red > 0 && pixels.green > 1000, 'MAIN composite lacks source/ink');
+      assert(
+        (await member.evaluate<number>(
+          `document.querySelector('video[aria-label="Hình ảnh sân khấu"]').currentTime`,
+        )) > before,
+        'MAIN capture stopped media',
+      );
+      await mkdir('test-results/scrum138-board-chat', { recursive: true });
+      await writeFile('test-results/scrum138-board-chat/main.json', JSON.stringify(pixels));
+      const shot = await host.cdp<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+      await writeFile(
+        'test-results/scrum138-board-chat/main.png',
+        Buffer.from(shot.data, 'base64'),
+      );
+    } finally {
+      for (const close of closers.reverse()) await close();
+    }
+  },
+  60_000,
+);
+
 it.skipIf(!chrome)(
   'syncs MAIN overlay between two authenticated browsers over the mounted runtime',
   async () => {
+    const imageStorage = captureMode ? await createFrameFixtureStorage() : undefined;
     const fixture = await setup({
+      ...(imageStorage && {
+        meetingImages: {
+          scratchRoot: imageStorage.options.budget.scratchRoot,
+          storage: imageStorage.storage,
+          imagePixels: 4_194_304,
+        },
+      }),
       productionRuntime: true,
       text: true,
       localDirectMedia: true,
@@ -375,6 +672,7 @@ it.skipIf(!chrome)(
       },
     );
     const closers: (() => Promise<void>)[] = [
+      ...(imageStorage ? [imageStorage.dispose] : []),
       async () => {
         vite.kill();
       },
@@ -439,6 +737,13 @@ it.skipIf(!chrome)(
       );
       const before = await stageTime(host);
       await host.click('Vẽ trên màn hình');
+      await until(
+        () =>
+          host.evaluate<boolean>(
+            `document.querySelector('${canvas}')?.classList.contains('pointer-events-auto')`,
+          ),
+        'MAIN drawing not enabled',
+      );
       const point = await host.evaluate<{ x: number; y: number; end: number }>(`(() => {
       const r = document.querySelector('${canvas}').getBoundingClientRect();
       return { x:r.x+r.width*.25, y:r.y+r.height*.5, end:r.x+r.width*.65 };
@@ -447,7 +752,7 @@ it.skipIf(!chrome)(
         window.boardPointerEvents = [];
         const board = document.querySelector('${canvas}');
         for (const kind of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture'])
-          board.addEventListener(kind, () => window.boardPointerEvents.push(kind));
+          board.addEventListener(kind, (event) => window.boardPointerEvents.push(JSON.stringify({kind,primary:event.isPrimary,button:event.button,captured:board.hasPointerCapture(event.pointerId),enabled:board.classList.contains('pointer-events-auto')})));
         return true;
       })()`);
       await host.cdp('Input.dispatchMouseEvent', {
@@ -520,7 +825,7 @@ it.skipIf(!chrome)(
       });
       const hasInk = `(() => {
       const c = document.querySelector('${canvas}');
-      return c && c.getContext('2d').getImageData(0,0,c.width,c.height).data.some((v,i) => i%4===3 && v>0);
+      return Boolean(c?.width && c?.height) && c.getContext('2d').getImageData(0,0,c.width,c.height).data.some((v,i) => i%4===3 && v>0);
     })()`;
       await Promise.all([
         until(
@@ -528,12 +833,19 @@ it.skipIf(!chrome)(
           'Host did not paint its committed stroke',
         ).catch(async (error: unknown) => {
           const events = await host.evaluate<string[]>('window.boardPointerEvents');
-          throw new Error(`Host stroke pointer events: ${events.join(', ')}`, { cause: error });
+          throw new Error(
+            `Host stroke pointer events: ${events.join(', ')}; codes: ${host.errors().join(',')}; view: ${JSON.stringify(await host.evaluate(`({sequence:document.querySelector('${canvas}')?.dataset.mainBoardSequence, size:[document.querySelector('${canvas}')?.width,document.querySelector('${canvas}')?.height],statuses:[...document.querySelectorAll('[role=status]')].map(el=>el.textContent)})`))}`,
+            { cause: error },
+          );
         }),
         until(
           () => member.evaluate<boolean>(`${hasSequence(1)} && ${hasInk}`),
           'Member did not paint the same stroke',
-        ),
+        ).catch(async () => {
+          throw new Error(
+            `Member did not paint the same stroke: ${JSON.stringify(await member.evaluate(`({view:document.querySelector('${canvas}')?.outerHTML,status:[...document.querySelectorAll('[role=status]')].map(el=>el.textContent)})`))}; codes: ${member.errors().join(',')}; host: ${JSON.stringify(await host.evaluate(`({events:window.boardPointerEvents,sequence:document.querySelector('${canvas}')?.dataset.mainBoardSequence,status:[...document.querySelectorAll('[role=status]')].map(el=>el.textContent)})`))}; host codes: ${host.errors().join(',')}`,
+          );
+        }),
       ]);
       await until(
         async () => (await stageTime(host)) > before,
@@ -564,6 +876,33 @@ it.skipIf(!chrome)(
         () => host.evaluate<boolean>(hasSequence(3)),
         'Host did not commit the next stroke',
       );
+      if (captureMode) {
+        await Promise.all([host.click('Chat cuộc họp'), member.click('Chat cuộc họp')]);
+        await until(
+          () =>
+            member.evaluate<boolean>(
+              `(() => { const b=[...document.querySelectorAll('button')].find(el=>el.textContent.startsWith('Chụp bảng và gửi tới Everyone')&&!el.disabled); if(!b)return false; b.click(); return true; })()`,
+            ),
+          'MAIN capture action missing',
+        );
+        await until(
+          () =>
+            member.evaluate<boolean>(
+              `document.body.innerText.includes('Đã gửi ảnh hoặc tin nhắn.')`,
+            ),
+          'MAIN image send did not commit',
+        );
+        await host.click('Mở ảnh');
+        await until(
+          () =>
+            host.evaluate<boolean>(
+              `document.querySelector('img[alt="Ảnh gửi trong cuộc họp"]')?.naturalWidth === 640`,
+            ),
+          'MAIN recipient image did not decode',
+        );
+        await Promise.all([host.click('Đóng panel'), member.click('Đóng panel')]);
+        await until(async () => (await stageTime(host)) > before, 'MAIN capture stopped media');
+      }
       await host.confirmClear(true);
       await until(
         () => member.evaluate<boolean>(`${hasSequence(4)} && !${hasInk}`),
@@ -595,6 +934,14 @@ it.skipIf(!chrome)(
     const frameStorage = frameMode ? await createFrameFixtureStorage() : undefined;
     const fixture = await setup({
       ...(frameStorage && { boardFrames: frameStorage.options }),
+      ...(captureMode &&
+        frameStorage && {
+          meetingImages: {
+            scratchRoot: frameStorage.options.budget.scratchRoot,
+            storage: frameStorage.storage,
+            imagePixels: 4_194_304,
+          },
+        }),
       productionRuntime: true,
       text: true,
       localDirectMedia: true,
@@ -703,7 +1050,7 @@ it.skipIf(!chrome)(
       const canvas = 'canvas[data-main-board-sequence]';
       const hasSequence = (n: number) =>
         `document.querySelector('${canvas}')?.dataset.mainBoardSequence === '${n}'`;
-      const hasInk = `(() => { const c = document.querySelector('${canvas}'); return c &&
+      const hasInk = `(() => { const c = document.querySelector('${canvas}'); return Boolean(c?.width && c?.height) &&
         c.getContext('2d').getImageData(0,0,c.width,c.height).data.some((v,i) => i%4===3 && v>0); })()`;
       try {
         await until(() => a.evaluate<boolean>(hasSequence(0)), 'Initial MAIN source absent');
@@ -873,6 +1220,7 @@ it.skipIf(!chrome)(
           () => b.evaluate<boolean>(`${hasSequence(3)} && ${hasInk}`),
           'ACTIVITY ink missing at peer',
         );
+        if (captureMode) await verifyBoardChat(a, b, c, host, 'activity-frozen');
         assert(
           await c.evaluate<boolean>(`${hasSequence(2)} && !${hasInk}`),
           'ACTIVITY ink leaked to Beta',
@@ -1023,6 +1371,10 @@ it.skipIf(!chrome)(
         () => a.evaluate<boolean>(`${hasSequence(2)} && ${hasInk}`),
         'Alice did not receive Bob stroke',
       );
+      await until(
+        () => host.evaluate<boolean>(hasSequence(0)),
+        'MAIN snapshot not ready for isolation assertion',
+      );
       assert(
         await c.evaluate<boolean>(`${hasSequence(0)} && !${hasInk}`),
         'Another group received private ink',
@@ -1039,6 +1391,7 @@ it.skipIf(!chrome)(
         'Alice did not receive Bob undo',
       );
       await draw(a, 5);
+      if (captureMode) await verifyBoardChat(a, b, c, host, 'discussion-live');
       if (frameMode) {
         await a.click('Tạm dừng hình của nhóm');
         const frozen =
@@ -1052,6 +1405,7 @@ it.skipIf(!chrome)(
         await draw(a, 8);
         await draw(b, 9);
         await until(() => a.evaluate<boolean>(hasSequence(9)), 'Frozen ink not shared');
+        if (captureMode) await verifyBoardChat(a, b, c, host, 'discussion-frozen');
         assert(await c.evaluate<boolean>(hasSequence(0)), 'FRAME leaked to another group');
         assert(await host.evaluate<boolean>(hasSequence(0)), 'FRAME leaked to MAIN');
         await until(async () => (await time()) > before, 'Video stopped while FROZEN');

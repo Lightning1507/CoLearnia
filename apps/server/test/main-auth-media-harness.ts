@@ -68,6 +68,7 @@ import { createTransportSignaling } from '../src/live/media/transport-signaling.
 import { createMediaBootstrapComposition } from '../src/live/media/media-bootstrap-composition.js';
 import { createMainAuthority } from '../src/live/session-manager/main-authority.js';
 import { createUploadService } from '../src/files/upload-service.js';
+import { meetingHistoryScopeIndex } from '../src/messaging/meeting-history.js';
 import { createUploadRouter } from '../src/files/upload-router.js';
 import { createAttachmentDownload } from '../src/files/download-router.js';
 import type { ResolveMeetingFile } from '../src/files/meeting-file-context.js';
@@ -196,6 +197,7 @@ export async function setup(
     boardConfig?: { liveStrokeTtlMs: number; intentTtlMs: number };
     meetingImages?: {
       scratchRoot: string;
+      imagePixels?: number;
       storage: Parameters<typeof createUploadService>[0]['storage'] &
         Parameters<typeof createAttachmentDownload>[0]['storage'];
     };
@@ -232,6 +234,11 @@ export async function setup(
   )
     throw new Error('Direct media test requires a loopback origin');
   const origin = config.APP_ORIGIN;
+  if (options.meetingImages) {
+    await database.connection
+      .db!.collection('conversations')
+      .createIndex(meetingHistoryScopeIndex.key, { name: meetingHistoryScopeIndex.name });
+  }
   const coordinator = createOperationCoordinator();
   const revocations = createAccessRevocationCoordinator({ coordinator });
   const access = createWorkspaceAccessService(
@@ -422,7 +429,7 @@ export async function setup(
       ready: () => true,
       budget: {
         scratchRoot: options.meetingImages.scratchRoot,
-        imagePixels: 10000,
+        imagePixels: options.meetingImages.imagePixels ?? 10000,
         executionMs: 5000,
         queryMs: 750,
         processInFlight: 2,

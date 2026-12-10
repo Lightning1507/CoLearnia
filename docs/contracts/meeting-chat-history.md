@@ -20,6 +20,10 @@ Khi một cặp đang mở, panel gửi `conversationId` thay cho `before` tới
 
 ## Ảnh
 
+Ảnh composite từ board đi qua cùng upload/bind/download, với context bổ sung
+theo [SCRUM-138 capture/chat](board-chat-capture.md). Ảnh này có file/reference
+riêng; nhận ảnh không cấp quyền snapshot hoặc FRAME gốc.
+
 Upload và download dùng các đường `uploads` và `files/:fileId/content` của kênh cùng cookie và quy tắc CSRF hiện có. Header `X-Meeting-Chat-Context` chứa socketId, sessionId, epoch, callGeneration, audienceEpoch, expectedPolicyRevision và scope. Upload thêm destination. Server so cookie với auth của socket rồi kiểm lại scope/host trước ghi, sau ghi và khi bind.
 
 Ảnh JPEG, PNG hoặc WebP giữ cùng ngưỡng byte, pixel và quota của adapter upload. Gửi một ảnh bằng `imageId` từ receipt STAGED, có thể gửi kèm text hoặc để text rỗng. Tin và binding READY ghi cùng transaction. Đọc ảnh kiểm conversation ở scope hiện tại hoặc cặp HOST_PRIVATE và kiểm binding message. Stream được đăng ký để thu theo scope, phiên hoặc quyền. Khi runtime đổi quyền, client hủy việc đọc và bỏ blob URL của phạm vi cũ.

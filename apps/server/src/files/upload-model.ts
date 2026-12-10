@@ -1,6 +1,6 @@
 import type { Types } from 'mongoose';
 import { attachmentBytes, attachmentMimeSchema } from '@colearnia/contracts';
-import type { StagedAttachment } from '@colearnia/contracts';
+import type { MeetingChatFileContext, StagedAttachment } from '@colearnia/contracts';
 import type { IndexRequirement } from '../lib/database-preflight.js';
 
 export const attachmentUploadIndexes = [
@@ -179,6 +179,7 @@ export type AttachmentUploadDocument = {
     conversationId: Types.ObjectId;
     channelId: Types.ObjectId | null;
     meetingStamp?: string;
+    meetingCapture?: MeetingChatFileContext['boardCapture'];
   };
   authorization: {
     memberships: [

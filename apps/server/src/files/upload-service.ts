@@ -3,12 +3,14 @@ import { createReadStream } from 'node:fs';
 import { unlink } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { Types } from 'mongoose';
 import type { ClientSession } from 'mongoose';
 import {
   stagedAttachmentSchema,
   meetingChatImageSchema,
   meetingChatImageMimeSchema,
+  meetingBoardCaptureSchema,
   textAttachmentIdsSchema,
   textAttachmentSchema,
 } from '@colearnia/contracts';
@@ -187,6 +189,9 @@ export function createUploadService(options: {
               conversationId: id,
               channelId: objectId(slot.channelId),
               meetingStamp: meetingFileStamp(context),
+              ...(slot.meeting?.boardCapture && {
+                meetingCapture: meetingBoardCaptureSchema.parse(slot.meeting.boardCapture),
+              }),
             },
             authorization: {
               memberships: [
@@ -302,7 +307,8 @@ export function createUploadService(options: {
       (row.scope.channelId?.toHexString() ?? null) !==
         (scope.scope.channelId?.toHexString() ?? null) ||
       !row.scope.conversationId.equals(scope.scope.conversationId) ||
-      row.scope.meetingStamp !== scope.scope.meetingStamp
+      row.scope.meetingStamp !== scope.scope.meetingStamp ||
+      !isDeepStrictEqual(row.scope.meetingCapture, scope.scope.meetingCapture)
     )
       throw new UploadError('NOT_FOUND');
     const { memberships, channel } = scope.authorization;
@@ -806,22 +812,32 @@ export function createUploadService(options: {
   }
 
   const bindMeetingImage: MeetingImageBinder = async (
-    { context, conversationId, fileId, messageId },
+    { context, conversationId, fileId, messageId, boardCapture, validateCapture },
     session,
     remaining,
   ) => {
     if (stopped || !options.ready() || !session.inTransaction())
       throw new UploadError('DEPENDENCY_UNAVAILABLE');
+    const filter = {
+      ...stagedFilter(
+        { actor: context.auth, conversationId, channelId: context.access.channelId },
+        context.access,
+        fileId,
+      ),
+      'scope.meetingStamp': meetingFileStamp(context),
+      mimeType: { $in: meetingChatImageMimeSchema.options },
+    };
+    const staged = await files().findOne(filter, { session, ...databaseQueryOptions(remaining) });
+    if (!staged || !isDeepStrictEqual(staged.scope.meetingCapture, boardCapture))
+      throw new UploadError('CONFLICT');
+    if (staged.scope.meetingCapture !== undefined) {
+      const saved = meetingBoardCaptureSchema.safeParse(staged.scope.meetingCapture);
+      if (!saved.success) throw new UploadError('CONFLICT');
+      if (!validateCapture) throw new UploadError('DEPENDENCY_UNAVAILABLE');
+      validateCapture(saved.data);
+    }
     const row = await files().findOneAndUpdate(
-      {
-        ...stagedFilter(
-          { actor: context.auth, conversationId, channelId: context.access.channelId },
-          context.access,
-          fileId,
-        ),
-        'scope.meetingStamp': meetingFileStamp(context),
-        mimeType: { $in: meetingChatImageMimeSchema.options },
-      },
+      { ...filter, 'scope.meetingCapture': staged.scope.meetingCapture ?? { $exists: false } },
       {
         $set: {
           state: 'READY',

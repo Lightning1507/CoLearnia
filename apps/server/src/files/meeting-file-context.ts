@@ -9,6 +9,7 @@ import { UploadError } from './upload-error.js';
 
 export type MeetingFileGate = {
   destination: MeetingChatFileContext['destination'];
+  boardCapture?: MeetingChatFileContext['boardCapture'];
   run<T>(work: (context: LiveContext) => Promise<T>): Promise<T>;
 };
 

@@ -18,6 +18,7 @@ import type { StageVideoContentRect } from './stageVideoContentRect';
 import { StageCanvasOverlay } from '../board/StageCanvasOverlay';
 import type { MainBoardView } from '../board/MainBoardDrawingLayer';
 import type { MainBoardTransport } from '../board/useMainBoard';
+import { BoardCaptureContext, createBoardCaptureBridge } from '../board/boardCaptureContext';
 
 const statusLabels: Record<CallSnapshot['status'], string> = {
   idle: 'Chưa tham gia cuộc gọi',
@@ -116,7 +117,16 @@ function StageVideo({
   );
 }
 
-export function RoomShell({
+export function RoomShell(props: RoomShellProps) {
+  const [captureBridge] = useState(createBoardCaptureBridge);
+  return (
+    <BoardCaptureContext value={captureBridge}>
+      <RoomContents {...props} />
+    </BoardCaptureContext>
+  );
+}
+
+function RoomContents({
   channelName,
   sessionId,
   useWorkspaceWidth = false,

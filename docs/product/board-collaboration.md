@@ -90,6 +90,13 @@ Khi thành viên trở về MAIN do rời nhóm, host đóng DISCUSSION hoặc h
 
 Theo quyết định team 27/10/2026, bản này không có projection công bố hình+nét, endpoint frame presentation hoặc thư viện/export bài làm. Phát biểu sau thảo luận dùng mic thông thường tại MAIN; xem [quy tắc về phòng chung](groups-media-policy.md#82-kết-thúc-chia-nhóm-và-về-phòng-chung).
 
+Phạm vi bổ sung được giao trong SCRUM-138 (S2-M5-06): participant có quyền xem
+board hiện hành có thể chụp hình nguồn/FRAME cùng nét đã commit và gửi một ảnh
+mới qua meeting chat Everyone (MAIN/nhóm hiện tại) hoặc Host đã chọn. Đây là
+attachment độc lập theo ACL chat, không cấp quyền board/FRAME cho người nhận.
+Đổi nhóm, host, source LIVE hoặc FRAME trong thao tác chờ phải từ chối stale,
+không tự đổi đích. Chi tiết integration tại [contract capture/chat](../contracts/board-chat-capture.md).
+
 ### 7.4. Board source theo group mode
 
 Theo [group modes](group-modes.md), board DISCUSSION dùng MAIN screen, không cho nhóm share riêng. ACTIVITY dùng nguồn thuộc nhóm, không tự nhận/fallback MAIN. Intent/stroke/snapshot gắn sourceScopeId, sourceId và revision ngoài board scope/version để không áp nét hoặc request cũ lên nguồn khác. ACTIVITY dùng screen duy nhất đang share của nhóm theo quyết định đã chốt; đổi người share tăng source revision, invalidate intent/live overlay cũ, không gắn nét sai nguồn. Không có nguồn hợp lệ thì báo rõ thay vì giả live.

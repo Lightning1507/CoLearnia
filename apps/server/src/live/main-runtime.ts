@@ -304,16 +304,29 @@ export function createMainRuntime(options: {
     database: options.database,
     withContext,
     admit: admitMeetingChat,
+    validateCapture(context, input, policy, share) {
+      if (!input.boardCapture) return;
+      try {
+        board.validateCapture(input.boardCapture, {
+          context,
+          phase: policy.session.phase,
+          ...resolveBoardSource(sources, context, policy, share),
+        });
+      } catch {
+        throw new UploadError('CONFLICT');
+      }
+    },
     recipients: registry.meetingChatRecipients,
     publish: (socketId, event) => sockets.get(socketId)?.emit('meeting.chat.message', event),
   });
   const meetingFileGate: ResolveMeetingFile = (input, actor) => ({
     destination: input.destination,
+    ...(input.boardCapture && { boardCapture: input.boardCapture }),
     async run(work) {
       return await withContext(
         input.socketId,
         input,
-        async (result) => {
+        async (result, _, policy, share) => {
           if (!result.ok) throw new UploadError('CONFLICT');
           const { context } = result;
           if (
@@ -328,6 +341,18 @@ export function createMainRuntime(options: {
             !sameSessionScope(context.scope, input.scope)
           )
             throw new UploadError('CONFLICT');
+          if (input.boardCapture) {
+            if (!policy || !share) throw new UploadError('CONFLICT');
+            try {
+              board.validateCapture(input.boardCapture, {
+                context,
+                phase: policy.session.phase,
+                ...resolveBoardSource(sources, context, policy, share),
+              });
+            } catch {
+              throw new UploadError('CONFLICT');
+            }
+          }
           return work(context);
         },
         'BOUNDED_MEETING_WRITE',
@@ -481,6 +506,7 @@ export function createMainRuntime(options: {
       }
     },
     resolveBoardIntent,
+    inspectBoardCaptures: board.inspectCaptures,
     meetingFileGate,
     registry,
     channelRouter,

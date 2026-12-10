@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   attachmentBytes,
@@ -14,6 +14,8 @@ import type {
 } from '@colearnia/contracts';
 import { attachmentUploadId } from '../../text/text-attachment-api';
 import type { MainCall } from '../runtime/mainCall';
+import { BoardCaptureContext } from '../board/boardCaptureContext';
+import type { BoardCapture } from '../board/boardCaptureContext';
 
 type Inbox = Extract<ReturnType<typeof meetingChatInboxAckSchema.parse>, { data: unknown }>['data'];
 type Pair = Inbox['conversations'][number];
@@ -55,6 +57,8 @@ export function MeetingChatPanel({
   const { messages, cursor, browsingOlder } = history;
   const [text, setText] = useState('');
   const [file, setFile] = useState<File>();
+  const boardBridge = useContext(BoardCaptureContext);
+  const boardImage = useRef<BoardCapture | undefined>(undefined);
   const filePicker = useRef<HTMLInputElement>(null);
   const [confirmImage, setConfirmImage] = useState(false);
   const [preview, setPreview] = useState<{ id: string; url: string }>();
@@ -69,6 +73,18 @@ export function MeetingChatPanel({
   const latest = useRef(projection);
   const operation = useRef(false);
   const selection = useRef(0);
+  const sendAbort = useRef<AbortController | undefined>(undefined);
+  useEffect(() => {
+    if (!file || !boardImage.current || sending) return;
+    const timer = setTimeout(() => {
+      boardImage.current = undefined;
+      upload.current = undefined;
+      intent.current = undefined;
+      setFile(undefined);
+      setNotice('Ảnh chờ đã hết hạn. Kiểm tra lịch sử trước khi chụp lại.');
+    }, 120_000);
+    return () => clearTimeout(timer);
+  }, [file, sending]);
   useEffect(
     () => () => {
       if (preview) URL.revokeObjectURL(preview.url);
@@ -206,6 +222,7 @@ export function MeetingChatPanel({
     setHistory(emptyHistory);
     setText('');
     setFile(undefined);
+    boardImage.current = undefined;
     setConfirmImage(false);
     if (filePicker.current) filePicker.current.value = '';
     upload.current = undefined;
@@ -267,9 +284,13 @@ export function MeetingChatPanel({
     }
   }
 
-  async function send(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!destination || sending || confirmImage || (!text.trim() && !file)) return;
+  async function send(event?: FormEvent<HTMLFormElement>, capture = false) {
+    event?.preventDefault();
+    if (!destination || sending || confirmImage || (!capture && !text.trim() && !file)) return;
+    if (boardImage.current && !boardImage.current.isCurrent()) {
+      setNotice('Bảng hoặc đích gửi đã đổi. Bỏ ảnh cũ và chụp lại trước khi gửi.');
+      return;
+    }
     if (
       file &&
       upload.current?.revision !== undefined &&
@@ -289,23 +310,56 @@ export function MeetingChatPanel({
     operation.current = true;
     setSending(true);
     setNotice('');
+    const cancellation = new AbortController();
+    sendAbort.current = cancellation;
+    const signal = AbortSignal.any([
+      lifetime.current.signal,
+      cancellation.signal,
+      AbortSignal.timeout(120_000),
+    ]);
+    let unknown = false;
     try {
+      let selectedFile = file;
+      if (capture) {
+        if (!boardBridge) throw new Error('VIDEO_NOT_READY');
+        setNotice('Đang chụp hình và nét vẽ…');
+        const result = await boardBridge.capture(signal);
+        boardImage.current = result;
+        selectedFile = result.file;
+        setFile(result.file);
+        upload.current = undefined;
+      }
       let imageId: string | undefined;
-      if (file) {
-        const pending =
-          upload.current?.file === file
+      if (selectedFile) {
+        if (boardImage.current && !boardImage.current.isCurrent())
+          throw new Error('SOURCE_CHANGED');
+        let pending =
+          upload.current?.file === selectedFile
             ? upload.current
-            : { file, id: attachmentUploadId(), revision: projection.policyRevision };
+            : { file: selectedFile, id: attachmentUploadId(), revision: projection.policyRevision };
         upload.current = pending;
-        const signal = lifetime.current.signal;
         if (!pending.imageId) {
-          const api = await call.meetingImageApi(projection, signal, destination);
-          const staged = await api.upload(pending.id, file, signal, () => {});
+          setNotice('Đang tải ảnh…');
+          const api = await call.meetingImageApi(
+            projection,
+            signal,
+            destination,
+            boardImage.current && {
+              board: boardImage.current.board,
+              frameId: boardImage.current.frameId,
+            },
+          );
+          const staged = await api.upload(pending.id, selectedFile, signal, () => {});
           if (staged.state !== 'STAGED') throw new Error('Ảnh chưa sẵn sàng.');
-          pending.imageId = staged.fileId;
+          pending = { ...pending, imageId: staged.fileId };
+          upload.current = pending;
         }
         imageId = pending.imageId;
       }
+      signal.throwIfAborted();
+      if (boardImage.current && !boardImage.current.isCurrent()) throw new Error('SOURCE_CHANGED');
+      setNotice('Đang gửi tin…');
+      unknown = true;
       const reply = meetingChatSendAckSchema.parse(
         await call.meetingChatCommand(
           projection,
@@ -315,11 +369,19 @@ export function MeetingChatPanel({
             text: text.trim() ? text : '',
             destination,
             ...(imageId && { imageId }),
+            ...(boardImage.current && {
+              boardCapture: {
+                board: boardImage.current.board,
+                frameId: boardImage.current.frameId,
+              },
+            }),
           },
-          lifetime.current.signal,
+          signal,
         ),
       );
+      unknown = false;
       if ('error' in reply) throw new Error(reply.error.message);
+      setNotice('Đã gửi ảnh hoặc tin nhắn.');
       if (!tabHasHistory) setNotice('Đã gửi riêng cho Host. Tin sẽ xuất hiện trong Hộp thư Host.');
       if (tabHasHistory)
         setHistory((existing) =>
@@ -330,12 +392,26 @@ export function MeetingChatPanel({
       intent.current = undefined;
       upload.current = undefined;
       setFile(undefined);
+      boardImage.current = undefined;
       if (filePicker.current) filePicker.current.value = '';
       setText('');
-    } catch {
-      setNotice('Chưa xác nhận được tin. Kiểm tra lại đích trước khi thử gửi.');
+    } catch (error) {
+      if (!lifetime.current.signal.aborted)
+        setNotice(
+          (error instanceof Error && error.message === 'SOURCE_CHANGED') ||
+            (boardImage.current && !boardImage.current.isCurrent())
+            ? 'Bảng hoặc đích gửi đã đổi. Bỏ ảnh cũ và chụp lại trước khi gửi.'
+            : unknown
+              ? 'Chưa xác định kết quả gửi. Kiểm tra lịch sử; thử lại giữ nguyên mã tin để tránh gửi trùng.'
+              : error instanceof Error && error.message === 'VIDEO_NOT_READY'
+                ? 'Chưa có hình nguồn hoặc FRAME sẵn sàng để chụp.'
+                : error instanceof Error && error.message === 'FRAME_TOO_LARGE'
+                  ? 'Ảnh vượt giới hạn kích thước hoặc dung lượng cho phép.'
+                  : 'Chưa thể chụp hoặc gửi ảnh. Kiểm tra nguồn hình, quyền và đích chat trước khi thử lại.',
+        );
     } finally {
       operation.current = false;
+      sendAbort.current = undefined;
       setSending(false);
     }
   }
@@ -499,6 +575,7 @@ export function MeetingChatPanel({
                   setNotice('Chọn ảnh JPEG, PNG hoặc WebP tối đa 10 MiB.');
                   return;
                 }
+                boardImage.current = undefined;
                 setFile(selected);
                 setConfirmImage(false);
                 intent.current = undefined;
@@ -512,6 +589,7 @@ export function MeetingChatPanel({
               disabled={sending}
               onClick={() => {
                 setFile(undefined);
+                boardImage.current = undefined;
                 setConfirmImage(false);
                 if (filePicker.current) filePicker.current.value = '';
                 upload.current = undefined;
@@ -534,10 +612,24 @@ export function MeetingChatPanel({
               Xác nhận đích gửi ảnh
             </button>
           )}
+          {boardBridge && (
+            <button
+              type="button"
+              disabled={loading || sending || confirmImage || Boolean(file)}
+              onClick={() => void send(undefined, true)}
+            >
+              Chụp bảng và gửi tới {tab === 'EVERYONE' ? `Everyone · ${group}` : 'Host'}
+            </button>
+          )}
+          {sending && (
+            <button type="button" onClick={() => sendAbort.current?.abort()}>
+              Hủy thao tác gửi
+            </button>
+          )}
           <button
             type="submit"
             className="auth-primary"
-            disabled={sending || confirmImage || (!text.trim() && !file)}
+            disabled={loading || sending || confirmImage || (!text.trim() && !file)}
           >
             {sending ? 'Đang gửi…' : 'Gửi tin'}
           </button>

@@ -249,6 +249,25 @@ it('keeps the ACTIVITY camera grid before the first share while listening for a 
   }
 });
 
+it('retains the loaded frozen image when the stage has no visible rectangle for chat capture', async () => {
+  const f = await fixture();
+  try {
+    // No ResizeObserver measurement simulates the stage hidden by the chat panel.
+    await f.freeze();
+    const image = f.container.querySelector<HTMLImageElement>(
+      'img[alt="Hình đã tạm dừng của nhóm"]',
+    );
+    expect(image?.getAttribute('src')).toBe('blob:activity-frame');
+    expect(image?.style.width).toBe('0px');
+    await f.render();
+    expect(f.container.querySelector('img[alt="Hình đã tạm dừng của nhóm"]')).toBe(image);
+    expect(f.unsubscribe).not.toHaveBeenCalled();
+    expect(f.stop).not.toHaveBeenCalled();
+  } finally {
+    await f.dispose();
+  }
+});
+
 it('returns to the camera grid on Resume without a source and keeps the board subscription mounted', async () => {
   const f = await fixture();
   try {
