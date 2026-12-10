@@ -116,6 +116,33 @@ function fixture() {
     },
   };
 }
+it('validates chat capture context against current source, scope, frame and kill switch', () => {
+  const f = fixture();
+  const snapshot = f.snapshot();
+  const capture = { board: snapshot.context, frameId: null };
+  expect(() => f.runtime.validateCapture(capture, f.resolved())).not.toThrow();
+  expect(() =>
+    f.runtime.validateCapture(capture, f.resolved(actor, { ...source, sourceRevision: 2 })),
+  ).toThrow('SOURCE_CHANGED');
+  expect(() =>
+    f.runtime.validateCapture(
+      capture,
+      f.resolved({ ...actor, scope: { type: 'GROUP', groupId: groupB, mode: 'DISCUSSION' } }),
+    ),
+  ).toThrow('FORBIDDEN');
+  expect(() =>
+    f.runtime.validateCapture({ ...capture, frameId: randomUUID() }, f.resolved()),
+  ).toThrow('CONFLICT');
+  expect(() =>
+    f.runtime.validateCapture(
+      { ...capture, board: { ...capture.board, epoch: randomUUID() } },
+      f.resolved(),
+    ),
+  ).toThrow('CONFLICT');
+  f.runtime.setEnabled(false);
+  expect(() => f.runtime.validateCapture(capture, f.resolved())).toThrow('DEPENDENCY_UNAVAILABLE');
+});
+
 function cleanup(context = actor): SessionCleanupRequest {
   return {
     sessionId: context.sessionId,

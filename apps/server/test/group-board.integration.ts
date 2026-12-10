@@ -17,7 +17,7 @@ import {
   activityLifecycleAckSchema,
   hostControlsAckSchema,
 } from '@colearnia/contracts';
-import type { MainBoardSource } from '@colearnia/contracts';
+import type { MainBoardSource, MeetingChatSendInput } from '@colearnia/contracts';
 import {
   setup,
   initializeDatabase,
@@ -39,12 +39,14 @@ function data<T extends { data: unknown } | { error: { code: string } }>(ack: T)
 async function fixture(
   boardFrames?: NonNullable<Parameters<typeof setup>[0]>['boardFrames'],
   now?: () => number,
+  meetingImages?: NonNullable<Parameters<typeof setup>[0]>['meetingImages'],
 ) {
   const f = await setup({
     productionRuntime: true,
     boardConfig: { liveStrokeTtlMs: 30_000, intentTtlMs: 5000 },
     ...(boardFrames && { boardFrames }),
     ...(now && { now }),
+    ...(meetingImages && { meetingImages }),
   });
   async function enter(account: typeof f.host) {
     const socket = await f.connect(account, { sessionProjectionVersion: 2 });
@@ -526,6 +528,299 @@ it('uses only the current ACTIVITY share and authorizes host help and source-own
 
 // Mongo/auth/Socket.IO/native composition are real. Object I/O is an explicit
 // test double; this is not evidence for private R2 or a decoded browser frame.
+it('binds fresh board images to scoped chat, isolates Host access and fences stale sends through mounted handlers', async () => {
+  const store = await createFrameFixtureStorage();
+  registerDisposer(store.dispose);
+  let uploadBarrier: { entered(): void; wait: Promise<void> } | undefined;
+  const s = await fixture(store.options, undefined, {
+    scratchRoot: store.options.budget.scratchRoot,
+    storage: {
+      ...store.storage,
+      async put(...args) {
+        const barrier = uploadBarrier;
+        if (barrier) {
+          barrier.entered();
+          await barrier.wait;
+        }
+        return store.storage.put(...args);
+      },
+    },
+  });
+  const groupId = await group(s.a, [s.a, s.b]);
+  await group(s.c, [s.c, s.d]);
+  const source = await s.share(s.host);
+  const stagedFrame = await stageActivityFrame(s, s.a, source);
+  await stagedFrame.post('/commit', stagedFrame.commit).expect(200);
+  const snap = await s.snapshot(s.a, source);
+  const boardCapture = { board: snap.context, frameId: snap.frame!.frameId };
+  const image = await sharp({
+    create: { width: 16, height: 9, channels: 3, background: '#ff4655' },
+  })
+    .png()
+    .toBuffer();
+  const context = async (actor: typeof s.a) => {
+    const scope = (await actor.context()).scope;
+    return {
+      ...(await actor.stamp()),
+      scope: scope.type === 'MAIN' ? { type: 'MAIN' } : { type: 'GROUP', groupId: scope.groupId },
+    };
+  };
+  const stage = async (destination: object, expectedStatus = 200) => {
+    const timestamp = Date.now().toString(16).padStart(12, '0');
+    const uploadId = `${timestamp.slice(0, 8)}-${timestamp.slice(8)}-7${randomUUID().slice(15)}`;
+    const stamp = await context(s.a);
+    const { requestId: _requestId, ...fileStamp } = stamp;
+    void _requestId;
+    const response = await s.f.http
+      .put(`/api/v1/channels/${s.f.channel.id}/uploads/${uploadId}`)
+      .set('Origin', origin)
+      .set('Cookie', s.a.account.cookie)
+      .set('X-CSRF-Token', s.a.account.data.csrfToken)
+      .set('X-Upload-Bytes', String(image.length))
+      .set('X-Upload-Sha256', createHash('sha256').update(image).digest('hex'))
+      .set(
+        'X-Meeting-Chat-Context',
+        JSON.stringify({ ...fileStamp, socketId: s.a.socket.id, destination, boardCapture }),
+      )
+      .attach('file', image, { filename: 'board.png', contentType: 'image/png' })
+      .expect(expectedStatus);
+    return { fileId: response.body.data?.fileId as string, stamp };
+  };
+  const everyone = { type: 'EVERYONE' };
+  const toHost = { type: 'HOST', participantId: s.host.participantId };
+  const first = await stage(everyone);
+  expect(first.fileId).not.toBe(stagedFrame.fileId);
+  const input = {
+    ...first.stamp,
+    clientMessageId: randomUUID(),
+    text: '',
+    imageId: first.fileId,
+    destination: everyone,
+    boardCapture,
+  };
+  expect(
+    await s.a.send('meeting.chat.send', {
+      ...input,
+      boardCapture: { ...boardCapture, frameId: null },
+    }),
+  ).toMatchObject({ error: { code: 'CONFLICT' } });
+  const incoming: unknown[] = [];
+  s.c.socket.on('meeting.chat.message', (packet) => incoming.push(packet));
+  const delivered = new Promise<unknown>((resolve) =>
+    s.b.socket.once('meeting.chat.message', resolve),
+  );
+  const sent = await s.a.send('meeting.chat.send', input);
+  expect(sent).toMatchObject({ data: { message: { image: { fileId: first.fileId } } } });
+  expect(await delivered).toMatchObject({ message: { image: { fileId: first.fileId } } });
+  expect(await s.a.send('meeting.chat.send', { ...input, requestId: randomUUID() })).toMatchObject({
+    data: { message: { id: sent.data.message.id } },
+  });
+  expect(incoming).toEqual([]);
+  const get = async (actor: typeof s.a, fileId: string) => {
+    const { requestId: _requestId, ...stamp } = await context(actor);
+    void _requestId;
+    return s.f.http
+      .get(`/api/v1/channels/${s.f.channel.id}/files/${fileId}/content`)
+      .set('Cookie', actor.account.cookie)
+      .set('X-Meeting-Chat-Context', JSON.stringify({ ...stamp, socketId: actor.socket.id }));
+  };
+  expect((await get(s.b, first.fileId)).status).toBe(200);
+  expect((await get(s.c, first.fileId)).status).toBe(404);
+  expect((await get(s.host, first.fileId)).status).toBe(404);
+  const second = await stage(toHost);
+  expect(
+    await s.a.send('meeting.chat.send', {
+      ...second.stamp,
+      clientMessageId: randomUUID(),
+      text: '',
+      imageId: second.fileId,
+      destination: toHost,
+      boardCapture,
+    }),
+  ).toMatchObject({ data: { message: { image: { fileId: second.fileId } } } });
+  expect((await get(s.host, second.fileId)).body).toEqual(image);
+  expect((await stagedFrame.get(s.host)).status).not.toBe(200);
+  expect(
+    await s.host.send('board.main.command', {
+      ...(await s.host.stamp()),
+      kind: 'SNAPSHOT',
+      payload: { source, scope: { type: 'GROUP', groupId } },
+    }),
+  ).toMatchObject({ error: { code: 'FORBIDDEN' } });
+  const staleHost = await stage(toHost);
+  let entered!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  uploadBarrier = {
+    entered,
+    wait: new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  };
+  const uploading = stage(toHost, 409);
+  await started;
+  expect(
+    await s.host.send('host.transfer', {
+      ...(await s.host.control()),
+      payload: { targetParticipantId: s.c.participantId },
+    }),
+  ).toMatchObject({ data: { status: 'completed' } });
+  release();
+  await uploading;
+  uploadBarrier = undefined;
+  expect(
+    await s.a.send('meeting.chat.send', {
+      ...staleHost.stamp,
+      clientMessageId: randomUUID(),
+      text: '',
+      imageId: staleHost.fileId,
+      destination: toHost,
+      boardCapture,
+    }),
+  ).toMatchObject({ error: { code: 'CONFLICT' } });
+  expect((await get(s.c, second.fileId)).status).toBe(404);
+  const staleScope = await stage(everyone);
+  expect(
+    await s.a.send('discussion.leave', { ...(await s.a.control()), payload: { groupId } }),
+  ).toMatchObject({ data: { status: 'completed' } });
+  expect(
+    await s.a.send('meeting.chat.send', {
+      ...staleScope.stamp,
+      clientMessageId: randomUUID(),
+      text: '',
+      imageId: staleScope.fileId,
+      destination: everyone,
+      boardCapture,
+    }),
+  ).toMatchObject({ error: { code: 'CONFLICT' } });
+  expect(
+    await s.a.send('meeting.chat.send', {
+      ...(await context(s.a)),
+      clientMessageId: randomUUID(),
+      text: '',
+      imageId: staleScope.fileId,
+      destination: everyone,
+      boardCapture,
+    }),
+  ).toHaveProperty('error');
+  expect((await stagedFrame.get(s.b)).status).toBe(200);
+  expect(
+    await s.c.send('discussion.close', { ...(await s.c.control()), payload: { groupId } }),
+  ).toMatchObject({ data: { status: 'completed' } });
+  expect((await stagedFrame.get(s.b)).status).not.toBe(200);
+  expect((await get(s.host, second.fileId)).status).toBe(200);
+  expect(
+    await database.connection
+      .db!.collection('messages')
+      .countDocuments({ 'image.fileId': first.fileId }),
+  ).toBe(1);
+}, 60_000);
+
+it('keeps the staged capture identity authoritative when a send omits or replaces it after resume', async () => {
+  const store = await createFrameFixtureStorage();
+  registerDisposer(store.dispose);
+  const s = await fixture(store.options, undefined, {
+    scratchRoot: store.options.budget.scratchRoot,
+    storage: store.storage,
+  });
+  const groupId = await group(s.a, [s.a, s.b]);
+  const source = await s.share(s.host);
+  const frame = await stageActivityFrame(s, s.a, source);
+  await frame.post('/commit', frame.commit).expect(200);
+  const snapshot = await s.snapshot(s.a, source);
+  const boardCapture = { board: snapshot.context, frameId: snapshot.frame!.frameId };
+  const { requestId: _requestId, ...stamp } = await s.a.stamp();
+  void _requestId;
+  const fileContext = {
+    ...stamp,
+    socketId: s.a.socket.id,
+    scope: { type: 'GROUP', groupId },
+    destination: { type: 'EVERYONE' },
+  };
+  const image = await sharp({
+    create: { width: 16, height: 9, channels: 3, background: '#ff4655' },
+  })
+    .png()
+    .toBuffer();
+  const time = Date.now().toString(16).padStart(12, '0');
+  const uploadId = `${time.slice(0, 8)}-${time.slice(8)}-7${randomUUID().slice(15)}`;
+  const upload = (id: string, capture?: typeof boardCapture) =>
+    s.f.http
+      .put(`/api/v1/channels/${s.f.channel.id}/uploads/${id}`)
+      .set('Origin', origin)
+      .set('Cookie', s.a.account.cookie)
+      .set('X-CSRF-Token', s.a.account.data.csrfToken)
+      .set(
+        'X-Meeting-Chat-Context',
+        JSON.stringify({ ...fileContext, ...(capture && { boardCapture: capture }) }),
+      )
+      .set('X-Upload-Bytes', String(image.length))
+      .set('X-Upload-Sha256', createHash('sha256').update(image).digest('hex'))
+      .attach('file', image, { filename: 'capture.png', contentType: 'image/png' })
+      .expect(200);
+  const uploaded = await upload(uploadId, boardCapture);
+  const fileId = uploaded.body.data.fileId as string;
+  const files = database.connection.db!.collection('files');
+  expect((await files.findOne({ uploadId }))?.scope.meetingCapture).toEqual(boardCapture);
+  const send = (capture?: NonNullable<MeetingChatSendInput['boardCapture']>, imageId = fileId) =>
+    s.a.send('meeting.chat.send', {
+      ...stamp,
+      requestId: randomUUID(),
+      scope: { type: 'GROUP', groupId },
+      clientMessageId: randomUUID(),
+      text: '',
+      imageId,
+      destination: { type: 'EVERYONE' },
+      ...(capture && { boardCapture: capture }),
+    });
+  expect(await send()).toMatchObject({ error: { code: 'CONFLICT' } });
+  const ordinaryId = uploadId.slice(0, 15) + randomUUID().slice(15);
+  const ordinary = await upload(ordinaryId);
+  const ordinaryFileId = ordinary.body.data.fileId as string;
+  expect((await files.findOne({ uploadId: ordinaryId }))?.scope).not.toHaveProperty(
+    'meetingCapture',
+  );
+  expect(await send(boardCapture, ordinaryFileId)).toMatchObject({ error: { code: 'CONFLICT' } });
+  expect(await send(undefined, ordinaryFileId)).toMatchObject({
+    data: { message: { image: { fileId: ordinaryFileId } } },
+  });
+  // Upload/status retry cannot remove the durable capture condition either.
+  await s.f.http
+    .get(`/api/v1/channels/${s.f.channel.id}/uploads/${uploadId}`)
+    .set('Cookie', s.a.account.cookie)
+    .set('X-Meeting-Chat-Context', JSON.stringify(fileContext))
+    .expect(404);
+  await frame
+    .post('/resume', {
+      ...frame.request,
+      ...(await s.a.stamp()),
+      frameId: boardCapture.frameId,
+      baseVersion: snapshot.version,
+    })
+    .expect(200);
+  const live = await s.snapshot(s.a, source);
+  expect(live.frame).toBeNull();
+  const currentStamp = await s.a.stamp();
+  expect(currentStamp.expectedPolicyRevision).toBe(stamp.expectedPolicyRevision);
+  expect(currentStamp.audienceEpoch).toBe(stamp.audienceEpoch);
+  // This new identity passes runtime validation, but does not own the staged receipt.
+  expect(await send({ board: live.context, frameId: null })).toMatchObject({
+    error: { code: 'CONFLICT' },
+  });
+  expect(await send()).toMatchObject({ error: { code: 'CONFLICT' } });
+  expect(await send(boardCapture)).toMatchObject({ error: { code: 'CONFLICT' } });
+  expect(await files.findOne({ uploadId })).toMatchObject({
+    state: 'STAGED',
+    binding: null,
+    scope: { meetingCapture: boardCapture },
+  });
+  expect(
+    await database.connection.db!.collection('messages').countDocuments({ 'image.fileId': fileId }),
+  ).toBe(0);
+}, 60_000);
+
 async function frameFixture(now?: () => number) {
   const storage = await createFrameFixtureStorage();
   registerDisposer(storage.dispose);
