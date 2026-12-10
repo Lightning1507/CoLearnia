@@ -39,6 +39,8 @@ export type MeetingImageBinder = (
     conversationId: string;
     fileId: string;
     messageId: Types.ObjectId;
+    boardCapture?: MeetingChatSendInput['boardCapture'];
+    validateCapture?(capture: NonNullable<MeetingChatSendInput['boardCapture']>): void;
   },
   session: ClientSession,
   remaining: () => number,
@@ -179,6 +181,7 @@ async function persist(
   context: LiveContext,
   input: MeetingChatSendInput,
   bindImage?: MeetingImageBinder,
+  validateCapture?: Parameters<MeetingImageBinder>[0]['validateCapture'],
 ) {
   const scopeTime =
     context.scope.type === 'GROUP' && context.scope.mode === 'ACTIVITY'
@@ -248,6 +251,8 @@ async function persist(
           conversationId: id.toHexString(),
           fileId: input.imageId,
           messageId,
+          ...(input.boardCapture && { boardCapture: input.boardCapture }),
+          ...(validateCapture && { validateCapture }),
         },
         session,
         beforeQuery!,
@@ -347,6 +352,16 @@ export function createMeetingSend(options: {
               context,
               input,
               options.bindImage,
+              (capture) => {
+                if (!policy || !share || !options.validateCapture)
+                  throw new SendDenied('DEPENDENCY_UNAVAILABLE');
+                options.validateCapture(
+                  context,
+                  { ...input, boardCapture: capture },
+                  policy,
+                  share,
+                );
+              },
             );
             const recipients = inserted ? options.recipients(context, privateUsers) : [];
             return { message, recipients };

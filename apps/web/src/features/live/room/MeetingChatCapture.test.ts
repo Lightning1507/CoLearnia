@@ -4,13 +4,23 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { roomProjection } from '../../../../test/browser/room-management/fixtures';
 import type { MainCall } from '../runtime/mainCall';
+import { attachmentBytes } from '@colearnia/contracts';
 import { BoardCaptureContext, createBoardCaptureBridge } from '../board/boardCaptureContext';
 import type { BoardCapture } from '../board/boardCaptureContext';
 import { MeetingChatPanel } from './MeetingChatPanel';
 
-it.each([false, true])(
-  'uses the chosen destination and rejects stale upload completion: %s',
-  async (stale) => {
+it.each([
+  [false, undefined],
+  [true, undefined],
+  [false, 'mime'],
+  [true, 'mime'],
+  [false, 'empty'],
+  [true, 'empty'],
+  [false, 'oversize'],
+  [true, 'oversize'],
+] as const)(
+  'retains capture identity across upload/retry: stale=%s invalidFile=%s',
+  async (stale, invalidFile) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const rootElement = document.createElement('div');
     const root = createRoot(rootElement);
@@ -78,18 +88,43 @@ it.each([false, true])(
       )!;
       await act(async () => captureButton.click());
       expect(upload).toHaveBeenCalledOnce();
-      current = !stale;
+      current = invalidFile ? true : !stale;
       await act(async () => finish());
-      if (stale) {
+      if (stale && !invalidFile) {
         expect(sends).toHaveLength(0);
         expect(rootElement.textContent).toContain('Bảng hoặc đích gửi đã đổi');
       } else {
         expect(rootElement.textContent).toContain('Chưa xác định kết quả gửi');
+        if (invalidFile) {
+          current = !stale;
+          const file = new File(
+            invalidFile === 'empty' ? [] : ['invalid selection'],
+            'wrong-file',
+            {
+              type: invalidFile === 'mime' ? 'application/pdf' : 'image/png',
+            },
+          );
+          if (invalidFile === 'oversize')
+            Object.defineProperty(file, 'size', { value: attachmentBytes + 1 });
+          const picker = rootElement.querySelector<HTMLInputElement>('input[type=file]')!;
+          await act(async () => {
+            Object.defineProperty(picker, 'files', { configurable: true, value: [file] });
+            picker.dispatchEvent(new Event('change', { bubbles: true }));
+          });
+          expect(rootElement.textContent).toContain('Chọn ảnh JPEG, PNG hoặc WebP');
+          expect(rootElement.textContent).toContain('Bỏ ảnh board.png');
+        }
         await act(async () =>
           rootElement
             .querySelector('form')!
             .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
         );
+        if (invalidFile && stale) {
+          expect(sends).toHaveLength(1);
+          expect(rootElement.textContent).toContain('Bảng hoặc đích gửi đã đổi');
+          expect(upload).toHaveBeenCalledOnce();
+          return;
+        }
         expect(sends).toHaveLength(2);
         expect(sends[0]).toEqual(sends[1]);
         expect(sends[0]).toMatchObject({

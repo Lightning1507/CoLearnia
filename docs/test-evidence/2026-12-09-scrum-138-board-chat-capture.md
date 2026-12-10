@@ -196,3 +196,46 @@ account. Nhánh sẽ đặt trên main đã merge SCRUM-137, giữ diff chỉ SC
 PR title:
 `feat(board): integrate canvas capture with meeting chat [SCRUM-138]`.
 PR phải ghi giới hạn R2/check/review, không tuyên bố task end-to-end Done.
+
+## Review follow-up 10/12/2026 — WANNAREST
+
+Baseline review `655c646`: fast-forward nhánh để giữ nguyên merge SCRUM-104, không
+rebase/amend commit của người khác. Sửa hai nhận xét P2:
+
+- Composer chỉ bỏ metadata capture khi thực sự thay/bỏ file. MIME sai, file rỗng
+  hoặc quá byte budget giữ nguyên file board, receipt và clientMessageId đang chờ
+  ACK. Sáu regression bổ sung kiểm ba loại file sai khi context còn hợp lệ/stale:
+  context hợp lệ retry cùng payload/receipt, stale không phát thêm send.
+- Upload lưu identity capture đã qua gate vào `files.scope.meetingCapture`.
+  Upload/status retry không được gỡ/thay identity. Binder đọc receipt trong cùng
+  transaction, yêu cầu identity request khớp metadata rồi revalidate identity đã
+  lưu bằng callback dưới registry.withContext trước READY/message commit. Thiếu
+  hoặc lệch context bị CONFLICT; ảnh thường không có metadata giữ flow hiện hành.
+
+Integration mới dùng HTTP staging/Socket.IO/FRAME Resume thật với Mongo test:
+receipt có marker; bỏ context hoặc thay bằng context LIVE mới sau Resume đều bị
+deny, trong khi policyRevision/audienceEpoch giữ nguyên. Receipt còn STAGED,
+binding null, không tạo message. Kiểm cùng lúc ca bind capture hợp lệ/idempotency
+và ảnh thường Host pair trong main-runtime integration. Không chạy migration
+hoặc sửa validator/index của DB người dùng; contract ghi rõ giới hạn receipt cũ
+chưa có marker, không tự phân loại ảnh cũ từ bytes.
+
+Kiểm thực chạy ở lượt sửa review:
+
+- Bốn suite composer/capture/group board: PASS 44, skip 2.
+- `pnpm test`: PASS 152 files, 1733 tests, skip 2.
+- ESLint các file sửa; server/web typecheck; `git diff --check`: PASS.
+- `pnpm build`: PASS, còn cảnh báo Vite chunk >500 KiB.
+- Integration mục tiêu (hai file, filter capture binding/ordinary image): PASS 3,
+  skip 36. Full `group-board.integration.ts` + `main-runtime.integration.ts`:
+  PASS 39/39, 165.83 giây. Browser `captures the current MAIN`: PASS 1, skip 2,
+  22.56 giây, kiểm upload/bind/GET/composite qua entry thật với metadata mới.
+- Sau khi bổ sung receipt ảnh thường không được nhận identity capture và gửi
+  bình thường vẫn thành công, chạy lại ca `staged capture identity`: PASS 1,
+  skip 11, 9.72 giây. Không tạo message cho receipt capture bị từ chối.
+- `pnpm check`: FAIL ở format hook ignored ngoài task
+  `.github/modernize/.runtime/agent-hooks/guardModernizeDelegation.mjs`; harness
+  PASS 55, skip 1 Windows, 172 required sources. Giữ nguyên hook và gate.
+
+Chưa chạy lại private R2 hoặc OS restart trong lượt sửa review này. Không dùng
+object double để thay bằng chứng kho thật và không bỏ các blocker đã ghi ở trên.

@@ -565,7 +565,6 @@ export function MeetingChatPanel({
               accept={meetingChatImageMimeSchema.options.join(',')}
               disabled={sending}
               onChange={(event) => {
-                boardImage.current = undefined;
                 const selected = event.target.files?.[0];
                 if (
                   selected &&
@@ -576,6 +575,7 @@ export function MeetingChatPanel({
                   setNotice('Chọn ảnh JPEG, PNG hoặc WebP tối đa 10 MiB.');
                   return;
                 }
+                boardImage.current = undefined;
                 setFile(selected);
                 setConfirmImage(false);
                 intent.current = undefined;

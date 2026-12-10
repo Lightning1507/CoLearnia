@@ -321,6 +321,7 @@ export function createMainRuntime(options: {
   });
   const meetingFileGate: ResolveMeetingFile = (input, actor) => ({
     destination: input.destination,
+    ...(input.boardCapture && { boardCapture: input.boardCapture }),
     async run(work) {
       return await withContext(
         input.socketId,

@@ -49,6 +49,16 @@ Upload gate kiểm trước/sau I/O; send kiểm lại trước transaction bind
 
 M2 tạo file ATTACHMENT mới, không dùng FRAME fileId hoặc đổi purpose/ref FRAME.
 Conversation target và meeting authorization stamp của upload phải trùng bind.
+Receipt mới lưu thêm `scope.meetingCapture` từ context capture đã được server
+kiểm khi staging. Upload/status retry phải giữ identity này. Trong transaction
+bind, M2 đọc receipt rồi yêu cầu context gửi khớp chính xác identity đã lưu;
+thiếu/lệch context trả CONFLICT, không đi qua nhánh ảnh thường. Callback từ
+registry.withContext kiểm lại source/FRAME hiện hành bằng identity của receipt
+trước khi chuyển READY. Ảnh thường không có metadata này vẫn dùng flow hiện hành.
+Field là metadata nội bộ bổ sung, không phải grant hoặc FRAME reference; không
+thay index/validator hiện hành hoặc tự chạy migration. Receipt trước thay đổi
+không có marker không thể suy ngược là ảnh board từ bytes; khi rollout cần xét
+vòng đời STAGED cũ qua M2, không tự phân loại lại hoặc reset DB.
 Message và READY binding ghi cùng Mongo transaction. Retry cùng clientMessageId
 và cùng nội dung/attachment trả cùng message; ACK mất hiển thị kết quả chưa xác
 định và giữ mã để retry. Nếu context đã mất, không replay; kiểm lịch sử được phép.
