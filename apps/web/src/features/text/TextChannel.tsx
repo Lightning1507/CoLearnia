@@ -1,4 +1,11 @@
-import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { AuthenticatedData, TextHistoryMessage } from '@colearnia/contracts';
 import { io } from 'socket.io-client';
 import { TextTimeline } from './TextTimeline';
@@ -73,10 +80,16 @@ export function TextChannel({
   const [error, setError] = useState('');
   const [threadRoot, setThreadRoot] = useState<TextHistoryMessage>();
   const threadOpener = useRef<HTMLElement | null>(null);
+  const restoreThreadFocus = useRef(false);
   function closeThread() {
+    restoreThreadFocus.current = true;
     setThreadRoot(undefined);
-    if (selected && threadOpener.current?.isConnected) threadOpener.current.focus();
   }
+  useLayoutEffect(() => {
+    if (threadRoot || !restoreThreadFocus.current) return;
+    restoreThreadFocus.current = false;
+    if (selected && threadOpener.current?.isConnected) threadOpener.current.focus();
+  }, [threadRoot, selected]);
   const [wasSelected, setWasSelected] = useState(selected);
   if (wasSelected !== selected) {
     setWasSelected(selected);
