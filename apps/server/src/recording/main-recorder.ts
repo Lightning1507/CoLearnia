@@ -3,6 +3,7 @@ import type {
   RecordingCommand,
   RecordingStatus,
   RecordingStartPending,
+  RecordingStartResolution,
   SessionCleanupRequest,
 } from '@colearnia/contracts';
 import type { types as Media } from 'mediasoup';
@@ -385,6 +386,14 @@ export function createMainRecorder(options: {
   const timer = setInterval(() => {
     void sync();
   }, 250).unref();
+  // Bounded operation fences inside the existing recorder. Never evict a fence
+  // while the call can still authorize an old command. Capacity fails closed.
+  const retiredStarts = new Map<string, { sessionId: string; epoch: string }>();
+  const pendingStarts = new Map<string, number>();
+  const startKey = (input: RecordingCommand, requestId = input.requestId) =>
+    JSON.stringify([input.sessionId, input.epoch, requestId]);
+  const actorKey = (input: RecordingCommand, actorId: string, requestId = input.requestId) =>
+    JSON.stringify([actorId, startKey(input, requestId)]);
   return {
     // The store calls this with the application's existing coordinator held.
     async verifyStart(
@@ -409,153 +418,213 @@ export function createMainRecorder(options: {
       await verify(current.socketId, { ...current.input, actorId: current.actorId }, held);
     },
     async command(socketId: string, input: RecordingCommand) {
-      const context = await options.authorize(socketId, input, input.action !== 'STATUS');
-      if (input.action === 'STATUS') {
-        if (
-          active?.uncertainStart &&
-          active.sessionId === input.sessionId &&
-          active.epoch === input.epoch
-        )
-          return pendingStart(active);
-        return options.status(input.sessionId, input.epoch, input.recordingId);
-      }
-      if (input.action !== 'START') {
-        const attempt = active;
-        if (
-          !attempt ||
-          !attempt.identity ||
-          attempt.sessionId !== input.sessionId ||
-          attempt.epoch !== input.epoch ||
-          attempt.identity?.recordingId !== input.recordingId ||
-          attempt.identity.attemptId !== input.attemptId ||
-          attempt.identity.generation !== input.generation
-        )
-          throw new RecorderError('CONFLICT');
-        let cut: Promise<void> | undefined;
-        await options.authorize(socketId, input, true, () => {
-          if (input.action === 'CANCEL' && (attempt.handingOff || attempt.terminal))
-            throw new RecorderError('CONFLICT');
-          cut = stopInputs(attempt, input.action === 'CANCEL');
-        });
-        await cut;
-        await attempt.stoppedState;
-        return options.status(input.sessionId, input.epoch, input.recordingId);
-      }
-      // Lost ACK uses STATUS or the same start key; it never creates a replacement attempt.
-      if (active?.uncertainStart) {
-        if (
-          active.sessionId === input.sessionId &&
-          active.epoch === input.epoch &&
-          active.actorId === context.auth.userId &&
-          active.requestId === input.requestId
-        )
-          return pendingStart(active);
-        throw new RecorderError('SERVER_BUSY');
-      }
-      const previous = await options.status(input.sessionId, input.epoch);
-      if (
-        active?.sessionId === input.sessionId &&
-        active.requestId === input.requestId &&
-        active.actorId === context.auth.userId
-      )
-        return previous;
-      const replay = await options.replayStart?.(
-        input.sessionId,
-        input.epoch,
-        context.auth.userId,
-        input.requestId,
-      );
-      if (replay) return replay;
-      if (closed || !options.ready()) throw new RecorderError('DEPENDENCY_UNAVAILABLE');
-      if (admitting) throw new RecorderError('SERVER_BUSY');
-      admitting = true;
+      const pendingKey = input.action === 'START' ? startKey(input) : null;
+      if (pendingKey) pendingStarts.set(pendingKey, (pendingStarts.get(pendingKey) ?? 0) + 1);
       try {
-        if (active && !active.stopping) throw new RecorderError('SERVER_BUSY');
-        if (await options.processBusy()) throw new RecorderError('SERVER_BUSY');
-        if (active) {
-          await active.finishing;
-          active = undefined;
-        }
-        const attempt: Attempt = {
-          sessionId: input.sessionId,
-          epoch: input.epoch,
-          requestId: input.requestId,
-          actorId: context.auth.userId,
-          revision: 0,
-          stopping: false,
-          cancelled: false,
-          captured: false,
-          pipes: new Map(),
-          pending: new Set(),
-        };
-        active = attempt;
-        reservation = { socketId, input, actorId: context.auth.userId };
-        const startInput = {
-          workspaceId: context.access.workspaceId,
-          channelId: context.access.channelId,
-          sessionId: input.sessionId,
-          epoch: input.epoch,
-          actorId: context.auth.userId,
-          startRequestId: input.requestId,
-          reservedBytes: options.reservedBytes,
-        };
-        attempt.startInput = startInput;
-        const allocation = options.store.reserveRecording(startInput);
-        attempt.allocation = allocation;
-        const identity = await allocation;
-        attempt.identity = identity;
-        attempt.revision = identity.revision;
-        attempt.startup = (async () => {
-          if (attempt.stopping) return;
-          const sink = await options.store.openRecordingSink(identity);
-          sinkFor.set(attempt, sink);
-          if (attempt.stopping) return;
-          const helper = helperFactory({
-            python: options.python,
-            script: options.script,
-            write: sink.write,
-            fault: () => {
-              void stopInputs(attempt, true);
-            },
-            deadline: () => {
-              void stopInputs(attempt);
-            },
+        const context = await options.authorize(socketId, input, input.action !== 'STATUS');
+        if (input.action === 'RESOLVE_START') {
+          if (!input.startRequestId || !options.replayStart)
+            throw new RecorderError('DEPENDENCY_UNAVAILABLE');
+          const original = input.startRequestId;
+          const found = await options.replayStart(
+            input.sessionId,
+            input.epoch,
+            context.auth.userId,
+            original,
+          );
+          const result: RecordingStartResolution = {
+            state: 'START_RESOLVED',
+            sessionId: input.sessionId,
+            epoch: input.epoch,
+            startRequestId: original,
+            outcome: 'PENDING',
+            recording: null,
+          };
+          // Recheck current authority under the SAME Workspace gate before fencing.
+          // Every Start is registered before its first await, so a null read cannot
+          // retire an operation whose admission/transaction might still commit.
+          await options.authorize(socketId, input, true, () => {
+            if (found) {
+              result.outcome = 'FOUND';
+              result.recording = found;
+              return;
+            }
+            if (
+              pendingStarts.has(startKey(input, original)) ||
+              (active?.sessionId === input.sessionId &&
+                active.epoch === input.epoch &&
+                active.actorId === context.auth.userId &&
+                active.requestId === original)
+            )
+              return;
+            const key = actorKey(input, context.auth.userId, original);
+            if (!retiredStarts.has(key) && retiredStarts.size >= 256)
+              throw new RecorderError('SERVER_BUSY');
+            retiredStarts.set(key, { sessionId: input.sessionId, epoch: input.epoch });
+            result.outcome = 'FENCED';
           });
-          attempt.helper = helper;
-          const captureStartedAt = await helper.ready;
-          if (attempt.stopping) return;
-          await options.store.captureReady(identity, attempt.revision, captureStartedAt);
-          attempt.revision++;
-          if (attempt.stopping) return;
-          attempt.captured = true;
-          attempt.deadline = setTimeout(
-            () => {
-              void stopInputs(attempt);
-            },
-            Math.max(0, captureStartedAt.getTime() + 10_800_000 - Date.now()),
-          ).unref();
-        })();
-        void attempt.startup.catch(() => {
-          void stopInputs(attempt, true);
-        });
-        return options.status(input.sessionId, input.epoch, identity.recordingId);
-      } catch (error) {
-        if (error instanceof RecordingStartUncertainError && active) {
-          // No helper or writer was opened without a confirmed reservation.
-          active.uncertainStart = true;
-          active.stopping = true;
-          active.cancelled = true;
-          return pendingStart(active);
+          return result;
         }
-        if (active?.identity) void stopInputs(active, true);
-        else active = undefined;
-        throw error;
+        if (input.action === 'STATUS') {
+          if (
+            active?.uncertainStart &&
+            active.sessionId === input.sessionId &&
+            active.epoch === input.epoch
+          )
+            return pendingStart(active);
+          return options.status(input.sessionId, input.epoch, input.recordingId);
+        }
+        if (input.action !== 'START') {
+          const attempt = active;
+          if (
+            !attempt ||
+            !attempt.identity ||
+            attempt.sessionId !== input.sessionId ||
+            attempt.epoch !== input.epoch ||
+            attempt.identity?.recordingId !== input.recordingId ||
+            attempt.identity.attemptId !== input.attemptId ||
+            attempt.identity.generation !== input.generation
+          )
+            throw new RecorderError('CONFLICT');
+          let cut: Promise<void> | undefined;
+          await options.authorize(socketId, input, true, () => {
+            if (input.action === 'CANCEL' && (attempt.handingOff || attempt.terminal))
+              throw new RecorderError('CONFLICT');
+            cut = stopInputs(attempt, input.action === 'CANCEL');
+          });
+          await cut;
+          await attempt.stoppedState;
+          return options.status(input.sessionId, input.epoch, input.recordingId);
+        }
+        // Lost ACK uses STATUS or the same start key; it never creates a replacement attempt.
+        if (retiredStarts.has(actorKey(input, context.auth.userId)))
+          throw new RecorderError('CONFLICT');
+        if (active?.uncertainStart) {
+          if (
+            active.sessionId === input.sessionId &&
+            active.epoch === input.epoch &&
+            active.actorId === context.auth.userId &&
+            active.requestId === input.requestId
+          )
+            return pendingStart(active);
+          throw new RecorderError('SERVER_BUSY');
+        }
+        const previous = await options.status(input.sessionId, input.epoch);
+        if (
+          active?.sessionId === input.sessionId &&
+          active.requestId === input.requestId &&
+          active.actorId === context.auth.userId
+        )
+          return previous;
+        const replay = await options.replayStart?.(
+          input.sessionId,
+          input.epoch,
+          context.auth.userId,
+          input.requestId,
+        );
+        if (replay) return replay;
+        if (closed || !options.ready()) throw new RecorderError('DEPENDENCY_UNAVAILABLE');
+        if (admitting) throw new RecorderError('SERVER_BUSY');
+        admitting = true;
+        try {
+          if (active && !active.stopping) throw new RecorderError('SERVER_BUSY');
+          if (await options.processBusy()) throw new RecorderError('SERVER_BUSY');
+          if (active) {
+            await active.finishing;
+            active = undefined;
+          }
+          const attempt: Attempt = {
+            sessionId: input.sessionId,
+            epoch: input.epoch,
+            requestId: input.requestId,
+            actorId: context.auth.userId,
+            revision: 0,
+            stopping: false,
+            cancelled: false,
+            captured: false,
+            pipes: new Map(),
+            pending: new Set(),
+          };
+          active = attempt;
+          reservation = { socketId, input, actorId: context.auth.userId };
+          const startInput = {
+            workspaceId: context.access.workspaceId,
+            channelId: context.access.channelId,
+            sessionId: input.sessionId,
+            epoch: input.epoch,
+            actorId: context.auth.userId,
+            startRequestId: input.requestId,
+            reservedBytes: options.reservedBytes,
+          };
+          attempt.startInput = startInput;
+          const allocation = options.store.reserveRecording(startInput);
+          attempt.allocation = allocation;
+          const identity = await allocation;
+          attempt.identity = identity;
+          attempt.revision = identity.revision;
+          attempt.startup = (async () => {
+            if (attempt.stopping) return;
+            const sink = await options.store.openRecordingSink(identity);
+            sinkFor.set(attempt, sink);
+            if (attempt.stopping) return;
+            const helper = helperFactory({
+              python: options.python,
+              script: options.script,
+              write: sink.write,
+              fault: () => {
+                void stopInputs(attempt, true);
+              },
+              deadline: () => {
+                void stopInputs(attempt);
+              },
+            });
+            attempt.helper = helper;
+            const captureStartedAt = await helper.ready;
+            if (attempt.stopping) return;
+            await options.store.captureReady(identity, attempt.revision, captureStartedAt);
+            attempt.revision++;
+            if (attempt.stopping) return;
+            attempt.captured = true;
+            attempt.deadline = setTimeout(
+              () => {
+                void stopInputs(attempt);
+              },
+              Math.max(0, captureStartedAt.getTime() + 10_800_000 - Date.now()),
+            ).unref();
+          })();
+          void attempt.startup.catch(() => {
+            void stopInputs(attempt, true);
+          });
+          return options.status(input.sessionId, input.epoch, identity.recordingId);
+        } catch (error) {
+          if (error instanceof RecordingStartUncertainError && active) {
+            // No helper or writer was opened without a confirmed reservation.
+            active.uncertainStart = true;
+            active.stopping = true;
+            active.cancelled = true;
+            return pendingStart(active);
+          }
+          if (active?.identity) void stopInputs(active, true);
+          else active = undefined;
+          throw error;
+        } finally {
+          reservation = undefined;
+          admitting = false;
+        }
       } finally {
-        reservation = undefined;
-        admitting = false;
+        if (pendingKey) {
+          const count = (pendingStarts.get(pendingKey) ?? 1) - 1;
+          if (count) pendingStarts.set(pendingKey, count);
+          else pendingStarts.delete(pendingKey);
+        }
       }
     },
     revoke(request: SessionCleanupRequest) {
+      if (request.reason === 'SESSION_ENDED')
+        for (const [key, scope] of retiredStarts) {
+          if (scope.sessionId === request.sessionId && scope.epoch === request.epoch)
+            retiredStarts.delete(key);
+        }
       const attempt = active;
       if (
         !attempt ||

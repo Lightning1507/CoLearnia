@@ -117,7 +117,7 @@ export function RecordingControls({
         {state.phase === 'sending' && <span>Đang gửi yêu cầu…</span>}
         {state.canControl && state.phase === 'unknown' && state.action && (
           <button type="button" onClick={() => void runtime.retry()}>
-            Gửi lại cùng yêu cầu
+            {state.action === 'START' ? 'Đối soát yêu cầu ghi trước' : 'Gửi lại cùng yêu cầu'}
           </button>
         )}
         <button

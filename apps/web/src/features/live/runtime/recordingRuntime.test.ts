@@ -112,7 +112,54 @@ it('reads status on join, and only the current host can start/stop with exact re
 function initialId() {
   return roomProjection.sessionId;
 }
-it('never mints a new Start on lost ACK, and retries the identical intent', async () => {
+it('recovers an undelivered Start after host transfer/restore using an authoritative operation fence', async () => {
+  const f = await fixture();
+  f.command.mockRejectedValueOnce(new Error('request never reached server'));
+  await f.runtime.run('START');
+  const original = f.command.mock.calls.at(-1)![0];
+  f.command.mockImplementation(async (input) =>
+    String(input.action) === 'RESOLVE_START'
+      ? {
+          requestId: input.requestId,
+          data: {
+            status: 'completed',
+            result: {
+              state: 'START_RESOLVED',
+              sessionId: input.sessionId,
+              epoch: input.epoch,
+              startRequestId: original.requestId,
+              outcome: 'FENCED',
+              recording: null,
+            },
+          },
+        }
+      : input.action === 'START' && input.expectedPolicyRevision !== 3
+        ? { requestId: input.requestId, error: { code: 'CONFLICT', message: 'stale' } }
+        : completed(input, null),
+  );
+  f.change({
+    ...roomProjection,
+    policyRevision: 2,
+    hostParticipantId: memberId,
+    viewer: { ...roomProjection.viewer, role: 'MEMBER' },
+  });
+  await f.runtime.refresh();
+  f.change({ ...roomProjection, policyRevision: 3 });
+  await f.runtime.refresh();
+  await f.runtime.retry();
+  await f.runtime.refresh();
+  expect(f.runtime.getSnapshot()).toMatchObject({
+    phase: 'ready',
+    canControl: true,
+    synchronized: true,
+  });
+  await f.runtime.run('START');
+  const starts = f.command.mock.calls.filter(([i]) => i.action === 'START');
+  expect(starts).toHaveLength(2);
+  expect(starts[1]![0].expectedPolicyRevision).toBe(3);
+  expect(starts[1]![0].requestId).not.toBe(original.requestId);
+});
+it('never mints a new Start on lost ACK, and resolves the exact original operation', async () => {
   const f = await fixture();
   f.command.mockRejectedValueOnce(new Error('ACK lost'));
   await f.runtime.run('START');
@@ -120,17 +167,157 @@ it('never mints a new Start on lost ACK, and retries the identical intent', asyn
   await f.runtime.run('START');
   await f.runtime.refresh(); // null STATUS cannot prove that the start was rejected.
   expect(f.runtime.getSnapshot().phase).toBe('unknown');
+  const original = f.command.mock.calls.find(([input]) => input.action === 'START')![0];
   f.command.mockImplementation(async (input) =>
-    completed(input, status({ state: 'STARTING', revision: 0 })),
+    input.action === 'STATUS'
+      ? completed(input, status({ state: 'STARTING', revision: 0 }))
+      : {
+          requestId: input.requestId,
+          data: {
+            status: 'completed',
+            result: {
+              state: 'START_RESOLVED',
+              sessionId: input.sessionId,
+              epoch: input.epoch,
+              startRequestId: original.requestId,
+              outcome: 'FOUND',
+              recording: status({ state: 'STARTING', revision: 0 }),
+            },
+          },
+        },
   );
   await f.runtime.retry();
+  await f.runtime.refresh();
   const starts = f.command.mock.calls.filter(([i]) => i.action === 'START');
-  expect(starts).toHaveLength(2);
-  expect(starts[0]![0]).toEqual(starts[1]![0]);
+  expect(starts).toHaveLength(1);
+  expect(
+    f.command.mock.calls.filter(([i]) => i.action === 'RESOLVE_START').at(-1)![0],
+  ).toMatchObject({
+    action: 'RESOLVE_START',
+    startRequestId: original.requestId,
+  });
   expect(f.runtime.getSnapshot()).toMatchObject({
     phase: 'ready',
     recording: { state: 'STARTING' },
   });
+});
+it('finds the committed operation after policy changes without creating another recording', async () => {
+  const f = await fixture();
+  f.command.mockRejectedValueOnce(new Error('commit ACK lost'));
+  await f.runtime.run('START');
+  const original = f.command.mock.calls.at(-1)![0];
+  f.command.mockImplementation(async (input) =>
+    input.action === 'STATUS'
+      ? completed(input, status())
+      : {
+          requestId: input.requestId,
+          data: {
+            status: 'completed',
+            result: {
+              state: 'START_RESOLVED',
+              sessionId: input.sessionId,
+              epoch: input.epoch,
+              startRequestId: original.requestId,
+              outcome: 'FOUND',
+              recording: status(),
+            },
+          },
+        },
+  );
+  f.change({ ...roomProjection, policyRevision: 3 });
+  await f.runtime.refresh();
+  await f.runtime.refresh();
+  expect(f.runtime.getSnapshot()).toMatchObject({
+    phase: 'ready',
+    recording: { recordingId: status().recordingId },
+  });
+  await f.runtime.run('START');
+  expect(f.command.mock.calls.filter(([i]) => i.action === 'START')).toHaveLength(1);
+  expect(
+    f.command.mock.calls.filter(([i]) => i.action === 'RESOLVE_START').at(-1)![0],
+  ).toMatchObject({
+    action: 'RESOLVE_START',
+    expectedPolicyRevision: 3,
+    startRequestId: original.requestId,
+  });
+});
+it('keeps Start locked while its exact operation is pending, and rejects resolution for another key', async () => {
+  const f = await fixture();
+  f.command.mockRejectedValueOnce(new Error('lost'));
+  await f.runtime.run('START');
+  const original = f.command.mock.calls.at(-1)![0];
+  f.command.mockImplementation(async (input) => ({
+    requestId: input.requestId,
+    data: {
+      status: 'completed',
+      result: {
+        state: 'START_RESOLVED',
+        sessionId: input.sessionId,
+        epoch: input.epoch,
+        startRequestId: original.requestId,
+        outcome: 'PENDING',
+        recording: null,
+      },
+    },
+  }));
+  await f.runtime.retry();
+  expect(f.runtime.getSnapshot().phase).toBe('unknown');
+  await f.runtime.run('START');
+  expect(f.command.mock.calls.filter(([i]) => i.action === 'START')).toHaveLength(1);
+  f.command.mockImplementationOnce(async (input) => ({
+    requestId: input.requestId,
+    data: {
+      status: 'completed',
+      result: {
+        state: 'START_RESOLVED',
+        sessionId: input.sessionId,
+        epoch: input.epoch,
+        startRequestId: crypto.randomUUID(),
+        outcome: 'FENCED',
+        recording: null,
+      },
+    },
+  }));
+  await f.runtime.retry();
+  expect(f.runtime.getSnapshot()).toMatchObject({ phase: 'unknown', synchronized: false });
+});
+it('ignores a fenced resolution delivered after this generation has been disposed', async () => {
+  const f = await fixture();
+  f.command.mockRejectedValueOnce(new Error('lost'));
+  await f.runtime.run('START');
+  const original = f.command.mock.calls.at(-1)![0];
+  let resolve!: (value: unknown) => void;
+  f.command.mockImplementationOnce(
+    () =>
+      new Promise((r) => {
+        resolve = r;
+      }),
+  );
+  const retry = f.runtime.retry();
+  await Promise.resolve();
+  const read = f.command.mock.calls.at(-1)![0];
+  f.abort.abort();
+  const next = await fixture(
+    { ...roomProjection, viewer: { ...roomProjection.viewer, callGeneration: 2 } },
+    status({ generation: 2 }),
+  );
+  resolve({
+    requestId: read.requestId,
+    data: {
+      status: 'completed',
+      result: {
+        state: 'START_RESOLVED',
+        sessionId: original.sessionId,
+        epoch: original.epoch,
+        startRequestId: original.requestId,
+        outcome: 'FENCED',
+        recording: null,
+      },
+    },
+  });
+  await retry;
+  expect(f.runtime.getSnapshot().phase).toBe('closed');
+  expect(next.runtime.getSnapshot().recording?.generation).toBe(2);
 });
 it('retains an ambiguous dependency-error Start and its identity through subsequent busy replies', async () => {
   const f = await fixture();
@@ -147,8 +334,11 @@ it('retains an ambiguous dependency-error Start and its identity through subsequ
   await f.runtime.run('START');
   expect(f.runtime.getSnapshot().phase).toBe('unknown');
   const starts = f.command.mock.calls.filter(([i]) => i.action === 'START');
-  expect(starts).toHaveLength(2);
-  expect(starts[0]![0]).toEqual(starts[1]![0]);
+  expect(starts).toHaveLength(1);
+  expect(f.command.mock.calls.at(-1)![0]).toMatchObject({
+    action: 'RESOLVE_START',
+    startRequestId: starts[0]![0].requestId,
+  });
 });
 it('rejects a Stop ACK for a different recording attempt', async () => {
   const f = await fixture(roomProjection, status());

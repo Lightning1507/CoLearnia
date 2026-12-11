@@ -52,6 +52,7 @@ export class RecordingRuntime {
   #key: string | null = null;
   #failures = 0;
   #cleanup: (() => void) | undefined;
+  #needsStatus = false;
   constructor(
     private readonly projection: Projection,
     private readonly command: (input: RecordingCommand) => Promise<unknown>,
@@ -74,6 +75,7 @@ export class RecordingRuntime {
       if (snapshot.status === 'closed') return this.close();
       if (this.#closed || key === this.#key) return;
       this.#key = key;
+      if (this.#intent?.input.action === 'START') this.#intent.uncertain = true;
       ++this.#serial;
       clearTimeout(this.#timer);
       this.#set({
@@ -157,6 +159,38 @@ export class RecordingRuntime {
       return;
     }
     const next = data.result;
+    if (next?.state === 'START_RESOLVED') {
+      const intent = this.#intent;
+      if (
+        !intent ||
+        intent.input.action !== 'START' ||
+        next.startRequestId !== intent.input.requestId ||
+        next.sessionId !== intent.input.sessionId ||
+        next.epoch !== intent.input.epoch
+      )
+        throw new Error('Wrong Start operation');
+      if (next.outcome === 'PENDING') {
+        this.#set({
+          phase: 'unknown',
+          synchronized: true,
+          canControl: this.#host(),
+          message: 'Máy chủ chưa xác nhận xong yêu cầu ghi trước. Đang tiếp tục đối soát.',
+        });
+        return;
+      }
+      this.#intent = undefined;
+      // FOUND resolves only the old operation; it may no longer be the latest
+      // recording. Neither FOUND nor FENCED replaces the current admission read.
+      this.#needsStatus = true;
+      this.#set({
+        phase: 'loading',
+        synchronized: false,
+        canControl: false,
+        pending: null,
+        action: undefined,
+      });
+      return;
+    }
     const old = this.#state.recording;
     if (!next && old && !['READY', 'FAILED'].includes(old.state))
       throw new Error('Missing active recording status');
@@ -174,12 +208,11 @@ export class RecordingRuntime {
     if (intent && next) {
       const input = intent.input;
       if (
-        (input.action === 'START' && next.recordingId !== intent.previousId) ||
-        (input.action !== 'START' &&
-          input.recordingId === next.recordingId &&
-          input.attemptId === next.attemptId &&
-          input.generation === next.generation &&
-          ['STOPPING', 'PROCESSING', 'READY', 'FAILED'].includes(next.state))
+        input.action !== 'START' &&
+        input.recordingId === next.recordingId &&
+        input.attemptId === next.attemptId &&
+        input.generation === next.generation &&
+        ['STOPPING', 'PROCESSING', 'READY', 'FAILED'].includes(next.state)
       )
         this.#intent = undefined;
     }
@@ -199,8 +232,11 @@ export class RecordingRuntime {
   refresh = (): Promise<void> => {
     if (this.#closed) return Promise.resolve();
     if (this.#job) return this.#job;
-    const input = this.#envelope('STATUS');
+    const resolving =
+      this.#host() && this.#intent?.input.action === 'START' && this.#intent.uncertain;
+    const input = this.#envelope(resolving ? 'RESOLVE_START' : 'STATUS');
     if (!input) return Promise.resolve();
+    if (resolving) input.startRequestId = this.#intent!.input.requestId;
     const serial = this.#serial;
     const sent = performance.now();
     clearTimeout(this.#timer);
@@ -211,6 +247,17 @@ export class RecordingRuntime {
         if (ack.requestId !== input.requestId) throw new Error('Wrong request');
         if ('error' in ack)
           throw new Error(messages[ack.error.code] ?? 'Chưa tải được trạng thái ghi.');
+        if (
+          resolving &&
+          (ack.data.status !== 'completed' || ack.data.result?.state !== 'START_RESOLVED')
+        )
+          throw new Error('Start operation resolution unavailable');
+        if (
+          !resolving &&
+          ack.data.status === 'completed' &&
+          ack.data.result?.state === 'START_RESOLVED'
+        )
+          throw new Error('Unexpected resolution');
         this.#accept(ack.data, sent);
         this.#failures = 0;
       } catch (error) {
@@ -228,8 +275,10 @@ export class RecordingRuntime {
       }
     })().finally(() => {
       if (this.#job === job) this.#job = undefined;
-      if (!this.#closed && serial !== this.#serial && this.#view()) void this.refresh();
-      else this.#schedule();
+      if (!this.#closed && ((serial !== this.#serial && this.#view()) || this.#needsStatus)) {
+        this.#needsStatus = false;
+        void this.refresh();
+      } else this.#schedule();
     });
     this.#job = job;
     return job;
@@ -263,6 +312,10 @@ export class RecordingRuntime {
   };
   retry = async () => {
     if (this.#job) await this.#job;
+    if (this.#intent?.input.action === 'START' && this.#intent.uncertain) {
+      await this.refresh();
+      return;
+    }
     if (!this.#closed && this.#intent && this.#host()) await this.#send();
   };
   async #send() {
@@ -301,15 +354,30 @@ export class RecordingRuntime {
           });
           return;
         }
+        if (ack.data.status === 'completed' && ack.data.result?.state === 'START_RESOLVED')
+          throw new Error('Unexpected resolution');
         if (
           ack.data.status === 'completed' &&
           ack.data.result &&
+          ack.data.result.state !== 'START_RESOLVED' &&
           intent.input.action !== 'START' &&
           (ack.data.result.recordingId !== intent.input.recordingId ||
             ack.data.result.attemptId !== intent.input.attemptId ||
             ack.data.result.generation !== intent.input.generation)
         )
           throw new Error('Wrong recording attempt');
+        if (
+          intent.input.action === 'START' &&
+          ack.data.status === 'completed' &&
+          ack.data.result &&
+          ack.data.result.state !== 'START_RESOLVED'
+        ) {
+          if (ack.data.result.recordingId === intent.previousId)
+            throw new Error('Wrong Start outcome');
+          this.#intent = undefined;
+        }
+        if (intent.input.action === 'START' && ack.data.status === 'completed' && !ack.data.result)
+          intent.uncertain = true;
         this.#accept(ack.data, sent);
       } catch {
         if (this.#closed || serial !== this.#serial) return;

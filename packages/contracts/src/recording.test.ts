@@ -48,6 +48,38 @@ it('requires an exact recording attempt for Stop and Cancel', () => {
     }).success,
   ).toBe(true);
 });
+it('requires the original Start key for resolution and a matching outcome shape', () => {
+  expect(recordingCommandSchema.safeParse({ ...start, action: 'RESOLVE_START' }).success).toBe(
+    false,
+  );
+  expect(
+    recordingCommandSchema.safeParse({
+      ...start,
+      action: 'RESOLVE_START',
+      startRequestId: randomUUID(),
+    }).success,
+  ).toBe(true);
+  const result = {
+    state: 'START_RESOLVED',
+    sessionId: start.sessionId,
+    epoch: start.epoch,
+    startRequestId: start.requestId,
+    outcome: 'FENCED',
+    recording: null,
+  };
+  expect(
+    recordingCommandAckSchema.safeParse({
+      requestId: randomUUID(),
+      data: { status: 'completed', result },
+    }).success,
+  ).toBe(true);
+  expect(
+    recordingCommandAckSchema.safeParse({
+      requestId: randomUUID(),
+      data: { status: 'completed', result: { ...result, outcome: 'FOUND' } },
+    }).success,
+  ).toBe(false);
+});
 it('carries ambiguous Start as pending without manufacturing a recording identity', () => {
   const pending = {
     requestId: start.requestId,

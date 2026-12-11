@@ -1,5 +1,17 @@
 # SCRUM-124 — UI recording và playback
 
+## Bổ sung review PR #221 — phục hồi START chưa rõ
+
+Working tree trên `8e7b58d`, chưa commit/push/deploy bản sửa. Test mới trước sửa đã fail đúng ca START không tới server → transfer/restore policy 1→2→3 → STATUS null/retry CONFLICT, UI kẹt unknown. Sau sửa, dùng RESOLVE_START theo quyền hiện hành để tìm đúng operation hoặc fence delivery muộn trước mở lại control; không suy từ latest row hoặc sửa envelope START cũ.
+
+- Unit/regression mới kiểm absent/fenced, admission và allocation đang chờ phải PENDING, committed FOUND đúng key, recheck host giữa read/gate, DB lỗi không fence và budget không evict marker cũ. Client kiểm transfer/restore, exact outcome, PENDING/sai key và response muộn sau dispose/generation mới.
+- Native Linux `main-recording.integration.ts` đạt **6/6**: ca mới qua socket/auth/host transfer→restore/Mongo thật kiểm old-host bị deny, absent operation FENCED, delivery cùng key kể cả rebased envelope bị chặn, START mới chủ động được nhận, committed operation tìm lại đúng attempt và chỉ có một recording. Capture/helper/writer thật; finalizer admission vẫn giả, chưa R2. Native case dùng ACK làm oracle để biết expected identity; đường mất ACK phía client được inject ở runtime unit, không tuyên bố đã cắt mạng browser thật.
+- Bộ gần thay đổi đạt **59/59** qua 6 file contracts/server/web/control/player/entry. Cổng `pnpm check` Linux đạt harness **56/56**, format/lint/typecheck, unit **1.763 pass / 2 skip / 155 files** và build contracts/server/web; web vẫn cảnh báo chunk >500 kB như nền; lượt trước bị Prettier bắt format test integration, đã sửa rồi chạy lại. Hai ca skip giữ nguyên điều kiện suite, không tính pass.
+- Chromium UI fixture chạy lại **1/1**, `pnpm media:smoke` đạt. Giới hạn nghiệm thu browser/R2/isolation/fault/soak và lượt native 4/5 trước đó ở báo cáo gốc vẫn giữ; rerun không xác định nguyên nhân lượt lỗi cũ.
+- [Manifest nguồn sau review](2026-12-11-scrum-124-review-source-manifest.json) phân biệt bản sửa và ảnh fixture chạy lại; manifest gốc bên dưới giữ lịch sử trước review, không đại diện nguồn/ảnh hiện tại.
+
+Phần dưới là báo cáo trước review.
+
 Ngày 11/12/2026, Asia/Bangkok (+07), working tree `feat/SCRUM-124-recording-ui-playback` trên `9ab5951`. Chưa commit/push/deploy, chưa nghiệm thu hoặc Done. [Runbook](../runbooks/recording-ui.md), marker `source-s2-m3-08`.
 
 ## Kết quả và ranh giới kiểm chứng
