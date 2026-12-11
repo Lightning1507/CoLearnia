@@ -17,7 +17,11 @@ import { inspectRecordingMedia } from '../src/recording/recording-media.js';
 import { CoordinationError } from '../src/lib/operation-coordinator.js';
 function completed(ack: ReturnType<typeof recordingCommandAckSchema.parse>) {
   if ('error' in ack) throw new Error(ack.error.code);
-  if (ack.data.status !== 'completed' || !ack.data.result)
+  if (
+    ack.data.status !== 'completed' ||
+    !ack.data.result ||
+    ack.data.result.state === 'START_RESOLVED'
+  )
     throw new Error('Recording not confirmed');
   return ack.data.result;
 }
@@ -70,6 +74,7 @@ describe.runIf(process.env.COLEARNIA_RECORDING_NATIVE_TEST === '1')(
         const result = recordingCommandAckSchema.parse(
           await socket.timeout(10_000).emitWithAck('recording.command', request),
         );
+        if ('data' in result) expect(result.data.serverTime).toEqual(expect.any(String));
         return { result, request };
       }
       return { f, a, b, host, member, scope, command, root };
@@ -122,6 +127,92 @@ describe.runIf(process.env.COLEARNIA_RECORDING_NATIVE_TEST === '1')(
         audioCodec: 'AAC',
         width: 1280,
         height: 720,
+      });
+    });
+
+    it('resolves an absent or committed Start after host transfer/restore through real authority and Mongo', async () => {
+      const t = await fixture();
+      const original = {
+        ...(await t.command()).request,
+        action: 'START' as const,
+        requestId: randomUUID(),
+      };
+      async function transfer(
+        socket: typeof t.a,
+        joined: typeof t.host,
+        targetParticipantId: string,
+      ) {
+        const revision = (await t.command(socket, joined)).request.expectedPolicyRevision;
+        expect(
+          await socket.timeout(5000).emitWithAck('host.transfer', {
+            ...t.scope,
+            requestId: randomUUID(),
+            callGeneration: joined.result.callGeneration,
+            expectedPolicyRevision: revision,
+            payload: { targetParticipantId },
+          }),
+        ).toHaveProperty('data');
+      }
+      await transfer(t.a, t.host, t.member.result.participantId);
+      expect(
+        (await t.command(t.a, t.host, 'RESOLVE_START', { startRequestId: original.requestId }))
+          .result,
+      ).toMatchObject({ error: { code: 'FORBIDDEN' } });
+      await transfer(t.b, t.member, t.host.result.participantId);
+      expect(
+        (await t.command(t.a, t.host, 'RESOLVE_START', { startRequestId: original.requestId }))
+          .result,
+      ).toMatchObject({
+        data: {
+          result: {
+            state: 'START_RESOLVED',
+            outcome: 'FENCED',
+            startRequestId: original.requestId,
+            recording: null,
+          },
+        },
+      });
+      const revision = (await t.command()).request.expectedPolicyRevision;
+      expect(
+        await t.a
+          .timeout(5000)
+          .emitWithAck('recording.command', { ...original, expectedPolicyRevision: revision }),
+      ).toMatchObject({ error: { code: 'CONFLICT' } });
+      const started = await t.command(t.a, t.host, 'START');
+      const identity = completed(started.result); // Simulates the committed outcome whose ACK the UI lost.
+      await expect
+        .poll(async () => (await t.command()).result, { timeout: 10_000 })
+        .toMatchObject({ data: { result: { state: 'RECORDING' } } });
+      await transfer(t.a, t.host, t.member.result.participantId);
+      await transfer(t.b, t.member, t.host.result.participantId);
+      expect(
+        (
+          await t.command(t.a, t.host, 'RESOLVE_START', {
+            startRequestId: started.request.requestId,
+          })
+        ).result,
+      ).toMatchObject({
+        data: {
+          result: {
+            outcome: 'FOUND',
+            startRequestId: started.request.requestId,
+            recording: {
+              recordingId: identity.recordingId,
+              attemptId: identity.attemptId,
+              generation: identity.generation,
+            },
+          },
+        },
+      });
+      expect(
+        await recordingCollections(database).recordings.countDocuments({
+          sessionId: new (await import('mongoose')).Types.ObjectId(t.scope.sessionId),
+        }),
+      ).toBe(1);
+      await t.command(t.a, t.host, 'CANCEL', {
+        recordingId: identity.recordingId,
+        attemptId: identity.attemptId,
+        generation: identity.generation,
       });
     });
 

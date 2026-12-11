@@ -19,6 +19,7 @@ import { summarizeAudioStats } from './audioDiagnostics';
 import { sameDeviceBinding } from './deviceMedia';
 import type { DeviceMediaContext } from './deviceMedia';
 import { DiscussionRuntime } from './discussionRuntime';
+import { RecordingRuntime } from './recordingRuntime';
 import { activityMediaControls, bindActivityMediaTransitions } from './activityMedia';
 
 export type MainMediaView = {
@@ -244,6 +245,11 @@ export async function initializeMainMedia({
     (event, input) => mainCommand(socket, event, input, signal),
     signal,
     transitions.prepare,
+  );
+  const recording = new RecordingRuntime(
+    projection,
+    (input) => mainCommand(socket, 'recording.command', input, signal),
+    signal,
   );
   let stream: MediaStream | undefined;
   let stageTrack: MediaStreamTrack | undefined;
@@ -479,6 +485,7 @@ export async function initializeMainMedia({
     changed();
     return {
       discussion,
+      recording,
       activity: activityMediaControls(discussion),
       devices,
       picker,

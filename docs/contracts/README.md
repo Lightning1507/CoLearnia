@@ -4,6 +4,8 @@
 
 **Recorder MAIN runtime (SCRUM-123):** [control/status, helper/writer, input-stop và bàn giao cấu hình](../runbooks/main-recording.md). Schema public ở `recording.ts`; READY vẫn do finalizer M2 xác minh. UI xem/ghi tiếp tục ở SCRUM-124.
 
+**UI recording/playback (SCRUM-124):** [entry RoomShell, intent mất ACK, clock server và player có ACL](../runbooks/recording-ui.md). Kiểm UI bằng fixture không thay nghiệm thu browser/R2/soak.
+
 **Board LIVE nhóm / freeze intent (SCRUM-135):** [scope/source, CAS, resolver và cleanup](group-board-intents.md).
 
 **RoomShell ACTIVITY (SCRUM-121):** [preview/edit/start, countdown chung và điều khiển help theo scope](activity-room-client.md).

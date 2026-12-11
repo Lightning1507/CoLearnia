@@ -10,6 +10,23 @@ const start = {
   callGeneration: 1,
   expectedPolicyRevision: 1,
 };
+it('accepts an optional server clock sample for display without exposing internal recording metadata', () => {
+  const ack = {
+    requestId: start.requestId,
+    data: { status: 'completed', result: null, serverTime: '2026-12-11T02:00:00.000Z' },
+  };
+  expect(recordingCommandAckSchema.safeParse(ack).success).toBe(true);
+  expect(
+    recordingCommandAckSchema.safeParse({ ...ack, data: { ...ack.data, serverTime: 'invalid' } })
+      .success,
+  ).toBe(false);
+  expect(
+    recordingCommandAckSchema.safeParse({
+      ...ack,
+      data: { ...ack.data, artifactRef: randomUUID() },
+    }).success,
+  ).toBe(false);
+});
 it('does not accept client actor, scope or internal artifact locators as recording authority', () => {
   expect(recordingCommandSchema.safeParse(start).success).toBe(true);
   for (const extra of [
@@ -30,6 +47,38 @@ it('requires an exact recording attempt for Stop and Cancel', () => {
       generation: 1,
     }).success,
   ).toBe(true);
+});
+it('requires the original Start key for resolution and a matching outcome shape', () => {
+  expect(recordingCommandSchema.safeParse({ ...start, action: 'RESOLVE_START' }).success).toBe(
+    false,
+  );
+  expect(
+    recordingCommandSchema.safeParse({
+      ...start,
+      action: 'RESOLVE_START',
+      startRequestId: randomUUID(),
+    }).success,
+  ).toBe(true);
+  const result = {
+    state: 'START_RESOLVED',
+    sessionId: start.sessionId,
+    epoch: start.epoch,
+    startRequestId: start.requestId,
+    outcome: 'FENCED',
+    recording: null,
+  };
+  expect(
+    recordingCommandAckSchema.safeParse({
+      requestId: randomUUID(),
+      data: { status: 'completed', result },
+    }).success,
+  ).toBe(true);
+  expect(
+    recordingCommandAckSchema.safeParse({
+      requestId: randomUUID(),
+      data: { status: 'completed', result: { ...result, outcome: 'FOUND' } },
+    }).success,
+  ).toBe(false);
 });
 it('carries ambiguous Start as pending without manufacturing a recording identity', () => {
   const pending = {

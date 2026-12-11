@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { recordingListSchema } from '@colearnia/contracts';
 
@@ -7,22 +7,51 @@ const base = import.meta.env.VITE_API_BASE_URL ?? '/api/v1';
 export function RecordingPlayback({
   workspaceId,
   channelId,
+  initiallyExpanded = false,
+  sessionId,
 }: {
   workspaceId: string;
   channelId: string;
+  initiallyExpanded?: boolean;
+  sessionId?: string;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  return (
+    <Playback
+      key={[workspaceId, channelId, sessionId].join(':')}
+      workspaceId={workspaceId}
+      channelId={channelId}
+      initiallyExpanded={initiallyExpanded}
+      {...(sessionId ? { sessionId } : {})}
+    />
+  );
+}
+function Playback({
+  workspaceId,
+  channelId,
+  initiallyExpanded,
+  sessionId,
+}: {
+  workspaceId: string;
+  channelId: string;
+  initiallyExpanded: boolean;
+  sessionId?: string;
+}) {
+  const [expanded, setExpanded] = useState(initiallyExpanded);
   const [playing, setPlaying] = useState<string>();
-  const [playbackError, setPlaybackError] = useState(false);
   const url = `${base}/workspaces/${encodeURIComponent(workspaceId)}/channels/${encodeURIComponent(channelId)}/recordings`;
   const page = useInfiniteQuery({
-    queryKey: ['recording-playback', workspaceId, channelId],
+    queryKey: ['recording-playback', workspaceId, channelId, sessionId ?? 'all'],
     enabled: expanded,
     gcTime: 0,
     initialPageParam: null as string | null,
     async queryFn({ signal, pageParam }) {
       const response = await fetch(
-        url + (pageParam ? '?cursor=' + encodeURIComponent(pageParam) : ''),
+        url +
+          '?' +
+          new URLSearchParams({
+            ...(pageParam ? { cursor: pageParam } : {}),
+            ...(sessionId ? { sessionId } : {}),
+          }).toString(),
         {
           credentials: 'include',
           cache: 'no-store',
@@ -38,17 +67,21 @@ export function RecordingPlayback({
   const rows = page.data?.pages.flatMap((item) => item.recordings) ?? [];
   return (
     <details
+      open={expanded}
       onToggle={(event) => {
         setExpanded(event.currentTarget.open);
         if (!event.currentTarget.open) {
           setPlaying(undefined);
-          setPlaybackError(false);
         }
       }}
     >
       <summary>Bản ghi cuộc họp</summary>
       {expanded && (
         <>
+          <p>Chỉ hiển thị video đã lưu hoàn tất và bạn còn quyền xem.</p>
+          <button type="button" disabled={page.isFetching} onClick={() => void page.refetch()}>
+            Làm mới bản ghi
+          </button>
           {page.isPending && <p role="status">Đang tải bản ghi…</p>}
           {page.isError ? (
             <p role="status">
@@ -68,7 +101,6 @@ export function RecordingPlayback({
                         type="button"
                         onClick={() => {
                           setPlaying(row.recordingId);
-                          setPlaybackError(false);
                         }}
                       >
                         {new Date(row.readyAt).toLocaleString('vi-VN')}
@@ -86,29 +118,54 @@ export function RecordingPlayback({
                   Xem thêm
                 </button>
               )}
-              {playing && !playbackError && (
-                <video
+              {playing && rows.some((row) => row.recordingId === playing) && (
+                <RecordingPlayer
                   key={playing}
-                  aria-label="Phát bản ghi cuộc họp"
-                  controls
-                  playsInline
-                  crossOrigin="use-credentials"
-                  preload="metadata"
-                  style={{ maxWidth: '100%' }}
                   src={url + '/' + encodeURIComponent(playing) + '/content'}
-                  onError={() => {
-                    setPlaybackError(true);
-                    void page.refetch();
-                  }}
+                  refresh={() => void page.refetch()}
                 />
-              )}
-              {playbackError && (
-                <p role="status">Không thể phát bản ghi. Chọn lại bản ghi để thử lại.</p>
               )}
             </>
           )}
         </>
       )}
     </details>
+  );
+}
+
+function RecordingPlayer({ src, refresh }: { src: string; refresh: () => void }) {
+  const video = useRef<HTMLVideoElement>(null);
+  const [failed, setFailed] = useState(false);
+  useLayoutEffect(() => {
+    const element = video.current;
+    return () => {
+      if (!element) return;
+      element.pause();
+      element.removeAttribute('src');
+      element.load(); // Stop buffering/Range requests on close, revoke or context change.
+    };
+  }, [failed]);
+  return failed ? (
+    <p role="status">
+      Không thể phát bản ghi hoặc quyền xem đã thay đổi.{' '}
+      <button type="button" onClick={() => setFailed(false)}>
+        Thử phát lại
+      </button>
+    </p>
+  ) : (
+    <video
+      ref={video}
+      aria-label="Phát bản ghi cuộc họp"
+      controls
+      playsInline
+      crossOrigin="use-credentials"
+      preload="metadata"
+      style={{ maxWidth: '100%' }}
+      src={src}
+      onError={() => {
+        setFailed(true);
+        refresh();
+      }}
+    />
   );
 }

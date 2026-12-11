@@ -36,7 +36,7 @@ export function recordingReadModel(
           startedByUserId: new Types.ObjectId(actorId),
           startRequestId,
         },
-        query,
+        { ...query, readConcern: { level: 'majority' } },
       );
       return recording ? this.status(sessionId, epoch, recording._id.toHexString()) : null;
     },
