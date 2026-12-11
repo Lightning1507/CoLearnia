@@ -141,6 +141,66 @@ function fixture(
 }
 
 describe('MAIN recorder attempt lifecycle (ports, not browser/R2 evidence)', () => {
+  it('anchors the 10800-second stop to capture-ready and keeps it through host changes', async () => {
+    vi.useFakeTimers();
+    const scheduled = vi.spyOn(globalThis, 'setTimeout');
+    const ready = deferred();
+    const f = fixture({ ready });
+    await f.recorder.command('socket', start);
+    vi.setSystemTime(Date.now() + 30_000); // Clicking Start is not capture-ready.
+    ready.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    const deadline = scheduled.mock.calls.find(([, delay]) => delay === 10_800_000);
+    expect(deadline).toBeDefined();
+    f.recorder.revoke(cleanup('HOST_CHANGED'));
+    expect(f.helper.cut).not.toHaveBeenCalled();
+    expect(scheduled.mock.calls.filter(([, delay]) => delay === 10_800_000)).toHaveLength(1);
+    vi.setSystemTime(Date.now() + 10_800_000);
+    (deadline![0] as () => void)();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.helper.cut).toHaveBeenCalledOnce();
+    expect(f.store.stopRecording).toHaveBeenCalledWith(
+      expect.objectContaining(identity),
+      1,
+      expect.any(Date),
+    );
+    expect(f.store.reserveRecording).toHaveBeenCalledOnce();
+  });
+  it('ignores the old deadline, Stop identity and session end after a new attempt/epoch starts', async () => {
+    vi.useFakeTimers();
+    const scheduled = vi.spyOn(globalThis, 'setTimeout');
+    const f = fixture();
+    await f.recorder.command('socket', start);
+    await vi.advanceTimersByTimeAsync(0);
+    const oldDeadline = scheduled.mock.calls.find(
+      ([, delay]) => delay === 10_800_000,
+    )![0] as () => void;
+    f.drain.resolve();
+    await f.recorder.command('socket', control('STOP'));
+    const nextIdentity = {
+      ...identity,
+      recordingId: '4'.repeat(24),
+      generation: 2,
+      attemptId: randomUUID(),
+    };
+    f.store.reserveRecording.mockResolvedValueOnce({
+      ...nextIdentity,
+      revision: 0,
+      state: 'STARTING',
+      leaseExpiresAt: new Date(),
+    });
+    await f.recorder.command('socket', { ...start, epoch: randomUUID(), requestId: randomUUID() });
+    await vi.advanceTimersByTimeAsync(0);
+    const cuts = f.helper.cut.mock.calls.length;
+    oldDeadline();
+    f.recorder.revoke(cleanup('SESSION_ENDED'));
+    await expect(f.recorder.command('socket', control('STOP'))).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.helper.cut).toHaveBeenCalledTimes(cuts);
+    expect(f.store.captureReady).toHaveBeenCalledTimes(2);
+  });
   it('reconciles captureReady committed without ACK and stops using the confirmed revision', async () => {
     vi.useFakeTimers();
     const f = fixture();

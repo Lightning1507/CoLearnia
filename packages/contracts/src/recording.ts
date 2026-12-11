@@ -51,8 +51,13 @@ export const recordingCommandAckSchema = commandAckSchema(
   z.discriminatedUnion('status', [
     z.strictObject({
       status: z.literal('completed'),
+      serverTime: z.iso.datetime().optional(),
       result: recordingStatusSchema.nullable(),
     }),
-    z.strictObject({ status: z.literal('pending'), result: recordingStartPendingSchema }),
+    z.strictObject({
+      status: z.literal('pending'),
+      serverTime: z.iso.datetime().optional(),
+      result: recordingStartPendingSchema,
+    }),
   ]),
 );

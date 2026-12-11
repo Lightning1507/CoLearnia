@@ -19,6 +19,8 @@ import { ScreenShareControls } from './share/ScreenShareControls';
 import { DeviceMediaControls } from './room/DeviceMediaControls';
 import { RoomAudioControls } from './room/RoomAudioControls';
 import { ActivityRoundStatus } from './room/ActivityRoundStatus';
+import { RecordingControls, RecordingIndicator } from './room/RecordingControls';
+import { RecordingPlayback } from '../workspaces/RecordingPlayback';
 import { useWorkspaceTheme } from '../workspaces/workspace-appearance';
 import { WorkspaceIcon } from '../workspaces/WorkspaceIcon';
 import { CallDockRegistration, MeetingNavigation } from '../workspaces/meeting-navigation';
@@ -161,7 +163,7 @@ function MainCallHost({
       ? state.message
       : undefined,
   );
-  const [panel, setPanel] = useState<'participants' | 'chat' | 'board'>();
+  const [panel, setPanel] = useState<'participants' | 'chat' | 'board' | 'recordings'>();
   const screen = useRef<HTMLDivElement>(null);
   const departure = useRef<HTMLDialogElement>(null);
   const [departureRole, setDepartureRole] = useState<'HOST' | 'MEMBER'>();
@@ -300,6 +302,7 @@ function MainCallHost({
             {state.phase === 'active' && state.resources && (
               <div className="main-call-devices">
                 <DeviceMediaControls devices={state.resources.devices} compact />
+                <RecordingIndicator runtime={state.resources.recording} />
               </div>
             )}
             <button
@@ -371,6 +374,12 @@ function MainCallHost({
           channelName={target.channelName}
           sessionId={state.handle.identity.sessionId}
           devices={state.resources.devices}
+          recordingControls={
+            <RecordingControls
+              runtime={state.resources.recording}
+              onOpenPlayback={() => setPanel('recordings')}
+            />
+          }
           volumeControls={
             <RoomAudioControls
               owner={owner}
@@ -499,9 +508,19 @@ function MainCallHost({
                       ? 'Người tham gia'
                       : panel === 'chat'
                         ? 'Chat cuộc họp'
-                        : 'Bảng cộng tác',
+                        : panel === 'board'
+                          ? 'Bảng cộng tác'
+                          : 'Bản ghi cuộc họp',
                   content:
-                    panel !== 'participants' ? (
+                    panel === 'recordings' ? (
+                      <RecordingPlayback
+                        key={target.workspaceId + ':' + target.channelId}
+                        workspaceId={target.workspaceId}
+                        channelId={target.channelId}
+                        sessionId={state.handle.identity.sessionId}
+                        initiallyExpanded
+                      />
+                    ) : panel !== 'participants' ? (
                       <RoomCollaborationPanel
                         kind={panel}
                         projection={state.projection}

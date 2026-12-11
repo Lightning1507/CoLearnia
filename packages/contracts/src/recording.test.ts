@@ -10,6 +10,23 @@ const start = {
   callGeneration: 1,
   expectedPolicyRevision: 1,
 };
+it('accepts an optional server clock sample for display without exposing internal recording metadata', () => {
+  const ack = {
+    requestId: start.requestId,
+    data: { status: 'completed', result: null, serverTime: '2026-12-11T02:00:00.000Z' },
+  };
+  expect(recordingCommandAckSchema.safeParse(ack).success).toBe(true);
+  expect(
+    recordingCommandAckSchema.safeParse({ ...ack, data: { ...ack.data, serverTime: 'invalid' } })
+      .success,
+  ).toBe(false);
+  expect(
+    recordingCommandAckSchema.safeParse({
+      ...ack,
+      data: { ...ack.data, artifactRef: randomUUID() },
+    }).success,
+  ).toBe(false);
+});
 it('does not accept client actor, scope or internal artifact locators as recording authority', () => {
   expect(recordingCommandSchema.safeParse(start).success).toBe(true);
   for (const extra of [

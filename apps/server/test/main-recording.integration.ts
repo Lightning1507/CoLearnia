@@ -70,6 +70,7 @@ describe.runIf(process.env.COLEARNIA_RECORDING_NATIVE_TEST === '1')(
         const result = recordingCommandAckSchema.parse(
           await socket.timeout(10_000).emitWithAck('recording.command', request),
         );
+        if ('data' in result) expect(result.data.serverTime).toEqual(expect.any(String));
         return { result, request };
       }
       return { f, a, b, host, member, scope, command, root };

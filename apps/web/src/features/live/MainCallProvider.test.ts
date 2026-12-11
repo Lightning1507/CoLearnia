@@ -2,6 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { SessionProjection } from '@colearnia/contracts';
 import { MainCallProvider } from './MainCallProvider';
@@ -11,6 +12,7 @@ import { CallControllerOwner } from './runtime/callController';
 import { CallControllerProvider } from './runtime/CallControllerProvider';
 import { DeviceMedia } from './runtime/deviceMedia';
 import { DiscussionRuntime } from './runtime/discussionRuntime';
+import { RecordingRuntime } from './runtime/recordingRuntime';
 import {
   roomProjection,
   roomCursor,
@@ -56,10 +58,29 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
     abort.signal,
   );
   const devices = new DeviceMedia(vi.fn(), vi.fn());
+  const recordingCommand = vi.fn(async (input: { requestId: string }) => ({
+    requestId: input.requestId,
+    data: { status: 'completed', result: null, serverTime: new Date().toISOString() },
+  }));
+  const recording = new RecordingRuntime(
+    {
+      getSnapshot: () => ({ status: 'ready', projection: roomProjection, cursor: roomCursor() }),
+      subscribe: () => () => {},
+    },
+    recordingCommand,
+    abort.signal,
+  );
+  await recording.refresh();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const fetchList = vi.fn(
+    async () => new Response(JSON.stringify({ recordings: [], cursor: null })),
+  );
+  vi.stubGlobal('fetch', fetchList);
   const pickerSnapshot = { status: 'hidden' };
   const resources = {
     devices,
     discussion,
+    recording,
     picker: { subscribe: () => () => {}, getSnapshot: () => pickerSnapshot },
   } as unknown as NonNullable<MainCallState['resources']>;
   const stream = {} as MediaStream;
@@ -102,11 +123,14 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
         createElement(
           MemoryRouter,
           { initialEntries: [`/workspaces/${workspaceId}/channels/${channelId}/live`] },
-          createElement(CallControllerProvider, {
-            owner,
-            children: createElement(MainCallProvider, {
+          createElement(QueryClientProvider, {
+            client,
+            children: createElement(CallControllerProvider, {
               owner,
-              children: createElement('p', null, 'Workspace'),
+              children: createElement(MainCallProvider, {
+                owner,
+                children: createElement('p', null, 'Workspace'),
+              }),
             }),
           }),
         ),
@@ -114,6 +138,7 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
     );
     const video = container.querySelector('video')!;
     expect(video.srcObject).toBe(stream);
+    expect(container.textContent).toContain('Bắt đầu ghi');
     await click('Người tham gia');
     expect(container.querySelector('select')!.textContent).toContain('Bình trong nhóm');
     expect(container.textContent).toContain('Nhóm thảo luận');
@@ -129,7 +154,16 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
     );
     await click('Bảng cộng tác');
     expect(container.textContent).toContain('Bảng cộng tác chưa khả dụng');
+    await act(async () => {
+      [...container.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Xem bản ghi')!
+        .click();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(fetchList).toHaveBeenCalled();
+    expect(container.textContent).toContain('Chỉ hiển thị video đã lưu hoàn tất');
     await click('Đóng panel');
+    expect(document.activeElement?.getAttribute('data-meeting-panel')).toBe('recordings');
     expect(container.querySelector('video')).toBe(video);
     expect(video.srcObject).toBe(stream);
     expect(owner.getSnapshot()).toEqual({ status: 'active', identity: handle.identity });
@@ -141,6 +175,7 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
       devices.dispose();
       owner.shutdown();
     });
+    client.clear();
     container.remove();
   }
 });
