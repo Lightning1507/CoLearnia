@@ -1,0 +1,117 @@
+{
+  "task": "SCRUM-124",
+  "branch": "feat/SCRUM-124-recording-ui-playback",
+  "parentSha": "9ab59515ec4c610159d00d25d4008db5c22fdfaf",
+  "generatedAt": "2026-12-11T15:22:54.4537675Z",
+  "state": "working tree; not committed or deployed",
+  "files": [
+    {
+      "path": "apps/server/src/live/main-runtime.ts",
+      "sha256": "fd564e56fd3d936ce2e71074fbdc2ea4ab48453435b3e00b118d696b73d92fed"
+    },
+    {
+      "path": "apps/server/src/recording/main-recorder.test.ts",
+      "sha256": "1449791c9788fe98caf23ede0d905d108fdc8c6ba8a7284b6789c0bbe1c64b09"
+    },
+    {
+      "path": "apps/server/test/main-recording.integration.ts",
+      "sha256": "a33c098ebe14bc85a77b5829f64dcd90d9aafcb22495e93b14887be6d0c67370"
+    },
+    {
+      "path": "apps/web/src/features/live/live-v11.css",
+      "sha256": "e2dd59c4290360405bda2789246544ce949d979d9ac401f30b2f211e2e08fd74"
+    },
+    {
+      "path": "apps/web/src/features/live/MainCallProvider.test.ts",
+      "sha256": "73634b7e3282e2410d279ec1b2a41df175b55856f0773b55fd1a4d4f2bd98541"
+    },
+    {
+      "path": "apps/web/src/features/live/MainCallProvider.tsx",
+      "sha256": "16c6b9fb09eec02b831dd3cb6e755094e43828e6335a5678e7662eaeb82b1e54"
+    },
+    {
+      "path": "apps/web/src/features/live/room/RecordingControls.test.ts",
+      "sha256": "fdf87f8a1df8d7e28dad6530a736777d1b58e757b1c92d720cb79bc7a1ea1f9e"
+    },
+    {
+      "path": "apps/web/src/features/live/room/RecordingControls.tsx",
+      "sha256": "4f7680544bc01acc9bb52e4f4066cd68a47266e9d36fc6ea78969f9f50379805"
+    },
+    {
+      "path": "apps/web/src/features/live/room/RoomShell.tsx",
+      "sha256": "4adead30a7377b4ba03c95f5befcdf0622d133c889e6a1ebac83a670d7b2e2ad"
+    },
+    {
+      "path": "apps/web/src/features/live/runtime/mainCall.test.ts",
+      "sha256": "5879c735892ae87a525410ed317a71324a0b7a51e5ad01ba5e48a8c06b9068e4"
+    },
+    {
+      "path": "apps/web/src/features/live/runtime/mainMedia.ts",
+      "sha256": "6ef5fec5186975490dbfc75198e52055528d05a3060d2f80d02ce7030cf7cbb0"
+    },
+    {
+      "path": "apps/web/src/features/live/runtime/recordingRuntime.test.ts",
+      "sha256": "dc0f0973072d0c479bbbc5941517a6b30bd5125ed8c829cec45182019887e86e"
+    },
+    {
+      "path": "apps/web/src/features/live/runtime/recordingRuntime.ts",
+      "sha256": "2842333864677676b2cc0bbfb4a47e25fd716bb89436487138625744eda30bbe"
+    },
+    {
+      "path": "apps/web/src/features/workspaces/RecordingPlayback.test.ts",
+      "sha256": "8a7c3002581e0b0145962fdde696b77699c77f49d1ada97d6bc857b8c7afb646"
+    },
+    {
+      "path": "apps/web/src/features/workspaces/RecordingPlayback.tsx",
+      "sha256": "d195783d29e804f2352a0d3f809e216f7d90cc1d74ee50a86fadda8b93997548"
+    },
+    {
+      "path": "apps/web/test/browser/recording-controls/index.html",
+      "sha256": "1e53bbd205b54f49feb7c47b7d3611fe601c864584c526766ad33c95d7467d58"
+    },
+    {
+      "path": "apps/web/test/browser/recording-controls/recordingFixture.tsx",
+      "sha256": "27b679e9a0252d202f484f08287a198d020e03671bd4161818d6ed515500c2c4"
+    },
+    {
+      "path": "docs/contracts/README.md",
+      "sha256": "4cb129839c23e78a4eaebed1b347fb34e728243e282d555919c515a0e2e2b679"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "8f2d3e5cb1b7f760c7c930f2f522869195d05629046f6cf9f1654d9a6f0cebb4"
+    },
+    {
+      "path": "docs/runbooks/main-recording.md",
+      "sha256": "f6d93c449d14fc7a096e8db4700654ccaaa8a0ca9688409be083a7554835ba32"
+    },
+    {
+      "path": "docs/runbooks/recording-ui.md",
+      "sha256": "f8c057a1bb461a2b745e24c981e0489748d31940e3bef869d6fc8bbadfb1db7a"
+    },
+    {
+      "path": "docs/test-evidence/2026-12-11-scrum-124-recording-ui.md",
+      "sha256": "338f2d54bbf92d08485ec8c2d81514b88fcefb2eccd75b8b944ae97a9c4f16ff"
+    },
+    {
+      "path": "docs/test-evidence/2026-12-11-scrum-124-ui-host.png",
+      "sha256": "40979189d9148909e7f264f2e994722849dc36a8c0c3fc24e1bdc31b4af63326"
+    },
+    {
+      "path": "docs/test-evidence/2026-12-11-scrum-124-ui-member-mobile.png",
+      "sha256": "9af8241635ab3b8c6c069ef882bdd239c1d2ae75099f118c16d4d34ae5d2769c"
+    },
+    {
+      "path": "packages/contracts/src/recording.test.ts",
+      "sha256": "f2f963a854bf04074e0ba488df7597ad0f4b19e4b29718c7270f40a48a03f767"
+    },
+    {
+      "path": "packages/contracts/src/recording.ts",
+      "sha256": "744e76b9d944e19d790153d544b08f43da5779706ead851dadf0c1ec63af5a2f"
+    },
+    {
+      "path": "tests/browser/recording-ui.browser.ts",
+      "sha256": "3a989f2aa97eea0e57dfcbfe2186b97ced7c0ee0e49aa595619fe7ec85f9a432"
+    }
+  ]
+}

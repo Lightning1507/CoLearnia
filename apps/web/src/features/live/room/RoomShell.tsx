@@ -58,6 +58,7 @@ type RoomShellProps = {
   shareLabel?: string;
   secondaryControls?: ReactNode;
   volumeControls?: ReactNode;
+  recordingControls?: ReactNode;
   meetingLayout?: boolean;
   localParticipantId?: string;
   participantProjection?: SessionProjection | undefined;
@@ -143,6 +144,7 @@ function RoomContents({
   shareLabel,
   secondaryControls,
   volumeControls,
+  recordingControls,
   meetingLayout = false,
   localParticipantId,
   participantProjection,
@@ -321,10 +323,13 @@ function RoomContents({
             >
               {statusLabels[roomCall?.status ?? 'idle']}
             </p>
-            {header?.description && <p className="live-room-description">{header.description}</p>}
+            {header?.description && (
+              <div className="live-room-description">{header.description}</div>
+            )}
           </div>
           <div className="live-room-position">{header?.position}</div>
         </header>
+        {recordingControls}
         <div className={sidePanel ? 'live-room-body live-room-has-panel' : 'live-room-body'}>
           <div
             className={`live-call-media min-w-0 ${sidePanel ? 'hidden @min-[1280px]/room-layout:block' : ''}`}
