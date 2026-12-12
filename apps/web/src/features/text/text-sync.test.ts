@@ -29,13 +29,16 @@ function message(seq: number): TextHistoryMessage {
     commitSeq: seq,
   };
 }
-function fixture() {
+function fixture(rootMessageId: string | null = null) {
+  const targetScope = { ...scope, rootMessageId };
   let onMessage = (_value: unknown) => {};
   let onInvalidation = (_value: unknown) => {};
   let onDisconnect = () => {};
+  let onCount = (_value: unknown) => {};
   let id = randomUUID();
   let high = 1;
-  const rows = [message(1)];
+  const initial = message(1);
+  const rows = [rootMessageId ? { ...initial, rootMessageId, replyCount: undefined } : initial];
   const historyQueries: TextMessageHistoryQuery[] = [];
   const unsubscribe = vi.fn();
   const hooks: {
@@ -44,6 +47,12 @@ function fixture() {
     error?: { code: string; message: string };
   } = {};
   const port: TextSyncPort = {
+    listenCounts(receive) {
+      onCount = receive;
+      return () => {
+        onCount = () => {};
+      };
+    },
     listen: (received, invalidated, disconnect) => {
       onMessage = received;
       onInvalidation = invalidated;
@@ -61,7 +70,7 @@ function fixture() {
       return {
         requestId: randomUUID(),
         data: {
-          scope,
+          scope: targetScope,
           subscriptionId: id,
           syncToken: 'sync.token',
           throughCheckpoint: 'cp.' + high,
@@ -81,7 +90,7 @@ function fixture() {
         requestId: randomUUID(),
         data: {
           mode: query.mode,
-          scope,
+          scope: targetScope,
           throughCheckpoint: 'cp.' + high,
           items,
           nextCursor:
@@ -92,7 +101,7 @@ function fixture() {
     unsubscribe,
   };
   const push = (row: TextHistoryMessage) => onMessage({ subscriptionId: id, message: row });
-  const sync = createTextSynchronizer(port, channelId, limits, () => {});
+  const sync = createTextSynchronizer(port, channelId, limits, () => {}, undefined, rootMessageId);
   disposers.push(sync.stop);
   return {
     rows,
@@ -104,8 +113,204 @@ function fixture() {
     unsubscribe,
     invalidate: (reason: string) => onInvalidation({ subscriptionId: id, reason }),
     disconnect: () => onDisconnect(),
+    count: (replyCount: number, revision: number, rootMessageId = rows[0]!.id) =>
+      onCount({
+        subscriptionId: id,
+        channelId,
+        conversationId: scope.conversationId,
+        rootMessageId,
+        replyCount,
+        revision,
+      }),
   };
 }
+
+it('isolates reply snapshot, duplicate live events and reconnect to the selected root', async () => {
+  const root = '100000000000000000000099';
+  const f = fixture(root);
+  await f.sync.reconcile();
+  expect(f.sync.snapshot().phase).toBe('live');
+  const reply = { ...message(2), rootMessageId: root };
+  delete reply.replyCount;
+  f.push(reply);
+  f.push(reply);
+  expect(f.sync.snapshot().messages.map((m) => m.id)).toEqual([message(1).id, reply.id]);
+  f.rows.push(reply);
+  f.disconnect();
+  await f.sync.reconcile();
+  expect(f.sync.snapshot().messages).toHaveLength(2);
+  expect(f.historyQueries.at(-1)?.mode).toBe('catch-up');
+});
+
+it('keeps newer live counts over a late snapshot and rehydrates counts after disconnect', async () => {
+  const f = fixture();
+  let finish!: (value: Awaited<ReturnType<NonNullable<TextSyncPort['counts']>>>) => void;
+  f.port.counts = vi.fn(
+    () =>
+      new Promise<Awaited<ReturnType<NonNullable<TextSyncPort['counts']>>>>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const running = f.sync.reconcile();
+  await vi.waitFor(() => expect(f.port.counts).toHaveBeenCalledOnce());
+  f.count(3, 8);
+  f.count(3, 8);
+  f.count(2, 7);
+  finish({
+    channelId,
+    conversationId: scope.conversationId,
+    counts: [{ rootMessageId: message(1).id, replyCount: 1, revision: 1 }],
+  });
+  await running;
+  expect(f.sync.snapshot().messages[0]?.replyCount).toBe(3);
+  f.disconnect();
+  f.port.counts = async () => ({
+    channelId,
+    conversationId: scope.conversationId,
+    counts: [{ rootMessageId: message(1).id, replyCount: 5, revision: 10 }],
+  });
+  await f.sync.reconcile();
+  await vi.waitFor(() => expect(f.sync.snapshot().messages[0]?.replyCount).toBe(5));
+});
+
+it('does not revive a revoked projection with a late count snapshot or send receipt', async () => {
+  const f = fixture();
+  let finish!: (value: Awaited<ReturnType<NonNullable<TextSyncPort['counts']>>>) => void;
+  f.port.counts = vi.fn(
+    () =>
+      new Promise<Awaited<ReturnType<NonNullable<TextSyncPort['counts']>>>>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const running = f.sync.reconcile();
+  await vi.waitFor(() => expect(f.port.counts).toHaveBeenCalledOnce());
+  f.invalidate('ACCESS_REVOKED');
+  finish({
+    channelId,
+    conversationId: scope.conversationId,
+    counts: [{ rootMessageId: message(1).id, replyCount: 9, revision: 9 }],
+  });
+  await running;
+  f.sync.confirm(message(2));
+  expect(f.sync.snapshot()).toMatchObject({ phase: 'revoked', messages: [] });
+});
+
+it('merges an ACK without replacing the live lease and rejects a different thread ACK', async () => {
+  const f = fixture();
+  await f.sync.reconcile();
+  const queries = f.historyQueries.length;
+  f.sync.confirm(message(2));
+  f.push(message(2));
+  expect(f.sync.snapshot().messages).toHaveLength(2);
+  expect(f.historyQueries).toHaveLength(queries);
+  expect(f.unsubscribe).not.toHaveBeenCalled();
+  f.sync.stop();
+  f.sync.confirm(message(3));
+  expect(f.sync.snapshot().messages).toEqual([]);
+  const reply = fixture('100000000000000000000099');
+  const original = reply.port.subscribe;
+  reply.port.subscribe = async (...args) => {
+    const ack = (await original(...args)) as { data: { scope: { rootMessageId: string } } };
+    ack.data.scope.rootMessageId = '100000000000000000000098';
+    return ack;
+  };
+  await reply.sync.reconcile();
+  expect(reply.sync.snapshot().phase).toBe('resync');
+  expect(reply.unsubscribe).toHaveBeenCalledOnce();
+});
+
+it('recovers a smaller snapshot when a successful receipt reaches projection capacity first', async () => {
+  const f = fixture();
+  const controller = createTextSynchronizer(
+    f.port,
+    channelId,
+    { ...limits, messages: 1 },
+    () => {},
+  );
+  disposers.push(controller.stop);
+  await controller.reconcile();
+  f.rows.push(message(2));
+  controller.confirm(message(2));
+  await vi.waitFor(() => expect(controller.snapshot().phase).toBe('live'));
+  expect(controller.snapshot().messages.map((m) => m.id)).toEqual([message(2).id]);
+});
+
+it('does not exhaust visible count state from replies to many unloaded roots', async () => {
+  const f = fixture();
+  await f.sync.reconcile();
+  f.count(4, 4);
+  for (let n = 0; n < 300; n++) f.count(1, 10 + n, (1000 + n).toString(16).padStart(24, '0'));
+  expect(f.sync.snapshot().phase).toBe('live');
+  expect(f.sync.snapshot().messages[0]?.replyCount).toBe(4);
+});
+
+it('keeps snapshot and older messages live while counts are busy, then retries counts separately', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const counts = vi.fn().mockRejectedValue({ code: 'SERVER_BUSY' });
+  f.port.counts = counts;
+  await f.sync.reconcile();
+  expect(f.sync.snapshot().phase).toBe('live');
+  expect(f.sync.snapshot().messages).toHaveLength(1);
+  expect(f.unsubscribe).not.toHaveBeenCalled();
+  counts.mockResolvedValue({
+    channelId,
+    conversationId: scope.conversationId,
+    counts: [{ rootMessageId: message(1).id, replyCount: 7, revision: 7 }],
+  });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(f.sync.snapshot().messages[0]?.replyCount).toBe(7);
+  f.sync.stop();
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(counts).toHaveBeenCalledTimes(2);
+});
+
+it('publishes older history while count requests remain busy and bounds background retries', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.rows.push(message(2), message(3));
+  const history = f.port.history;
+  f.port.history = async (...args) => {
+    const response = (await history(...args)) as {
+      data: { mode: string; throughCheckpoint?: string };
+    };
+    if (response.data.mode === 'history') delete response.data.throughCheckpoint;
+    return response;
+  };
+  const counts = vi.fn().mockRejectedValue({ code: 'SERVER_BUSY' });
+  f.port.counts = counts;
+  const controller = createTextSynchronizer(
+    f.port,
+    channelId,
+    { ...limits, pageSize: 1 },
+    () => {},
+  );
+  disposers.push(controller.stop);
+  await controller.reconcile();
+  expect(controller.snapshot().olderCursor).not.toBeNull();
+  await controller.loadOlder();
+  expect(controller.snapshot().messages).toHaveLength(2);
+  expect(controller.snapshot().phase).toBe('live');
+  await vi.advanceTimersByTimeAsync(20000);
+  const calls = counts.mock.calls.length;
+  expect(calls).toBeLessThanOrEqual(5);
+  await vi.advanceTimersByTimeAsync(20000);
+  expect(counts).toHaveBeenCalledTimes(calls);
+  expect(f.unsubscribe).not.toHaveBeenCalled();
+});
+
+it.each(['AUTH_REQUIRED', 'FORBIDDEN', 'NOT_FOUND'])(
+  'revokes live history on count ACL failure %s',
+  async (code) => {
+    const f = fixture();
+    f.port.counts = async () => {
+      throw { code };
+    };
+    await f.sync.reconcile();
+    await vi.waitFor(() => expect(f.sync.snapshot().phase).toBe('revoked'));
+    expect(f.sync.snapshot().messages).toEqual([]);
+  },
+);
 
 it('buffers events before ACK, drains all catch-up pages, deduplicates and keeps the fixed H checkpoint', async () => {
   const f = fixture();

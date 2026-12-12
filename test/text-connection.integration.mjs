@@ -57,7 +57,22 @@ async function fixture(initialFailure) {
   const accessLost = vi.fn();
   const connected = vi.fn();
   let state;
-  const fetcher = vi.fn(async (url) => {
+  let replyCount = 2;
+  const fetcher = vi.fn(async (url, options) => {
+    if (new URL(url, 'http://fixture.test').pathname.endsWith('/thread-reply-counts')) {
+      expect(options.method).toBe('POST');
+      expect(JSON.parse(options.body)).toEqual({
+        rootMessageIds: ['100000000000000000000003'],
+      });
+      return Response.json({
+        requestId: randomUUID(),
+        data: {
+          channelId: scope.channelId,
+          conversationId: scope.conversationId,
+          counts: [{ rootMessageId: '100000000000000000000003', replyCount, revision: replyCount }],
+        },
+      });
+    }
     const mode = new URL(url, 'http://fixture.test').searchParams.get('mode');
     return Response.json({
       requestId: randomUUID(),
@@ -111,6 +126,9 @@ async function fixture(initialFailure) {
     unavailable,
     accessLost,
     fetcher,
+    setReplyCount: (value) => {
+      replyCount = value;
+    },
     recover: () => {
       failure = undefined;
     },
@@ -131,6 +149,7 @@ it('recovers a middleware-denied first handshake through the same retry action a
   f.connection.retry(); // TextChannel's button calls this handle, not socket.connect itself.
   await expect.poll(() => f.state()?.phase).toBe('live');
   expect(f.state().messages.map((row) => row.text)).toEqual(['recovered']);
+  expect(f.state().messages[0].replyCount).toBe(2);
   expect(f.attempts()).toBe(2);
   expect(f.connected).toHaveBeenCalledOnce();
   const reconcile = vi.spyOn(f.controller, 'reconcile');
@@ -142,13 +161,16 @@ it('recovers a middleware-denied first handshake through the same retry action a
 it('recovers a server-initiated disconnect through retry without adding a connection/listener', async () => {
   const f = await fixture();
   await expect.poll(() => f.state()?.phase).toBe('live');
+  expect(f.state().messages[0].replyCount).toBe(2);
   f.kick();
   await expect.poll(() => f.socket.connected).toBe(false);
   expect(f.socket.active).toBe(false);
   const listeners = f.socket.listeners('connect').length;
+  f.setReplyCount(3);
   f.connection.retry();
   await expect.poll(() => f.connected.mock.calls.length).toBe(2);
   await expect.poll(() => f.state()?.phase).toBe('live');
+  expect(f.state().messages[0].replyCount).toBe(3);
   expect(f.attempts()).toBe(2);
   expect(f.socket.listeners('connect')).toHaveLength(listeners);
 });

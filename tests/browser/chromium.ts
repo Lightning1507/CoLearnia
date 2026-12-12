@@ -167,7 +167,7 @@ export async function chromium() {
       socket.send(JSON.stringify({ id, method, params, ...(sessionId && { sessionId }) }));
     });
   return {
-    async page(url: string, cookie: string) {
+    async page(url: string, cookie: string, beforeLoadScript?: string) {
       const context = await rpc('Target.createBrowserContext');
       const target = await rpc('Target.createTarget', {
         url: 'about:blank',
@@ -178,6 +178,7 @@ export async function chromium() {
         flatten: true,
       });
       const session = String(sessionId);
+      await rpc('Page.enable', {}, session);
       await rpc('Network.enable', {}, session);
       for (const entry of cookie.split('; ')) {
         const separator = entry.indexOf('=');
@@ -195,9 +196,35 @@ export async function chromium() {
           session,
         );
       }
+      if (beforeLoadScript)
+        await rpc('Page.addScriptToEvaluateOnNewDocument', { source: beforeLoadScript }, session);
       await rpc('Page.navigate', { url }, session);
       return {
         protocolDiagnostics: () => wire.get(session) ?? [],
+        async pressTab(shift = false) {
+          await rpc(
+            'Input.dispatchKeyEvent',
+            {
+              type: 'keyDown',
+              key: 'Tab',
+              code: 'Tab',
+              windowsVirtualKeyCode: 9,
+              modifiers: shift ? 8 : 0,
+            },
+            session,
+          );
+          await rpc(
+            'Input.dispatchKeyEvent',
+            {
+              type: 'keyUp',
+              key: 'Tab',
+              code: 'Tab',
+              windowsVirtualKeyCode: 9,
+              modifiers: shift ? 8 : 0,
+            },
+            session,
+          );
+        },
         async viewport(width: number, height: number) {
           await rpc(
             'Emulation.setDeviceMetricsOverride',
