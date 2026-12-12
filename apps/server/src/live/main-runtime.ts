@@ -550,6 +550,7 @@ export function createMainRuntime(options: {
                 requestId,
                 data: {
                   status: result?.state === 'START_UNCERTAIN' ? 'pending' : 'completed',
+                  serverTime: new Date().toISOString(),
                   result,
                 },
               });

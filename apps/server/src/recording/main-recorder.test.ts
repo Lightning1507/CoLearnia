@@ -141,6 +141,178 @@ function fixture(
 }
 
 describe('MAIN recorder attempt lifecycle (ports, not browser/R2 evidence)', () => {
+  const resolveStart = (original = start.requestId): RecordingCommand => ({
+    ...start,
+    action: 'RESOLVE_START',
+    requestId: randomUUID(),
+    startRequestId: original,
+    expectedPolicyRevision: 3,
+  });
+  it('fences an absent Start and rejects its delayed delivery, while allowing a new explicit intent', async () => {
+    const f = fixture();
+    f.options.replayStart = vi.fn(async () => null);
+    await expect(f.recorder.command('current-host', resolveStart())).resolves.toMatchObject({
+      state: 'START_RESOLVED',
+      outcome: 'FENCED',
+      startRequestId: start.requestId,
+      recording: null,
+    });
+    await expect(f.recorder.command('old-delivery', start)).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    await expect(
+      f.recorder.command('rebased-delivery', { ...start, expectedPolicyRevision: 3 }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(f.store.reserveRecording).not.toHaveBeenCalled();
+    await f.recorder.command('current-host', {
+      ...start,
+      requestId: randomUUID(),
+      expectedPolicyRevision: 3,
+    });
+    expect(f.store.reserveRecording).toHaveBeenCalledOnce();
+  });
+  it('does not fence a Start already awaiting authority before it creates its reservation', async () => {
+    const f = fixture();
+    const wait = deferred();
+    f.options.replayStart = vi.fn(async () => null);
+    f.authorize.mockImplementationOnce(async () => {
+      await wait.promise;
+      return {
+        auth: { userId: actorId },
+        access: { workspaceId: actorId, channelId: actorId },
+      } as LiveContext;
+    });
+    const original = f.recorder.command('socket', start);
+    await expect(f.recorder.command('current-host', resolveStart())).resolves.toMatchObject({
+      outcome: 'PENDING',
+    });
+    wait.resolve();
+    await original;
+    expect(f.store.reserveRecording).toHaveBeenCalledOnce();
+  });
+  it('keeps unknown reservation fail-closed and finds an exact committed Start after an ACK loss', async () => {
+    const allocation = deferred();
+    const f = fixture({ allocation });
+    const read = vi.fn<NonNullable<typeof f.options.replayStart>>(async () => null);
+    f.options.replayStart = read;
+    const original = f.recorder.command('socket', start);
+    await vi.waitFor(() => expect(f.store.reserveRecording).toHaveBeenCalled());
+    await expect(f.recorder.command('current-host', resolveStart())).resolves.toMatchObject({
+      outcome: 'PENDING',
+    });
+    allocation.resolve();
+    await original;
+    read.mockResolvedValue({
+      recordingId,
+      attemptId: identity.attemptId,
+      generation: 1,
+      revision: 1,
+      state: 'RECORDING',
+      captureStartedAt: new Date().toISOString(),
+      captureDeadlineAt: new Date(Date.now() + 10_800_000).toISOString(),
+      inputStoppedAt: null,
+      cleanupPending: true,
+    });
+    await expect(f.recorder.command('current-host', resolveStart())).resolves.toMatchObject({
+      outcome: 'FOUND',
+      recording: { recordingId, attemptId: identity.attemptId, generation: 1 },
+    });
+    expect(read).toHaveBeenLastCalledWith(sessionId, epoch, actorId, start.requestId);
+    expect(f.store.reserveRecording).toHaveBeenCalledOnce();
+  });
+  it('cannot fence or disclose outcomes after host authority is revoked during read-back', async () => {
+    const f = fixture();
+    f.options.replayStart = vi.fn(async () => null);
+    f.authorize
+      .mockImplementationOnce(async () => ({ auth: { userId: actorId } }) as LiveContext)
+      .mockRejectedValueOnce(Object.assign(new Error('not current host'), { code: 'FORBIDDEN' }));
+    await expect(f.recorder.command('old-host', resolveStart())).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await f.recorder.command('current-host', start);
+    expect(f.store.reserveRecording).toHaveBeenCalledOnce();
+  });
+  it('does not infer an absent operation when the durable read fails', async () => {
+    const f = fixture();
+    f.options.replayStart = vi.fn(async () => {
+      throw new Error('DB offline');
+    });
+    await expect(f.recorder.command('socket', resolveStart())).rejects.toThrow('DB offline');
+    f.options.replayStart = vi.fn(async () => null);
+    await f.recorder.command('socket', start);
+    expect(f.store.reserveRecording).toHaveBeenCalledOnce();
+  });
+  it('bounds fences without evicting an old operation that might be delivered later', async () => {
+    const f = fixture();
+    f.options.replayStart = vi.fn(async () => null);
+    await f.recorder.command('socket', resolveStart());
+    for (let n = 1; n < 256; n++) await f.recorder.command('socket', resolveStart(randomUUID()));
+    await expect(f.recorder.command('socket', resolveStart(randomUUID()))).rejects.toMatchObject({
+      code: 'SERVER_BUSY',
+    });
+    await expect(f.recorder.command('socket', start)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(f.store.reserveRecording).not.toHaveBeenCalled();
+  });
+  it('anchors the 10800-second stop to capture-ready and keeps it through host changes', async () => {
+    vi.useFakeTimers();
+    const scheduled = vi.spyOn(globalThis, 'setTimeout');
+    const ready = deferred();
+    const f = fixture({ ready });
+    await f.recorder.command('socket', start);
+    vi.setSystemTime(Date.now() + 30_000); // Clicking Start is not capture-ready.
+    ready.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    const deadline = scheduled.mock.calls.find(([, delay]) => delay === 10_800_000);
+    expect(deadline).toBeDefined();
+    f.recorder.revoke(cleanup('HOST_CHANGED'));
+    expect(f.helper.cut).not.toHaveBeenCalled();
+    expect(scheduled.mock.calls.filter(([, delay]) => delay === 10_800_000)).toHaveLength(1);
+    vi.setSystemTime(Date.now() + 10_800_000);
+    (deadline![0] as () => void)();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.helper.cut).toHaveBeenCalledOnce();
+    expect(f.store.stopRecording).toHaveBeenCalledWith(
+      expect.objectContaining(identity),
+      1,
+      expect.any(Date),
+    );
+    expect(f.store.reserveRecording).toHaveBeenCalledOnce();
+  });
+  it('ignores the old deadline, Stop identity and session end after a new attempt/epoch starts', async () => {
+    vi.useFakeTimers();
+    const scheduled = vi.spyOn(globalThis, 'setTimeout');
+    const f = fixture();
+    await f.recorder.command('socket', start);
+    await vi.advanceTimersByTimeAsync(0);
+    const oldDeadline = scheduled.mock.calls.find(
+      ([, delay]) => delay === 10_800_000,
+    )![0] as () => void;
+    f.drain.resolve();
+    await f.recorder.command('socket', control('STOP'));
+    const nextIdentity = {
+      ...identity,
+      recordingId: '4'.repeat(24),
+      generation: 2,
+      attemptId: randomUUID(),
+    };
+    f.store.reserveRecording.mockResolvedValueOnce({
+      ...nextIdentity,
+      revision: 0,
+      state: 'STARTING',
+      leaseExpiresAt: new Date(),
+    });
+    await f.recorder.command('socket', { ...start, epoch: randomUUID(), requestId: randomUUID() });
+    await vi.advanceTimersByTimeAsync(0);
+    const cuts = f.helper.cut.mock.calls.length;
+    oldDeadline();
+    f.recorder.revoke(cleanup('SESSION_ENDED'));
+    await expect(f.recorder.command('socket', control('STOP'))).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.helper.cut).toHaveBeenCalledTimes(cuts);
+    expect(f.store.captureReady).toHaveBeenCalledTimes(2);
+  });
   it('reconciles captureReady committed without ACK and stops using the confirmed revision', async () => {
     vi.useFakeTimers();
     const f = fixture();

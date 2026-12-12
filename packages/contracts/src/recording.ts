@@ -10,7 +10,8 @@ export const recordingCommandSchema = z
     epoch: sessionEpochSchema,
     callGeneration: z.number().int().positive(),
     expectedPolicyRevision: z.number().int().nonnegative(),
-    action: z.enum(['START', 'STOP', 'CANCEL', 'STATUS']),
+    action: z.enum(['START', 'STOP', 'CANCEL', 'STATUS', 'RESOLVE_START']),
+    startRequestId: requestIdSchema.optional(),
     recordingId: z
       .string()
       .regex(/^[a-f0-9]{24}$/u)
@@ -19,6 +20,8 @@ export const recordingCommandSchema = z
     generation: z.number().int().positive().optional(),
   })
   .superRefine((value, context) => {
+    if (value.action === 'RESOLVE_START' && !value.startRequestId)
+      context.addIssue({ code: 'custom', message: 'Original Start request required' });
     if (
       (value.action === 'STOP' || value.action === 'CANCEL') &&
       (!value.recordingId || !value.attemptId || !value.generation)
@@ -47,12 +50,28 @@ export const recordingStartPendingSchema = z.strictObject({
   cleanupPending: z.literal(true),
 });
 export type RecordingStartPending = z.infer<typeof recordingStartPendingSchema>;
+export const recordingStartResolutionSchema = z
+  .strictObject({
+    state: z.literal('START_RESOLVED'),
+    sessionId: sessionIdSchema,
+    epoch: sessionEpochSchema,
+    startRequestId: requestIdSchema,
+    outcome: z.enum(['FOUND', 'FENCED', 'PENDING']),
+    recording: recordingStatusSchema.nullable(),
+  })
+  .refine((value) => (value.outcome === 'FOUND') === (value.recording !== null));
+export type RecordingStartResolution = z.infer<typeof recordingStartResolutionSchema>;
 export const recordingCommandAckSchema = commandAckSchema(
   z.discriminatedUnion('status', [
     z.strictObject({
       status: z.literal('completed'),
-      result: recordingStatusSchema.nullable(),
+      serverTime: z.iso.datetime().optional(),
+      result: z.union([recordingStatusSchema, recordingStartResolutionSchema]).nullable(),
     }),
-    z.strictObject({ status: z.literal('pending'), result: recordingStartPendingSchema }),
+    z.strictObject({
+      status: z.literal('pending'),
+      serverTime: z.iso.datetime().optional(),
+      result: recordingStartPendingSchema,
+    }),
   ]),
 );
