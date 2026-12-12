@@ -386,25 +386,30 @@ it('uses TEXT root/reply UI across isolated browsers, uploads files and drops PR
       'Trả lời trong thread: Câu hỏi thứ nhất',
     );
     for (const width of [390, 1360])
-      for (const close of ['escape', 'button']) {
-        await a.viewport(width, 844);
-        await a.evaluate(
-          `document.querySelector('[aria-label="Trả lời trong thread: Câu hỏi thứ nhất"]').focus()`,
-        );
-        await click(a, 'Trả lời trong thread: Câu hỏi thứ nhất');
-        await wait(a, 'Reply phân trang 30', '.text-thread-panel');
-        if (close === 'escape')
+      for (const close of ['escape', 'button'])
+        for (const focused of [true, false]) {
+          await a.viewport(width, 844);
           await a.evaluate(
-            "document.querySelector('.text-thread-panel').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))",
+            focused
+              ? `document.querySelector('[aria-label="Trả lời trong thread: Câu hỏi thứ nhất"]').focus()`
+              : `document.querySelector('.text-with-thread > .text-channel-main textarea').focus()`,
           );
-        else await click(a, 'Đóng thread');
-        expect(
-          await a.evaluate<boolean>("Boolean(document.querySelector('.text-thread-panel'))"),
-        ).toBe(false);
-        expect(await a.evaluate<string>("document.activeElement?.getAttribute('aria-label')")).toBe(
-          'Trả lời trong thread: Câu hỏi thứ nhất',
-        );
-      }
+          if (!focused)
+            expect(await a.evaluate<string>('document.activeElement?.tagName')).toBe('TEXTAREA');
+          await click(a, 'Trả lời trong thread: Câu hỏi thứ nhất');
+          await wait(a, 'Reply phân trang 30', '.text-thread-panel');
+          if (close === 'escape')
+            await a.evaluate(
+              "document.querySelector('.text-thread-panel').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))",
+            );
+          else await click(a, 'Đóng thread');
+          expect(
+            await a.evaluate<boolean>("Boolean(document.querySelector('.text-thread-panel'))"),
+          ).toBe(false);
+          expect(
+            await a.evaluate<string>("document.activeElement?.getAttribute('aria-label')"),
+          ).toBe('Trả lời trong thread: Câu hỏi thứ nhất');
+        }
     await b.evaluate('location.reload()');
     await wait(b, '34 trả lời');
     await click(b, 'Trả lời trong thread: Câu hỏi thứ nhất');

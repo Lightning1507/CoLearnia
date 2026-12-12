@@ -30,4 +30,6 @@ Test count bận xác nhận snapshot và load older vẫn live, giữ tin/count
 
 Lượt follow-up focus: test browser tái hiện đóng ở 390 px không trả focus do nút mở còn inert trong handler. Chuyển trả focus sang layout effect sau commit DOM, chỉ khi người dùng chủ động đóng. Chạy lại hai cách Escape/nút Đóng tại cả 390 và 1360 px đều trả focus đúng nút mở; Tab/Shift+Tab và thu PRIVATE vẫn đạt. 66 test TEXT/DIRECT, lint file sửa, web/browser typecheck và web build đạt; chưa chạy lại toàn bộ DB suite hoặc pnpm check trong lượt sửa focus nhỏ này. Build còn cảnh báo chunk >500 kB.
 
+Follow-up ngày 12/12: callback mở thread nhận chính `event.currentTarget` thay cho suy từ `document.activeElement`. Browser tái hiện lỗi khi focus bắt đầu ở composer rồi kích hoạt nút mở không focus trước. Sau sửa, tám tổ hợp Escape/nút Đóng × 390/1360 px × focus ban đầu ở nút/composer đều trả về đúng nút mở. 66 test TEXT/DIRECT, lint file sửa, web/browser typecheck và web build đạt; không chạy Safari hoặc kiểm lại kho staging trong lượt này.
+
 Chưa kiểm browser với kho private R2 staging hoặc Nginx thật, chưa chạy toàn bộ DB suite hoặc kiểm tải kết hợp. Proxy browser fixture mô phỏng ranh giới API/health, không chứng minh triển khai staging đã áp dụng đủ cấu hình/index. G09/MS2 cần bằng chứng kho thật và review M2; không đóng Jira Done hoặc merge/deploy trong lượt triển khai này.

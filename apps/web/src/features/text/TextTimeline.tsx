@@ -50,7 +50,7 @@ export function TextTimeline({
   port: TextPort;
   direct?: boolean;
   rootMessageId?: string;
-  onOpenThread?: (message: TextHistoryMessage) => void;
+  onOpenThread?: (message: TextHistoryMessage, opener: HTMLButtonElement) => void;
   senderId: string;
   displayName: string;
   projection?: TextHistoryMessage[];
@@ -360,7 +360,7 @@ export function TextTimeline({
                           type="button"
                           className="text-thread-open"
                           aria-label={`Trả lời trong thread: ${message.text.slice(0, 80)}`}
-                          onClick={() => onOpenThread(message)}
+                          onClick={(event) => onOpenThread(message, event.currentTarget)}
                         >
                           {message.replyCount
                             ? `${message.replyCount} trả lời`

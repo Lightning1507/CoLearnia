@@ -240,9 +240,8 @@ export function TextChannel({
         {runtime && opened && (
           <TextTimeline
             {...(!rootMessage && {
-              onOpenThread: (message: TextHistoryMessage) => {
-                threadOpener.current =
-                  document.activeElement instanceof HTMLElement ? document.activeElement : null;
+              onOpenThread: (message: TextHistoryMessage, opener: HTMLButtonElement) => {
+                threadOpener.current = opener;
                 setThreadRoot(message);
               },
             })}
