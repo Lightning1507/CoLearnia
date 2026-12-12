@@ -5,6 +5,8 @@ import {
   textMessageSendResponseSchema,
   textSenderNamesHeader,
   textAttachmentsHeader,
+  textThreadReplyCountsResponseSchema,
+  textThreadReplyCountsQuerySchema,
 } from '@colearnia/contracts';
 import type { TextMessageSendBody } from '@colearnia/contracts';
 import type { Socket } from 'socket.io-client';
@@ -25,8 +27,47 @@ export function createTextApi(
   csrfToken: string,
   base = '/api/v1',
   fetcher: typeof fetch = fetch,
+  rootMessageId: string | null = null,
 ) {
-  async function request(path: string, signal: AbortSignal, payload?: TextMessageSendBody) {
+  async function request(
+    path: string,
+    signal: AbortSignal,
+    payload?: TextMessageSendBody | { rootMessageIds: string[] },
+  ): Promise<unknown> {
+    const round = AbortSignal.any([signal, AbortSignal.timeout(12000)]);
+    const delays = [100, 250, 500];
+    for (let attempt = 0; ; attempt++) {
+      round.throwIfAborted();
+      try {
+        return await requestOnce(path, round, payload);
+      } catch (error) {
+        if (
+          (payload && !('rootMessageIds' in payload)) ||
+          !(error instanceof TextApiError) ||
+          error.code !== 'SERVER_BUSY' ||
+          attempt >= delays.length
+        )
+          throw error;
+        await new Promise<void>((resolve, reject) => {
+          round.throwIfAborted();
+          const abort = () => {
+            clearTimeout(timer);
+            reject(round.reason);
+          };
+          const timer = setTimeout(() => {
+            round.removeEventListener('abort', abort);
+            resolve();
+          }, delays[attempt]);
+          round.addEventListener('abort', abort, { once: true });
+        });
+      }
+    }
+  }
+  async function requestOnce(
+    path: string,
+    signal: AbortSignal,
+    payload?: TextMessageSendBody | { rootMessageIds: string[] },
+  ) {
     const response = await fetcher(`${base}/channels/${encodeURIComponent(channelId)}/${path}`, {
       method: payload ? 'POST' : 'GET',
       credentials: 'include',
@@ -38,7 +79,11 @@ export function createTextApi(
         ...(payload && { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken }),
       },
       ...(payload && {
-        body: JSON.stringify(textMessageSendBodySchema.parse(payload)),
+        body: JSON.stringify(
+          'rootMessageIds' in payload
+            ? textThreadReplyCountsQuerySchema.parse(payload)
+            : textMessageSendBodySchema.parse(payload),
+        ),
       }),
     });
     const body: unknown = await response.json().catch(() => null);
@@ -104,7 +149,12 @@ export function createTextApi(
       const params = new URLSearchParams();
       for (const [key, value] of Object.entries(query))
         if (value !== undefined) params.set(key, String(value));
-      return request('messages?' + params.toString(), signal);
+      return request(
+        (rootMessageId ? `messages/${encodeURIComponent(rootMessageId)}/replies` : 'messages') +
+          '?' +
+          params.toString(),
+        signal,
+      );
     },
     unsubscribe(subscriptionId) {
       if (socket.connected)
@@ -118,12 +168,31 @@ export function createTextApi(
         );
     },
   };
+  sync.listenCounts = (receive: (event: unknown) => void) => {
+    socket.on('thread.reply-count.updated', receive);
+    return () => {
+      socket.off('thread.reply-count.updated', receive);
+    };
+  };
+  sync.counts = async (ids: string[], signal: AbortSignal) => {
+    const data = textThreadReplyCountsResponseSchema.parse(
+      await request('thread-reply-counts', signal, { rootMessageIds: ids }),
+    ).data;
+    if (
+      data.channelId !== channelId ||
+      data.counts.length !== ids.length ||
+      data.counts.some((c) => !ids.includes(c.rootMessageId))
+    )
+      throw new TextApiError('CONFLICT');
+    return data;
+  };
   return {
     sync,
     async send(payload: TextMessageSendBody, signal: AbortSignal) {
+      if ((payload.rootMessageId ?? null) !== rootMessageId) throw new TextApiError('CONFLICT');
       const body = await request('messages', signal, payload);
       const message = textMessageSendResponseSchema.parse(body).data.message;
-      if (message.channelId !== channelId || message.rootMessageId !== null)
+      if (message.channelId !== channelId || message.rootMessageId !== rootMessageId)
         throw new TextApiError('CONFLICT');
       return message;
     },

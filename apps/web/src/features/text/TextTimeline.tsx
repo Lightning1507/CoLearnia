@@ -44,9 +44,13 @@ export function TextTimeline({
   onLoadOlder,
   attachmentApi,
   direct = false,
+  rootMessageId,
+  onOpenThread,
 }: {
   port: TextPort;
   direct?: boolean;
+  rootMessageId?: string;
+  onOpenThread?: (message: TextHistoryMessage, opener: HTMLButtonElement) => void;
   senderId: string;
   displayName: string;
   projection?: TextHistoryMessage[];
@@ -224,7 +228,7 @@ export function TextTimeline({
       input.current?.focus();
       return;
     }
-    const intent = newTextIntent(draft, staged, direct);
+    const intent = newTextIntent(draft, staged, direct, rootMessageId);
     conversation.update(scope, (current) => ({ draft: '', outbox: [...current.outbox, intent] }));
     setDraftNotice('');
     setValidation('');
@@ -350,6 +354,18 @@ export function TextTimeline({
                             </li>
                           ))}
                         </ul>
+                      )}
+                      {!direct && message.rootMessageId === null && onOpenThread && (
+                        <button
+                          type="button"
+                          className="text-thread-open"
+                          aria-label={`Trả lời trong thread: ${message.text.slice(0, 80)}`}
+                          onClick={(event) => onOpenThread(message, event.currentTarget)}
+                        >
+                          {message.replyCount
+                            ? `${message.replyCount} trả lời`
+                            : 'Trả lời trong thread'}
+                        </button>
                       )}
                     </div>
                   </li>
@@ -512,11 +528,13 @@ export function TextTimeline({
             aria-invalid={!!validation}
             aria-describedby={validation ? `${composerId}-validation` : `${composerId}-help`}
             placeholder={
-              direct
-                ? `Nhắn cho ${channelName ?? 'người nhận'}…`
-                : channelName
-                  ? `Nhắn vào #${channelName}…`
-                  : 'Viết tin nhắn cho nhóm…'
+              rootMessageId
+                ? 'Nhập trả lời trong thread…'
+                : direct
+                  ? `Nhắn cho ${channelName ?? 'người nhận'}…`
+                  : channelName
+                    ? `Nhắn vào #${channelName}…`
+                    : 'Viết tin nhắn cho nhóm…'
             }
             onChange={(event) => {
               const characters = [...event.target.value];

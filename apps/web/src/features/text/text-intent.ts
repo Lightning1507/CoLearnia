@@ -17,11 +17,13 @@ export function newTextIntent(
   text: string,
   attachments: readonly { fileId: string; originalName: string }[] = [],
   direct = false,
+  rootMessageId?: string,
 ): OutgoingText {
   return {
     payload: (direct ? directMessageSendBodySchema : textMessageSendBodySchema).parse({
       clientMessageId: crypto.randomUUID(),
       text,
+      ...(rootMessageId && { rootMessageId }),
       ...(attachments.length && { attachmentIds: attachments.map((file) => file.fileId) }),
     }),
     status: 'sending',
@@ -34,6 +36,7 @@ export function matchesTextIntent(message: TextHistoryMessage, intent: TextMessa
   const attachments = message.attachments ?? [];
   return (
     message.clientMessageId === intent.clientMessageId &&
+    message.rootMessageId === (intent.rootMessageId ?? null) &&
     message.text === intent.text &&
     ids.length === attachments.length &&
     attachments.every((file, index) => file.fileId === ids[index])

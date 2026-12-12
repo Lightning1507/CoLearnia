@@ -9,6 +9,71 @@
 .text-channel {
   min-width: 0;
 }
+.text-with-thread {
+  flex-direction: row;
+  position: relative;
+}
+.text-channel-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.text-thread-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 min(42%, 440px);
+  min-width: 300px;
+  min-height: 0;
+  border-left: 1px solid var(--workspace-border);
+  background: var(--workspace-content-bg);
+}
+.text-thread-panel > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--workspace-border);
+}
+.text-thread-panel h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.text-thread-panel > header button,
+.text-thread-open {
+  min-height: 36px;
+  padding: 6px 10px;
+  color: var(--workspace-channel-selected-text);
+  border-radius: 6px;
+}
+.text-thread-open:hover {
+  background: var(--cl-color-surface-subtle);
+}
+.text-thread-open:focus-visible,
+.text-thread-panel button:focus-visible {
+  outline: 2px solid var(--workspace-channel-selected-text);
+  outline-offset: 2px;
+}
+.text-thread-root {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--workspace-border);
+  max-height: 30%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.text-thread-root p {
+  white-space: pre-wrap;
+}
+@media (max-width: 900px) {
+  .text-thread-panel {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    min-width: 0;
+    background: var(--workspace-content-bg);
+  }
+}
 .text-channel-status {
   display: flex;
   flex-wrap: wrap;

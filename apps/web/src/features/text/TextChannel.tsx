@@ -1,4 +1,11 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { AuthenticatedData, TextHistoryMessage } from '@colearnia/contracts';
 import { io } from 'socket.io-client';
 import { TextTimeline } from './TextTimeline';
@@ -8,6 +15,7 @@ import { createTextSynchronizer, type TextSyncState } from './text-sync';
 import { createTextConnection } from './text-connection';
 import { useTextMemory } from './text-memory';
 import { useTransientNotice } from '../../app/useTransientNotice';
+import { TextAttachmentDownload } from './TextAttachmentDownload';
 
 // Bounded in-memory projection. These budgets do not establish server capacity.
 const limits = {
@@ -18,6 +26,15 @@ const limits = {
   pageSize: 30,
   roundMs: 12_000,
 };
+const narrowQuery = '(max-width: 900px)';
+function watchNarrow(changed: () => void) {
+  const query = window.matchMedia?.(narrowQuery);
+  query?.addEventListener('change', changed);
+  return () => query?.removeEventListener('change', changed);
+}
+function isNarrow() {
+  return window.matchMedia?.(narrowQuery).matches ?? false;
+}
 
 export function TextChannel({
   channelId,
@@ -28,6 +45,7 @@ export function TextChannel({
   onAccessLost,
   onSubscriptionBusy,
   onSearchProjection,
+  rootMessage,
 }: {
   channelId: string;
   workspaceId?: string;
@@ -36,12 +54,14 @@ export function TextChannel({
   selected: boolean;
   onAccessLost: (channelId: string) => void;
   onSubscriptionBusy: (channelId: string) => boolean;
+  rootMessage?: TextHistoryMessage;
   onSearchProjection?: (projection: {
     channelId: string;
     messages: readonly TextHistoryMessage[];
   }) => void;
 }) {
   const memory = useTextMemory();
+  const narrow = useSyncExternalStore(watchNarrow, isNarrow, () => false);
   const [state, setState] = useState<TextSyncState>({
     phase: 'idle',
     messages: [],
@@ -58,6 +78,23 @@ export function TextChannel({
   const [syncAttempt, setSyncAttempt] = useState(0);
   const [socketOnline, setSocketOnline] = useState(false);
   const [error, setError] = useState('');
+  const [threadRoot, setThreadRoot] = useState<TextHistoryMessage>();
+  const threadOpener = useRef<HTMLElement | null>(null);
+  const restoreThreadFocus = useRef(false);
+  function closeThread() {
+    restoreThreadFocus.current = true;
+    setThreadRoot(undefined);
+  }
+  useLayoutEffect(() => {
+    if (threadRoot || !restoreThreadFocus.current) return;
+    restoreThreadFocus.current = false;
+    if (selected && threadOpener.current?.isConnected) threadOpener.current.focus();
+  }, [threadRoot, selected]);
+  const [wasSelected, setWasSelected] = useState(selected);
+  if (wasSelected !== selected) {
+    setWasSelected(selected);
+    if (!selected) setThreadRoot(undefined);
+  }
   const errorNotice = useTransientNotice(error);
   const connectionRef = useRef<ReturnType<typeof createTextConnection> | null>(null);
   useEffect(() => {
@@ -83,7 +120,14 @@ export function TextChannel({
       },
     });
     const base = import.meta.env.VITE_API_BASE_URL ?? '/api/v1';
-    const api = createTextApi(socket, channelId, session.csrfToken, base);
+    const api = createTextApi(
+      socket,
+      channelId,
+      session.csrfToken,
+      base,
+      fetch,
+      rootMessage?.id ?? null,
+    );
     const attachments = createTextAttachmentApi(base, channelId, session.csrfToken);
     const controller = createTextSynchronizer(
       api.sync,
@@ -98,7 +142,12 @@ export function TextChannel({
           if (value.phase === 'revoked') reportAccessLost();
         }
       },
-      () => (active && releaseHidden() ? () => isSelected() : undefined),
+      () => {
+        if (!active || !isSelected()) return;
+        releaseHidden();
+        return () => active && isSelected();
+      },
+      rootMessage?.id ?? null,
     );
     const connection = createTextConnection(socket, controller, {
       connected() {
@@ -126,7 +175,7 @@ export function TextChannel({
       if (connectionRef.current === connection) connectionRef.current = null;
       connection.dispose();
     };
-  }, [channelId, session.csrfToken, syncAttempt]);
+  }, [channelId, session.csrfToken, syncAttempt, rootMessage?.id]);
 
   if (state.phase === 'revoked') return <p role="alert">Bạn không còn quyền đọc kênh này.</p>;
   if (state.phase === 'blocked')
@@ -149,65 +198,129 @@ export function TextChannel({
       </div>
     );
   return (
-    <div className="text-channel">
-      {(error ||
-        state.phase === 'resync' ||
-        (!opened && state.phase !== 'live') ||
-        (opened && !socketOnline)) && (
-        <div className="text-channel-status" role={errorNotice ? 'alert' : 'status'}>
-          <p>
-            {errorNotice ||
-              (state.phase === 'resync'
-                ? 'Chat đang chờ đồng bộ.'
-                : error
-                  ? 'Chat đang chờ kết nối.'
-                  : 'Đang kết nối và đồng bộ tin nhắn…')}
-          </p>
-          <button onClick={() => connectionRef.current?.retry()}>Thử kết nối lại</button>
-        </div>
-      )}
-      {runtime && opened && (
-        <TextTimeline
-          attachmentApi={runtime.attachments}
-          port={{
-            history: async () => state.messages,
-            send: async (payload, signal) => {
-              try {
-                const message = await runtime.api.send(payload, signal);
-                await runtime.controller.reconcile();
-                return message;
-              } catch (failure) {
-                if (
-                  !signal.aborted &&
-                  failure &&
-                  typeof failure === 'object' &&
-                  'code' in failure &&
-                  ['AUTH_REQUIRED', 'FORBIDDEN', 'NOT_FOUND'].includes(String(failure.code))
-                ) {
-                  runtime.controller.stop();
-                  runtime.disconnect();
-                  onAccessLost(channelId);
-                  setState({
-                    phase: 'revoked',
-                    messages: [],
-                    checkpoint: undefined,
-                    olderCursor: null,
-                  });
+    <div
+      className={rootMessage ? 'text-channel text-thread-content' : 'text-channel text-with-thread'}
+    >
+      <div className="text-channel-main" inert={!rootMessage && selected && !!threadRoot && narrow}>
+        {rootMessage && (
+          <article className="text-thread-root" aria-label="Tin nhắn gốc">
+            <strong>{rootMessage.senderDisplayName ?? 'Tin nhắn gốc'}</strong>
+            <p>{rootMessage.text}</p>
+            {rootMessage.attachments?.map((file) => (
+              <div key={file.fileId}>
+                {file.originalName}{' '}
+                {runtime && (
+                  <TextAttachmentDownload
+                    api={runtime.attachments}
+                    fileId={file.fileId}
+                    name={file.originalName}
+                    enabled={selected && socketOnline && state.phase === 'live'}
+                  />
+                )}
+              </div>
+            ))}
+          </article>
+        )}
+        {(error ||
+          state.phase === 'resync' ||
+          (!opened && state.phase !== 'live') ||
+          (opened && !socketOnline)) && (
+          <div className="text-channel-status" role={errorNotice ? 'alert' : 'status'}>
+            <p>
+              {errorNotice ||
+                (state.phase === 'resync'
+                  ? 'Chat đang chờ đồng bộ.'
+                  : error
+                    ? 'Chat đang chờ kết nối.'
+                    : 'Đang kết nối và đồng bộ tin nhắn…')}
+            </p>
+            <button onClick={() => connectionRef.current?.retry()}>Thử kết nối lại</button>
+          </div>
+        )}
+        {runtime && opened && (
+          <TextTimeline
+            {...(!rootMessage && {
+              onOpenThread: (message: TextHistoryMessage, opener: HTMLButtonElement) => {
+                threadOpener.current = opener;
+                setThreadRoot(message);
+              },
+            })}
+            {...(rootMessage && { rootMessageId: rootMessage.id })}
+            attachmentApi={runtime.attachments}
+            port={{
+              history: async () => state.messages,
+              send: async (payload, signal) => {
+                try {
+                  const message = await runtime.api.send(payload, signal);
+                  signal.throwIfAborted();
+                  if (runtime.controller.snapshot().phase === 'live')
+                    runtime.controller.confirm(message);
+                  else await runtime.controller.reconcile();
+                  return message;
+                } catch (failure) {
+                  if (
+                    !signal.aborted &&
+                    failure &&
+                    typeof failure === 'object' &&
+                    'code' in failure &&
+                    ['AUTH_REQUIRED', 'FORBIDDEN', 'NOT_FOUND'].includes(String(failure.code))
+                  ) {
+                    runtime.controller.stop();
+                    runtime.disconnect();
+                    onAccessLost(channelId);
+                    setState({
+                      phase: 'revoked',
+                      messages: [],
+                      checkpoint: undefined,
+                      olderCursor: null,
+                    });
+                  }
+                  throw failure;
                 }
-                throw failure;
-              }
-            },
+              },
+            }}
+            senderId={session.user.id}
+            displayName={session.user.displayName}
+            projection={state.messages}
+            visible={selected}
+            connected={socketOnline && state.phase === 'live'}
+            channelName={channelName}
+            {...(!rootMessage &&
+              memory &&
+              workspaceId && { memory, scope: workspaceId + ':' + channelId })}
+            {...(state.olderCursor &&
+              state.phase === 'live' && { onLoadOlder: () => void runtime.controller.loadOlder() })}
+          />
+        )}
+      </div>
+      {!rootMessage && selected && threadRoot && (
+        <section
+          className="text-thread-panel"
+          aria-label="Thảo luận trong thread"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation();
+              closeThread();
+            }
           }}
-          senderId={session.user.id}
-          displayName={session.user.displayName}
-          projection={state.messages}
-          visible={selected}
-          connected={socketOnline && state.phase === 'live'}
-          channelName={channelName}
-          {...(memory && workspaceId && { memory, scope: workspaceId + ':' + channelId })}
-          {...(state.olderCursor &&
-            state.phase === 'live' && { onLoadOlder: () => void runtime.controller.loadOlder() })}
-        />
+        >
+          <header>
+            <h2>Trả lời</h2>
+            <button type="button" autoFocus aria-label="Đóng thread" onClick={closeThread}>
+              Đóng
+            </button>
+          </header>
+          <TextChannel
+            key={threadRoot.id}
+            channelId={channelId}
+            channelName={channelName}
+            session={session}
+            selected={selected}
+            rootMessage={threadRoot}
+            onAccessLost={() => setThreadRoot(undefined)}
+            onSubscriptionBusy={onSubscriptionBusy}
+          />
+        </section>
       )}
     </div>
   );
