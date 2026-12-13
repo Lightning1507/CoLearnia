@@ -1,7 +1,7 @@
 import { InvitationProvider } from '../features/workspaces/InvitationContext';
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link, Route, Routes } from 'react-router-dom';
+import { Link, Navigate, Route, Routes } from 'react-router-dom';
 import { CallControllerProvider } from '../features/live/runtime/CallControllerProvider';
 import { CallControllerOwner } from '../features/live/runtime/callController';
 import { WorkspaceFixturePage } from '../features/workspaces/WorkspaceFixturePage';
@@ -40,7 +40,10 @@ export function App() {
                 path="/workspaces/:workspaceId/channels/:channelId/live"
                 element={<AuthBoundary />}
               />
-              <Route path="/workspace" element={<WorkspaceFixturePage />} />
+              <Route path="/workspace" element={<Navigate to="/workspaces" replace />} />
+              {import.meta.env.DEV && (
+                <Route path="/dev/workspace" element={<WorkspaceFixturePage />} />
+              )}
               <Route
                 path="*"
                 element={

@@ -35,26 +35,3 @@
   border: 1px solid var(--workspace-border);
   border-radius: 8px;
 }
-.ws-admin-tabs {
-  display: flex;
-  gap: 8px;
-  padding: 12px;
-  border-bottom: 1px solid var(--workspace-border);
-}
-.ws-admin-tabs button {
-  flex: 1;
-  border: 1px solid var(--workspace-border);
-  border-radius: 8px;
-  padding: 8px;
-  background: var(--ws-raised);
-  color: inherit;
-  cursor: pointer;
-}
-.ws-admin-tabs button[aria-pressed='true'] {
-  border-color: var(--cl-color-focus-ring);
-  font-weight: 600;
-}
-.ws-admin-tabs button:focus-visible {
-  outline: 3px solid var(--cl-color-focus-ring);
-  outline-offset: 2px;
-}

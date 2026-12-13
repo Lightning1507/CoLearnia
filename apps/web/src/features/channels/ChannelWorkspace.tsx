@@ -1,5 +1,6 @@
 import { PrivateChannelAccess } from './PrivateChannelAccess';
-import { WorkspaceAdministration } from '../workspaces/WorkspaceAdministration';
+import { WorkspaceMembers } from '../workspaces/WorkspaceMembers';
+import { WorkspaceInvitations } from '../workspaces/WorkspaceInvitations';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -348,15 +349,24 @@ export function ChannelWorkspace({
       chatPanel={selectedPanel}
       directSidebar={direct.sidebar}
       membersPanel={
-        <WorkspaceAdministration
+        <WorkspaceMembers
           key={`${userId}:${expiresAt}:${workspace.id}`}
           workspaceId={workspace.id}
           workspaceName={workspace.name}
           userId={userId}
           expiresAt={expiresAt}
-          canManage={canManage}
           onAccessLost={() => onAccessLost('Quyền Workspace đã thay đổi.')}
         />
+      }
+      workspaceInvitationsPanel={
+        canManage ? (
+          <WorkspaceInvitations
+            key={`${userId}:${expiresAt}:${workspace.id}`}
+            workspaceId={workspace.id}
+            userId={userId}
+            expiresAt={expiresAt}
+          />
+        ) : null
       }
       retainedChatPanel={
         hasSession && retainedText.length > 0

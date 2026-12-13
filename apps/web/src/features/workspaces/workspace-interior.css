@@ -776,3 +776,24 @@
     min-height: 44px;
   }
 }
+
+.ws-interior .ws-context .ws-members {
+  padding: 0;
+}
+.ws-interior .ws-context .ws-members li {
+  padding: 12px 0;
+  gap: 9px;
+}
+.ws-interior .ws-context .ws-members .ws-avatar {
+  width: 34px;
+  height: 34px;
+}
+.ws-interior .ws-context .ws-member-identity strong {
+  font-size: 13px;
+}
+.ws-interior .ws-context .ws-member-identity small {
+  font-size: 11.5px;
+}
+.ws-interior .ws-context .ws-member-actions {
+  justify-content: flex-end;
+}

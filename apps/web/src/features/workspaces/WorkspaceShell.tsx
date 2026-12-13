@@ -131,6 +131,7 @@ export function WorkspaceShell({
   createChannel,
   workspaceActions,
   membersPanel,
+  workspaceInvitationsPanel,
   searchMessages = [],
   workspaceMenuTriggerRef,
   chatPanel,
@@ -497,7 +498,7 @@ export function WorkspaceShell({
           {context && (
             <aside className="ws-context" aria-label="Thông tin Workspace và kênh" id={contextId}>
               <div className="ws-dialog-heading">
-                <h2>Thông tin nhóm</h2>
+                <h2>Thông tin Workspace</h2>
                 <button
                   className="ws-icon-button"
                   ref={contextClose}
@@ -518,47 +519,44 @@ export function WorkspaceShell({
                 </button>
                 <button
                   type="button"
-                  disabled={!selected}
                   aria-pressed={context === 'channel'}
                   onClick={() => setContext('channel')}
                 >
-                  Thông tin kênh
+                  {selected ? 'Thông tin kênh' : 'Thông tin Workspace'}
                 </button>
               </div>
-              {context === 'channel' && selected ? (
+              {context === 'channel' ? (
                 <div className="ws-context-body">
-                  <p className="ws-muted">
-                    {selected.type === 'TEXT' ? 'Kênh chữ' : 'Họp trực tiếp'}
-                  </p>
-                  <h3>{selected.name}</h3>
-                  {selected.type === 'LIVE' && (
-                    <RecordingPlayback
-                      key={workspace.id + ':' + selected.id}
-                      workspaceId={workspace.id}
-                      channelId={selected.id}
-                    />
+                  {selected ? (
+                    <>
+                      <p className="ws-muted">
+                        {selected.type === 'TEXT' ? 'Kênh chữ' : 'Họp trực tiếp'}
+                      </p>
+                      <h3>{selected.name}</h3>
+                      {selected.type === 'LIVE' && (
+                        <RecordingPlayback
+                          key={workspace.id + ':' + selected.id}
+                          workspaceId={workspace.id}
+                          channelId={selected.id}
+                        />
+                      )}
+                      <p>
+                        {selected.accessMode === 'PRIVATE'
+                          ? 'Chỉ thành viên được cấp quyền truy cập.'
+                          : 'Dành cho thành viên Workspace.'}
+                      </p>
+                    </>
+                  ) : (
+                    <h3>{workspace.name}</h3>
                   )}
-                  <p>
-                    {selected.accessMode === 'PRIVATE'
-                      ? 'Chỉ thành viên được cấp quyền truy cập.'
-                      : 'Dành cho thành viên Workspace.'}
-                  </p>
+                  {workspaceInvitationsPanel}
                 </div>
               ) : (
                 <div className="ws-context-body">
-                  {user && (
-                    <div className="ws-account-identity">
-                      <span className="ws-monogram ws-avatar" aria-hidden="true">
-                        {workspaceInitials(user.displayName)}
-                      </span>
-                      <span>
-                        <strong>{user.displayName} · Bạn</strong>
-                        <small>{roleNames[user.role]}</small>
-                      </span>
-                    </div>
-                  )}
                   {membersPanel ?? (
-                    <p className="ws-muted">Danh sách thành viên Workspace chưa khả dụng.</p>
+                    <p className="ws-muted" role="status">
+                      Bản kiểm thử này không kết nối danh sách thành viên.
+                    </p>
                   )}
                 </div>
               )}
