@@ -33,7 +33,7 @@ export function useWorkspaceTheme() {
   return { theme, toggle };
 }
 
-const drawerQuery = '(max-width: 720px)';
+const drawerQuery = '(max-width: 800px)';
 function subscribeDrawer(listener: () => void) {
   const query = window.matchMedia?.(drawerQuery);
   query?.addEventListener('change', listener);

@@ -18,6 +18,7 @@ import { useTextAttachments } from './useTextAttachments';
 import { createTextFixture, type FixtureSendMode, type TextPort } from './text-fixture';
 import { useStore } from 'zustand';
 import { createTextMemory, emptyConversation } from './text-memory';
+import { WorkspaceIcon } from '../workspaces/WorkspaceIcon';
 import { workspaceInitials } from '../workspaces/workspace-appearance';
 import { useTransientNotice } from '../../app/useTransientNotice';
 import './text-timeline.css';
@@ -87,6 +88,13 @@ export function TextTimeline({
     visible && connected && state === 'ready',
   );
   const attachmentsReady = attachments.entries.every(({ state }) => state === 'staged');
+  const attachmentInput = useRef<HTMLInputElement>(null);
+  const attachmentDisabled =
+    state !== 'ready' ||
+    !connected ||
+    attachments.availability !== 'ready' ||
+    attachments.busy ||
+    attachments.entries.length >= textAttachmentMaxCount;
   const input = useRef<HTMLTextAreaElement>(null);
   const history = useRef<HTMLDivElement>(null);
   const followingLatest = useRef(true);
@@ -251,6 +259,21 @@ export function TextTimeline({
               32;
         }}
       >
+        {!rootMessageId && channelName && (
+          <div className="text-conversation-intro">
+            <span aria-hidden="true">
+              {direct ? workspaceInitials(channelName) : <WorkspaceIcon name="hash" />}
+            </span>
+            <div>
+              <h2>{direct ? channelName : `# ${channelName}`}</h2>
+              <p>
+                {direct
+                  ? 'Trao đổi riêng trong workspace.'
+                  : 'Trao đổi nội dung và chia sẻ tài liệu cùng nhóm.'}
+              </p>
+            </div>
+          </div>
+        )}
         {state === 'loading' && (
           <p role="status" className="text-chat-state">
             Đang tải tin nhắn…
@@ -446,129 +469,157 @@ export function TextTimeline({
           submit();
         }}
       >
-        {(attachmentApi || attachments.entries.length > 0) && (
-          <div className="text-attachments">
-            <label htmlFor={`${composerId}-files`}>Đính kèm tệp</label>
-            <input
-              id={`${composerId}-files`}
-              type="file"
-              accept=".jpg,.jpeg,.png,.webp,.pdf,.txt"
+        <div className="text-composer-box">
+          {(attachmentApi || attachments.entries.length > 0) && (
+            <div className="text-attachments">
+              <button
+                className="text-attachment-trigger"
+                type="button"
+                disabled={attachmentDisabled}
+                onClick={() => attachmentInput.current?.click()}
+              >
+                <WorkspaceIcon name="paperclip" />
+                Đính kèm tệp
+              </button>
+              <input
+                id={`${composerId}-files`}
+                ref={attachmentInput}
+                className="sr-only"
+                tabIndex={-1}
+                aria-label="Chọn tệp đính kèm"
+                type="file"
+                accept=".jpg,.jpeg,.png,.webp,.pdf,.txt"
+                disabled={attachmentDisabled}
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  if (file) attachments.add(file);
+                  event.currentTarget.value = '';
+                  setValidation('');
+                }}
+              />
+              {attachments.availability !== 'ready' && (
+                <small role="status">
+                  {attachments.availability === 'checking'
+                    ? 'Đang kiểm tra trạng thái tải tệp…'
+                    : 'Tải tệp hiện chưa khả dụng.'}
+                </small>
+              )}
+              {attachments.entries.length > 0 && (
+                <ul className="text-attachment-list" aria-label="Tệp đã chọn">
+                  {attachments.entries.map((entry) => (
+                    <li key={entry.id}>
+                      <span>{entry.name}</span>{' '}
+                      <small role="status">
+                        {entry.state === 'staged'
+                          ? 'Sẵn sàng gửi'
+                          : entry.state === 'uploading'
+                            ? `Đang tải ${entry.progress}%`
+                            : entry.state === 'pending'
+                              ? 'Máy chủ đang xử lý tệp'
+                              : (entry.message ?? 'Tệp tạm không còn dùng được')}
+                      </small>{' '}
+                      {(entry.state === 'pending' || entry.state === 'failed') && (
+                        <button
+                          type="button"
+                          disabled={
+                            attachments.busy || !connected || attachments.availability !== 'ready'
+                          }
+                          onClick={() => attachments.retry(entry)}
+                        >
+                          Kiểm tra lại
+                        </button>
+                      )}{' '}
+                      <button
+                        type="button"
+                        disabled={entry.state === 'uploading'}
+                        onClick={() => {
+                          attachments.remove(entry.id);
+                          setValidation('');
+                        }}
+                      >
+                        Bỏ tệp
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          <div className="text-composer-row">
+            <label className="sr-only" htmlFor={composerId}>
+              Tin nhắn mới
+            </label>
+            <textarea
+              ref={input}
+              id={composerId}
+              rows={1}
+              value={draft}
+              disabled={state !== 'ready' || !connected}
+              aria-invalid={!!validation}
+              aria-describedby={validation ? `${composerId}-validation` : `${composerId}-help`}
+              placeholder={
+                rootMessageId
+                  ? 'Nhập trả lời trong thread…'
+                  : direct
+                    ? `Nhắn cho ${channelName ?? 'người nhận'}…`
+                    : channelName
+                      ? `Nhắn vào #${channelName}…`
+                      : 'Viết tin nhắn cho nhóm…'
+              }
+              onChange={(event) => {
+                const characters = [...event.target.value];
+                setDraft(characters.slice(0, textMessageMaxCodePoints).join(''));
+                setDraftNotice('');
+                setValidation('');
+              }}
+              onKeyDown={(event) => {
+                if (
+                  event.key !== 'Enter' ||
+                  event.nativeEvent.isComposing ||
+                  event.nativeEvent.keyCode === 229
+                )
+                  return;
+                if (event.ctrlKey || event.metaKey) {
+                  event.preventDefault();
+                  const field = event.currentTarget;
+                  const start = field.selectionStart,
+                    end = field.selectionEnd;
+                  const next = draft.slice(0, start) + '\n' + draft.slice(end);
+                  if ([...next].length > textMessageMaxCodePoints) {
+                    setValidation('Tin nhắn không được vượt quá 4.000 ký tự.');
+                    return;
+                  }
+                  setDraft(next);
+                  setDraftNotice('');
+                  setValidation('');
+                  requestAnimationFrame(() => {
+                    if (field.isConnected) field.setSelectionRange(start + 1, start + 1);
+                  });
+                  return;
+                }
+                if (event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                if (!event.repeat) submit();
+              }}
+            />
+            <button
+              type="submit"
+              aria-label="Gửi tin nhắn"
               disabled={
                 state !== 'ready' ||
                 !connected ||
-                attachments.availability !== 'ready' ||
-                attachments.busy ||
-                attachments.entries.length >= textAttachmentMaxCount
+                (!draft.trim() && !(direct && attachments.entries.length > 0)) ||
+                !attachmentsReady
               }
-              onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
-                if (file) attachments.add(file);
-                event.currentTarget.value = '';
-                setValidation('');
-              }}
-            />
-            {attachments.availability !== 'ready' && (
-              <small role="status">
-                {attachments.availability === 'checking'
-                  ? 'Đang kiểm tra trạng thái tải tệp…'
-                  : 'Tải tệp hiện chưa khả dụng.'}
-              </small>
-            )}
-            {attachments.entries.length > 0 && (
-              <ul className="text-attachment-list" aria-label="Tệp đã chọn">
-                {attachments.entries.map((entry) => (
-                  <li key={entry.id}>
-                    <span>{entry.name}</span>{' '}
-                    <small role="status">
-                      {entry.state === 'staged'
-                        ? 'Sẵn sàng gửi'
-                        : entry.state === 'uploading'
-                          ? `Đang tải ${entry.progress}%`
-                          : entry.state === 'pending'
-                            ? 'Máy chủ đang xử lý tệp'
-                            : (entry.message ?? 'Tệp tạm không còn dùng được')}
-                    </small>{' '}
-                    {(entry.state === 'pending' || entry.state === 'failed') && (
-                      <button
-                        type="button"
-                        disabled={
-                          attachments.busy || !connected || attachments.availability !== 'ready'
-                        }
-                        onClick={() => attachments.retry(entry)}
-                      >
-                        Kiểm tra lại
-                      </button>
-                    )}{' '}
-                    <button
-                      type="button"
-                      disabled={entry.state === 'uploading'}
-                      onClick={() => {
-                        attachments.remove(entry.id);
-                        setValidation('');
-                      }}
-                    >
-                      Bỏ tệp
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
+            >
+              <span>Gửi tin</span>
+              <WorkspaceIcon name="send" />
+            </button>
           </div>
-        )}
-        <div className="text-composer-row">
-          <label className="sr-only" htmlFor={composerId}>
-            Tin nhắn mới
-          </label>
-          <textarea
-            ref={input}
-            id={composerId}
-            rows={1}
-            value={draft}
-            disabled={state !== 'ready' || !connected}
-            aria-invalid={!!validation}
-            aria-describedby={validation ? `${composerId}-validation` : `${composerId}-help`}
-            placeholder={
-              rootMessageId
-                ? 'Nhập trả lời trong thread…'
-                : direct
-                  ? `Nhắn cho ${channelName ?? 'người nhận'}…`
-                  : channelName
-                    ? `Nhắn vào #${channelName}…`
-                    : 'Viết tin nhắn cho nhóm…'
-            }
-            onChange={(event) => {
-              const characters = [...event.target.value];
-              setDraft(characters.slice(0, textMessageMaxCodePoints).join(''));
-              setDraftNotice('');
-              setValidation('');
-            }}
-            onKeyDown={(event) => {
-              if (
-                event.key === 'Enter' &&
-                (event.ctrlKey || event.metaKey) &&
-                !event.nativeEvent.isComposing
-              ) {
-                event.preventDefault();
-                submit();
-              }
-            }}
-          />
-          <button
-            type="submit"
-            aria-label="Gửi tin nhắn"
-            disabled={
-              state !== 'ready' ||
-              !connected ||
-              (!draft.trim() && !(direct && attachments.entries.length > 0)) ||
-              !attachmentsReady
-            }
-          >
-            Gửi tin
-          </button>
         </div>
         <div className="text-composer-help" id={`${composerId}-help`}>
           <small>
-            Enter xuống dòng <span>· Ctrl / ⌘ + Enter gửi tin</span>
+            Enter gửi tin <span>· Ctrl / ⌘ + Enter xuống dòng</span>
           </small>
           {draftLength > 0 && (
             <small>
@@ -596,10 +647,12 @@ export function TextFixturePanel({
   channelId,
   senderId,
   displayName,
+  channelName,
 }: {
   channelId: string;
   senderId: string;
   displayName: string;
+  channelName?: string;
 }) {
   const [fixture] = useState(() => createTextFixture(channelId, senderId));
   const [view, setView] = useState<'messages' | 'empty' | 'error'>('messages');
@@ -632,7 +685,13 @@ export function TextFixturePanel({
           </select>
         </label>
       </div>
-      <TextTimeline key={view} port={port} senderId={senderId} displayName={displayName} />
+      <TextTimeline
+        key={view}
+        port={port}
+        senderId={senderId}
+        displayName={displayName}
+        channelName={channelName}
+      />
     </div>
   );
 }

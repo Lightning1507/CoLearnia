@@ -123,6 +123,7 @@ export function WorkspaceFixturePage() {
   return (
     <WorkspaceShell
       workspace={workspaceFixture}
+      user={{ displayName: currentUserFixture.displayName, role: 'OWNER' }}
       channels={sidebarFixture}
       panel={panel}
       onOpenWorkspaceList={() => setShowWorkspaceList(true)}
@@ -137,6 +138,7 @@ export function WorkspaceFixturePage() {
             channelId={selected.id}
             senderId={currentUserFixture.id}
             displayName={currentUserFixture.displayName}
+            channelName={selected.name}
           />
         ) : null
       }
