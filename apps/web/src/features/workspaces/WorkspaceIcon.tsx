@@ -1,4 +1,10 @@
 const shapes = {
+  groups: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  clock: 'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+  fullscreen: 'M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5',
+  microphone: 'M9 3h6v10a3 3 0 0 1-6 0V3ZM5 11v2a7 7 0 0 0 14 0v-2M12 20v2M9 22h6',
+  microphoneOff:
+    'M3 3l18 18M9 9v4a3 3 0 0 0 5 2M9 5V3h6v8M5 11v2a7 7 0 0 0 12 5M19 13v-2M12 20v2M9 22h6',
   paperclip:
     'm21.44 11.05-8.49 8.49a5 5 0 0 1-7.07-7.07l9.19-9.19a3.33 3.33 0 0 1 4.71 4.71l-9.2 9.19a1.67 1.67 0 0 1-2.35-2.36l8.49-8.48',
   send: 'm22 2-7 20-4-9-9-4 20-7ZM22 2 11 13',

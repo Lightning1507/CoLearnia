@@ -1,5 +1,6 @@
 import {
   useContext,
+  useId,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -13,7 +14,7 @@ import { UNSAFE_DataRouterContext, useLocation, useNavigate } from 'react-router
 import type { CallControllerOwner } from './runtime/callController';
 import { MainCall } from './runtime/mainCall';
 import { LobbyDeviceCheck } from './lobby/LobbyDeviceCheck';
-import { MeetingChatPanel } from './room/MeetingChatPanel';
+import { MeetingChatWithAuthors } from './room/MeetingChatWithAuthors';
 import { RoomShell } from './room/RoomShell';
 import { ScreenShareControls } from './share/ScreenShareControls';
 import { DeviceMediaControls } from './room/DeviceMediaControls';
@@ -21,10 +22,16 @@ import { RoomAudioControls } from './room/RoomAudioControls';
 import { ActivityRoundStatus } from './room/ActivityRoundStatus';
 import { RecordingControls, RecordingIndicator } from './room/RecordingControls';
 import { RecordingPlayback } from '../workspaces/RecordingPlayback';
-import { useWorkspaceTheme } from '../workspaces/workspace-appearance';
+import { useWorkspaceTheme, useWorkspaceDrawer } from '../workspaces/workspace-appearance';
 import { WorkspaceIcon } from '../workspaces/WorkspaceIcon';
 import { CallDockRegistration, MeetingNavigation } from '../workspaces/meeting-navigation';
 import './live-v11.css';
+import './meeting-v3.css';
+import { MeetingHeaderActions } from './room/MeetingHeaderActions';
+import { useMeetingClock } from './room/useMeetingClock';
+import { useFloatingCallPosition } from './room/useFloatingCallPosition';
+import { MiniCallPreview } from './room/MiniCallPreview';
+import { MeetingDeviceSettings, MeetingLayoutSettings } from './room/MeetingSettings';
 
 import { MainCallContext } from './runtime/mainCallContext';
 import { WorkspaceDepartureGuard } from './WorkspaceDepartureGuard';
@@ -32,6 +39,22 @@ import { RoomManagementPanel, CurrentHost } from './room/RoomManagementPanel';
 import { RoomCollaborationPanel } from './room/RoomCollaborationSlots';
 
 const workspaceBrowseRoute = /^\/workspaces(?:\/[a-f0-9]{24}(?:\/channels\/[a-f0-9]{24})?)?$/i;
+
+function positionMeetingMenu(menu: HTMLDivElement | null, trigger: HTMLButtonElement | null) {
+  if (!menu || !trigger || typeof menu.showPopover !== 'function' || !menu.matches(':popover-open'))
+    return;
+  const r = trigger.getBoundingClientRect(),
+    edge = 12;
+  const left = Math.max(
+    edge,
+    Math.min(innerWidth - menu.offsetWidth - edge, r.right - menu.offsetWidth + 7),
+  );
+  const top = Math.max(
+    edge,
+    Math.min(innerHeight - menu.offsetHeight - edge, r.top - menu.offsetHeight - edge),
+  );
+  menu.style.inset = `${top}px auto auto ${left}px`;
+}
 
 export function MainCallProvider({
   owner,
@@ -141,7 +164,7 @@ export function MainCallProvider({
   );
 }
 
-function MainCallHost({
+export function MainCallHost({
   call,
   owner,
   navigationOpen,
@@ -163,7 +186,30 @@ function MainCallHost({
       ? state.message
       : undefined,
   );
-  const [panel, setPanel] = useState<'participants' | 'chat' | 'board' | 'recordings'>();
+  const [panel, setPanel] = useState<
+    'participants' | 'groups' | 'chat' | 'board' | 'recordings' | 'management'
+  >();
+  const [dockMode, setDockMode] = useState<'sidebar' | 'floating'>('floating');
+  const mobile = useWorkspaceDrawer();
+  const miniRef = useRef<HTMLElement>(null);
+  useFloatingCallPosition(miniRef, !state.expanded && (dockMode === 'floating' || !dock || mobile));
+  const elapsed = useMeetingClock(
+    state.handle?.identity.sessionId ??
+      (state.target ? `pending:${state.target.channelId}` : undefined),
+    state.phase === 'active',
+  );
+  const optionsId = useId();
+  const options = useRef<HTMLDivElement>(null);
+  const optionsButton = useRef<HTMLButtonElement>(null);
+  const settingsDialog = useRef<HTMLDialogElement>(null);
+  const layoutDialog = useRef<HTMLDialogElement>(null);
+  const recordingDialog = useRef<HTMLDialogElement>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  useEffect(() => {
+    const resize = () => positionMeetingMenu(options.current, optionsButton.current);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
   const screen = useRef<HTMLDivElement>(null);
   const departure = useRef<HTMLDialogElement>(null);
   const [departureRole, setDepartureRole] = useState<'HOST' | 'MEMBER'>();
@@ -202,7 +248,8 @@ function MainCallHost({
     setDepartureRole(current.viewer.role === 'HOST' ? 'HOST' : 'MEMBER');
     departure.current?.showModal();
   }
-  const renderDock = (content: ReactNode) => (dock ? createPortal(content, dock) : content);
+  const renderDock = (content: ReactNode) =>
+    dock && !mobile && dockMode === 'sidebar' ? createPortal(content, dock) : content;
   function retryDeparture() {
     if (call.getSnapshot().departureConfirmationRequired) requestDeparture();
     else void call.retryDeparture();
@@ -280,40 +327,79 @@ function MainCallHost({
       <>
         {renderDock(
           <aside
-            className="main-call-strip"
+            className="main-call-strip meeting-mini live-v11"
+            ref={miniRef}
             data-workspace-theme={theme}
+            data-dock-mode={
+              dockMode === 'floating' ? 'floating' : dock && !mobile ? 'sidebar' : 'compact'
+            }
             aria-label="Cuộc gọi đang mở"
           >
-            <button
-              type="button"
-              className="main-call-return"
-              aria-label={'Về cuộc gọi ' + target.channelName}
-              onClick={showCall}
-            >
-              <WorkspaceIcon name="video" />
-              <span>
+            <div className="mini-call-header">
+              <span className="mini-call-live" aria-hidden="true" />
+              <div className="mini-call-title">
                 <strong>{target.channelName}</strong>
                 <small>
-                  {state.phase === 'active' ? 'Đang trong cuộc gọi' : 'Cuộc gọi cần xử lý'}
+                  {state.phase === 'active'
+                    ? `Đang trong cuộc gọi · ${elapsed}`
+                    : 'Cuộc gọi cần xử lý'}
                 </small>
-              </span>
-              <WorkspaceIcon name="chevron" />
-            </button>
-            {state.phase === 'active' && state.resources && (
-              <div className="main-call-devices">
-                <DeviceMediaControls devices={state.resources.devices} compact />
-                <RecordingIndicator runtime={state.resources.recording} />
               </div>
+              {state.phase === 'active' && state.resources && (
+                <RecordingIndicator runtime={state.resources.recording} compact />
+              )}
+              {
+                <button
+                  type="button"
+                  className="meeting-icon mini-call-mode"
+                  aria-label={
+                    dockMode === 'sidebar'
+                      ? dock && !mobile
+                        ? 'Bỏ ghim khỏi sidebar'
+                        : 'Mở cửa sổ xem trước'
+                      : dock && !mobile
+                        ? 'Ghim vào sidebar'
+                        : 'Thu gọn thành thanh điều khiển'
+                  }
+                  onClick={() => setDockMode(dockMode === 'sidebar' ? 'floating' : 'sidebar')}
+                >
+                  <WorkspaceIcon name="pin" />
+                </button>
+              }
+            </div>
+            {state.phase === 'active' && state.projection && state.handle && (
+              <MiniCallPreview
+                projection={state.projection}
+                localParticipantId={state.handle.identity.participantId}
+              />
             )}
-            <button
-              type="button"
-              className="auth-secondary main-call-leave"
-              aria-haspopup={joined ? 'dialog' : undefined}
-              disabled={joined && !state.projection}
-              onClick={requestDeparture}
-            >
-              {joined ? leaveLabel : 'Hủy tham gia'}
-            </button>
+            <div className="mini-call-actions">
+              {state.phase === 'active' && state.resources && (
+                <div className="main-call-devices">
+                  <DeviceMediaControls devices={state.resources.devices} compact />
+                </div>
+              )}
+              <button
+                type="button"
+                className="main-call-return mini-call-restore"
+                aria-label={'Về cuộc gọi ' + target.channelName}
+                onClick={showCall}
+              >
+                <WorkspaceIcon name="fullscreen" />
+                <span>Mở lại</span>
+              </button>
+              <button
+                type="button"
+                className="auth-secondary main-call-leave"
+                aria-label={joined ? leaveLabel : 'Hủy tham gia'}
+                aria-haspopup={joined ? 'dialog' : undefined}
+                disabled={joined && !state.projection}
+                onClick={requestDeparture}
+              >
+                <WorkspaceIcon name="phoneOff" />
+                <span className="sr-only">{joined ? leaveLabel : 'Hủy tham gia'}</span>
+              </button>
+            </div>
           </aside>,
         )}
         {departureDialog}
@@ -321,13 +407,18 @@ function MainCallHost({
     );
   const closePanel = () => {
     setPanel(undefined);
-    requestAnimationFrame(() =>
-      screen.current?.querySelector<HTMLButtonElement>(`[data-meeting-panel="${panel}"]`)?.focus(),
-    );
+    requestAnimationFrame(() => {
+      if (panel === 'board' || panel === 'recordings' || panel === 'management')
+        optionsButton.current?.focus();
+      else
+        screen.current
+          ?.querySelector<HTMLButtonElement>(`[data-meeting-panel="${panel}"]`)
+          ?.focus();
+    });
   };
   return (
     <div
-      className="main-call-screen live-v11"
+      className="main-call-screen live-v11 meeting-v3-screen"
       data-workspace-theme={theme}
       aria-label={`Cuộc gọi ${target.channelName}`}
       tabIndex={-1}
@@ -375,22 +466,196 @@ function MainCallHost({
       ) : state.handle && state.resources ? (
         <RoomShell
           meetingLayout
+          duration={
+            <div className="meeting-duration">
+              <WorkspaceIcon name="clock" />
+              <div>
+                <strong>{elapsed}</strong>
+                <small>Thời gian trong phòng</small>
+              </div>
+            </div>
+          }
           channelName={target.channelName}
           sessionId={state.handle.identity.sessionId}
           devices={state.resources.devices}
-          recordingControls={
-            <RecordingControls
-              runtime={state.resources.recording}
-              onOpenPlayback={() => setPanel('recordings')}
-            />
-          }
           volumeControls={
-            <RoomAudioControls
-              owner={owner}
-              identity={state.handle.identity}
-              projection={state.projection}
-              commands={state.resources.discussion}
-            />
+            <>
+              <div
+                ref={options}
+                id={optionsId}
+                popover="auto"
+                className="meeting-more-panel"
+                onToggle={() => positionMeetingMenu(options.current, optionsButton.current)}
+              >
+                <h3>Tùy chọn cuộc họp</h3>
+                <button
+                  type="button"
+                  className="meeting-menu-item"
+                  onClick={() => {
+                    options.current?.hidePopover?.();
+                    setSettingsOpen(true);
+                    settingsDialog.current?.showModal();
+                  }}
+                >
+                  <WorkspaceIcon name="settings" />
+                  <span>
+                    <strong>Cài đặt thiết bị</strong>
+                    <small>Micro và camera</small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="meeting-menu-item"
+                  onClick={() => {
+                    options.current?.hidePopover?.();
+                    layoutDialog.current?.showModal();
+                  }}
+                >
+                  <WorkspaceIcon name="groups" />
+                  <span>
+                    <strong>Bố cục camera</strong>
+                    <small>Lưới hoặc tập trung</small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="meeting-menu-item"
+                  onClick={() => {
+                    options.current?.hidePopover?.();
+                    setPanel('groups');
+                  }}
+                >
+                  <WorkspaceIcon name="groups" />
+                  <span>
+                    <strong>Nhóm học tập</strong>
+                    <small>Discussion và Activity</small>
+                  </span>
+                </button>
+                <hr />
+                <button
+                  type="button"
+                  className="meeting-menu-item"
+                  onClick={() => {
+                    options.current?.hidePopover?.();
+                    recordingDialog.current?.showModal();
+                  }}
+                >
+                  <WorkspaceIcon name="video" />
+                  <span>
+                    <strong>Ghi hình</strong>
+                    <small>Quản lý bản ghi cuộc họp</small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="meeting-menu-item"
+                  aria-label="Quản lý cuộc họp"
+                  onClick={() => {
+                    options.current?.hidePopover?.();
+                    setPanel('management');
+                  }}
+                >
+                  <WorkspaceIcon name="shield" />
+                  <span>
+                    <strong>Quản lý cuộc họp</strong>
+                    <small>Quyền điều hành và nhóm</small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="meeting-menu-item"
+                  aria-label="Bảng cộng tác"
+                  data-meeting-panel="board"
+                  onClick={() => {
+                    options.current?.hidePopover?.();
+                    setPanel('board');
+                  }}
+                >
+                  <WorkspaceIcon name="pin" />
+                  <span>
+                    <strong>Bảng cộng tác</strong>
+                    <small>Thao tác trên nội dung đang chia sẻ</small>
+                  </span>
+                </button>
+              </div>
+              <dialog
+                ref={settingsDialog}
+                className="meeting-settings-dialog"
+                aria-label="Cài đặt thiết bị"
+                onClose={() => setSettingsOpen(false)}
+              >
+                <header>
+                  <h3>Cài đặt thiết bị</h3>
+                  <button
+                    type="button"
+                    aria-label="Đóng cài đặt thiết bị"
+                    onClick={() => settingsDialog.current?.close()}
+                  >
+                    <WorkspaceIcon name="close" />
+                  </button>
+                </header>
+                {settingsOpen && <MeetingDeviceSettings devices={state.resources.devices} />}
+                <RoomAudioControls
+                  owner={owner}
+                  identity={state.handle.identity}
+                  projection={state.projection}
+                  commands={state.resources.discussion}
+                />
+                <footer>
+                  <button type="button" onClick={() => settingsDialog.current?.close()}>
+                    Xong
+                  </button>
+                </footer>
+              </dialog>
+              <dialog
+                ref={layoutDialog}
+                className="meeting-settings-dialog"
+                aria-label="Bố cục camera"
+              >
+                <header>
+                  <h3>Bố cục camera</h3>
+                  <button
+                    type="button"
+                    aria-label="Đóng bố cục camera"
+                    onClick={() => layoutDialog.current?.close()}
+                  >
+                    <WorkspaceIcon name="close" />
+                  </button>
+                </header>
+                <MeetingLayoutSettings
+                  projection={state.projection}
+                  onDone={() => layoutDialog.current?.close()}
+                />
+                <footer>
+                  <button type="button" onClick={() => layoutDialog.current?.close()}>
+                    Xong
+                  </button>
+                </footer>
+              </dialog>
+              <dialog
+                ref={recordingDialog}
+                className="meeting-settings-dialog"
+                aria-label="Ghi hình"
+              >
+                <header>
+                  <h3>Ghi hình</h3>
+                  <button
+                    type="button"
+                    aria-label="Đóng ghi hình"
+                    onClick={() => recordingDialog.current?.close()}
+                  >
+                    <WorkspaceIcon name="close" />
+                  </button>
+                </header>
+                <RecordingControls
+                  runtime={state.resources.recording}
+                  onOpenPlayback={() => {
+                    recordingDialog.current?.close();
+                    setPanel('recordings');
+                  }}
+                />
+              </dialog>
+            </>
           }
           header={{
             navigation: (
@@ -408,9 +673,7 @@ function MainCallHost({
             ),
             description: (
               <>
-                {state.projection
-                  ? `${state.projection.viewer.scope.type === 'GROUP' ? (state.projection.viewer.scope.mode === 'DISCUSSION' ? 'Nhóm thảo luận' : 'Nhóm hoạt động') : 'Phòng chung'} · ${host ? 'Bạn là host' : 'Bạn là thành viên'} · `
-                  : 'Đang đồng bộ phòng · '}
+                {!state.projection && 'Đang đồng bộ phòng · '}
                 <CurrentHost projection={state.projection} />
                 <ActivityRoundStatus
                   runtime={state.resources.discussion}
@@ -420,16 +683,15 @@ function MainCallHost({
               </>
             ),
             position: (
-              <button
-                type="button"
-                className="meeting-icon"
-                title="Thu gọn về Workspace"
-                aria-label="Thu gọn về Workspace"
-                onClick={onReturnToWorkspace}
+              <MeetingHeaderActions
+                target={screen}
+                theme={theme}
+                onToggleTheme={toggle}
+                onMinimize={onReturnToWorkspace}
+                count={state.projection?.participants.length}
               >
-                <WorkspaceIcon name="minimize" />
-                <span>Thu gọn</span>
-              </button>
+                <RecordingIndicator runtime={state.resources.recording} compact />
+              </MeetingHeaderActions>
             ),
           }}
           participantNames={Object.fromEntries(
@@ -460,17 +722,6 @@ function MainCallHost({
               <button
                 type="button"
                 className="live-toolbar-control"
-                data-meeting-panel="participants"
-                aria-label="Người tham gia"
-                title="Người tham gia"
-                aria-expanded={panel === 'participants'}
-                onClick={() => (panel === 'participants' ? closePanel() : setPanel('participants'))}
-              >
-                <WorkspaceIcon name="people" />
-              </button>
-              <button
-                type="button"
-                className="live-toolbar-control"
                 data-meeting-panel="chat"
                 aria-label="Chat cuộc họp"
                 title="Chat cuộc họp"
@@ -478,17 +729,42 @@ function MainCallHost({
                 onClick={() => (panel === 'chat' ? closePanel() : setPanel('chat'))}
               >
                 <WorkspaceIcon name="chat" />
+                <span>Trò chuyện</span>
               </button>
               <button
                 type="button"
                 className="live-toolbar-control"
-                data-meeting-panel="board"
-                aria-label="Bảng cộng tác"
-                title="Bảng cộng tác"
-                aria-expanded={panel === 'board'}
-                onClick={() => (panel === 'board' ? closePanel() : setPanel('board'))}
+                data-meeting-panel="participants"
+                aria-label="Người tham gia"
+                title="Người tham gia"
+                aria-expanded={panel === 'participants'}
+                onClick={() => (panel === 'participants' ? closePanel() : setPanel('participants'))}
               >
-                <WorkspaceIcon name="pin" />
+                <WorkspaceIcon name="people" />
+                <span>Thành viên</span>
+              </button>
+              <button
+                type="button"
+                className="live-toolbar-control"
+                data-meeting-panel="groups"
+                aria-label="Nhóm học tập"
+                title="Nhóm học tập"
+                aria-expanded={panel === 'groups'}
+                onClick={() => (panel === 'groups' ? closePanel() : setPanel('groups'))}
+              >
+                <WorkspaceIcon name="groups" />
+                <span>Nhóm</span>
+              </button>
+              <button
+                type="button"
+                className="live-toolbar-control"
+                ref={optionsButton}
+                popoverTarget={optionsId}
+                aria-label="Tùy chọn cuộc họp"
+                title="Tùy chọn cuộc họp"
+              >
+                <WorkspaceIcon name="more" />
+                <span>Khác</span>
               </button>
               <button
                 type="button"
@@ -501,6 +777,7 @@ function MainCallHost({
                 onClick={requestDeparture}
               >
                 <WorkspaceIcon name="phoneOff" />
+                <span>{leaveLabel}</span>
               </button>
             </>
           }
@@ -508,13 +785,17 @@ function MainCallHost({
             panel
               ? {
                   label:
-                    panel === 'participants'
-                      ? 'Người tham gia'
-                      : panel === 'chat'
-                        ? 'Chat cuộc họp'
-                        : panel === 'board'
-                          ? 'Bảng cộng tác'
-                          : 'Bản ghi cuộc họp',
+                    panel === 'management'
+                      ? 'Quản lý cuộc họp'
+                      : panel === 'groups'
+                        ? 'Nhóm học tập'
+                        : panel === 'participants'
+                          ? 'Người tham gia'
+                          : panel === 'chat'
+                            ? 'Trò chuyện'
+                            : panel === 'board'
+                              ? 'Bảng cộng tác'
+                              : 'Bản ghi cuộc họp',
                   content:
                     panel === 'recordings' ? (
                       <RecordingPlayback
@@ -524,13 +805,13 @@ function MainCallHost({
                         sessionId={state.handle.identity.sessionId}
                         initiallyExpanded
                       />
-                    ) : panel !== 'participants' ? (
+                    ) : panel !== 'participants' && panel !== 'groups' && panel !== 'management' ? (
                       <RoomCollaborationPanel
                         kind={panel}
                         projection={state.projection}
                         chatFallback={
                           state.phase === 'active' && state.projection ? (
-                            <MeetingChatPanel
+                            <MeetingChatWithAuthors
                               key={[
                                 state.projection.sessionId,
                                 state.projection.epoch,
@@ -541,6 +822,7 @@ function MainCallHost({
                               ].join(':')}
                               call={call}
                               projection={state.projection}
+                              workspaceId={target.workspaceId}
                             />
                           ) : (
                             <p role="status">Đang đồng bộ quyền chat cuộc họp…</p>
@@ -549,10 +831,29 @@ function MainCallHost({
                       />
                     ) : (
                       <RoomManagementPanel
+                        view={
+                          panel === 'groups'
+                            ? 'groups'
+                            : panel === 'management'
+                              ? 'all'
+                              : 'participants'
+                        }
                         runtime={state.resources.discussion}
                         projection={state.projection}
                       />
                     ),
+                  icon:
+                    panel === 'chat'
+                      ? 'chat'
+                      : panel === 'recordings'
+                        ? 'video'
+                        : panel === 'board'
+                          ? 'pin'
+                          : 'people',
+                  ...(panel === 'participants' && state.projection
+                    ? { count: state.projection.participants.length }
+                    : {}),
+                  fillContent: panel === 'chat',
                   onBackToStage: closePanel,
                 }
               : undefined

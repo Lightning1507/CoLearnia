@@ -6,6 +6,7 @@ import { camera, context } from '../../../../test/browser/camera-tiles/fixtures'
 import { CallControllerContext } from '../runtime/callControllerContext';
 import type { CameraSnapshot } from '../runtime/cameraProjection';
 import { RoomShell } from './RoomShell';
+import type { SessionProjection } from '@colearnia/contracts';
 
 it('keeps camera bindings through grid, pin, share and panel changes and clears a departed pin', () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -45,6 +46,7 @@ it('keeps camera bindings through grid, pin, share and panel changes and clears 
     e: 'E',
   };
   let participantNames: Record<string, string> = people;
+  let participantProjection: SessionProjection | undefined;
   let snapshot: CameraSnapshot = {
     synchronized: true,
     cameras: [{ source: camera, local: false, track: newTrack('first') }],
@@ -71,6 +73,7 @@ it('keeps camera bindings through grid, pin, share and panel changes and clears 
             sessionId: context.sessionId,
             meetingLayout: true,
             participantNames,
+            participantProjection,
             stage: shared ? createElement('p', null, 'Nội dung chia sẻ') : undefined,
             sidePanel: panel
               ? { label: 'Chat', content: 'Chat', onBackToStage: vi.fn() }
@@ -138,6 +141,17 @@ it('keeps camera bindings through grid, pin, share and panel changes and clears 
     render();
     expect(container.querySelector('video')?.srcObject).not.toBe(firstStream);
     expect(container.querySelectorAll('video')).toHaveLength(1);
+    expect(stop).not.toHaveBeenCalled();
+
+    participantNames = { [context.participantId]: 'Group member' };
+    participantProjection = {
+      hostParticipantId: camera.ownerParticipantId,
+      viewer: { scope: { type: 'GROUP', groupId: 'group', mode: 'DISCUSSION' } },
+    } as unknown as SessionProjection;
+    render();
+    pin('Ghim Host');
+    render({ panel: true });
+    expect(pinned()?.getAttribute('aria-label')).toBe('Host');
     expect(stop).not.toHaveBeenCalled();
   } finally {
     act(() => root.unmount());

@@ -1,10 +1,11 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { SessionProjection } from '@colearnia/contracts';
-import { participantMediaState } from '../runtime/participantMedia';
+import { participantMediaState, microphoneLabel } from '../runtime/participantMedia';
 import type { ParticipantMediaSnapshot, ParticipantMediaState } from '../runtime/participantMedia';
 import type { CameraSnapshot, CameraView } from '../runtime/cameraProjection';
 import { cameraStatus } from '../runtime/cameraProjection';
+import { MeetingLayoutContext } from './meetingLayoutContext';
 import { WorkspaceIcon } from '../../workspaces/WorkspaceIcon';
 
 function CameraVideo({
@@ -189,6 +190,7 @@ function MeetingTile({
   pinned,
   onPin,
   mediaState,
+  host = false,
   onPlayback,
 }: {
   name: string;
@@ -199,6 +201,7 @@ function MeetingTile({
   pinned: boolean;
   onPin: (() => void) | undefined;
   mediaState?: ParticipantMediaState | undefined;
+  host?: boolean;
   onPlayback?: ((camera: CameraView, playing: boolean) => void) | undefined;
 }) {
   const [playing, setPlaying] = useState(false);
@@ -232,10 +235,34 @@ function MeetingTile({
           <CameraPlaceholder name={name} />
         </div>
       )}
+      {host && (
+        <span className="meeting-host-label">
+          <WorkspaceIcon name="crown" />
+          Host
+        </span>
+      )}
+      {mediaState && (
+        <span
+          className="meeting-microphone"
+          data-microphone={mediaState.microphone}
+          aria-label={microphoneLabel(mediaState.microphone)}
+          title={microphoneLabel(mediaState.microphone)}
+        >
+          <WorkspaceIcon
+            name={
+              mediaState.microphone === 'unknown'
+                ? 'refresh'
+                : ['off', 'paused'].includes(mediaState.microphone)
+                  ? 'microphoneOff'
+                  : 'microphone'
+            }
+          />
+        </span>
+      )}
       <div className="meeting-tile-label">
         <div className="meeting-tile-name">
           <strong title={name}>{name}</strong>
-          {local && <span>Bạn</span>}
+          {local && <span>(Bạn)</span>}
         </div>
         {!videoVisible && <small>{cameraStatus(camera, synchronized, playing)}</small>}
       </div>
@@ -263,7 +290,9 @@ export function MeetingTiles({
   participantMedia,
   projection,
   onPlayback,
+  compact = false,
 }: {
+  compact?: boolean;
   snapshot: CameraSnapshot;
   participantNames: Readonly<Record<string, string>> | undefined;
   localParticipantId: string | undefined;
@@ -272,7 +301,10 @@ export function MeetingTiles({
   projection?: SessionProjection | undefined;
   onPlayback?: ((camera: CameraView, playing: boolean) => void) | undefined;
 }) {
-  const [pinned, setPinned] = useState<string>();
+  const [localPinned, setLocalPinned] = useState<string>();
+  const layout = useContext(MeetingLayoutContext);
+  const pinned = layout ? layout.pinnedId : localPinned;
+  const setPinned = layout ? layout.setPinned : setLocalPinned;
   const names = new Map(Object.entries(participantNames ?? {}));
   if (
     projection?.viewer.scope.type === 'GROUP' &&
@@ -293,7 +325,7 @@ export function MeetingTiles({
   }
   const roster = [...names];
   const hasPin = pinned !== undefined && names.has(pinned);
-  if (pinned !== undefined && !hasPin) setPinned(undefined);
+  if (!layout && pinned !== undefined && !hasPin) setLocalPinned(undefined);
   const secondaryCount = roster.length - 1;
   const pinRows = secondaryCount < 4 ? secondaryCount : Math.ceil(secondaryCount / 2);
   return (
@@ -316,6 +348,7 @@ export function MeetingTiles({
           <MeetingTile
             key={id + ':' + (track?.id ?? 'off')}
             name={name}
+            host={projection?.hostParticipantId === id}
             mediaState={
               participantMedia ? participantMediaState(participantMedia, id, projection) : undefined
             }
@@ -325,7 +358,11 @@ export function MeetingTiles({
             synchronized={snapshot.synchronized}
             track={track}
             pinned={hasPin && id === pinned}
-            onPin={roster.length > 1 ? () => setPinned(id === pinned ? undefined : id) : undefined}
+            onPin={
+              !compact && roster.length > 1
+                ? () => setPinned(id === pinned ? undefined : id)
+                : undefined
+            }
           />
         );
       })}

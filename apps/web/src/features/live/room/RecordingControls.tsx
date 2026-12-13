@@ -9,8 +9,15 @@ const labels = {
   READY: 'Bản ghi đã sẵn sàng',
   FAILED: 'Bản ghi không hoàn tất',
 };
-export function RecordingIndicator({ runtime }: { runtime: RecordingRuntime }) {
+export function RecordingIndicator({
+  runtime,
+  compact = false,
+}: {
+  runtime: RecordingRuntime;
+  compact?: boolean;
+}) {
   const state = useSyncExternalStore(runtime.subscribe, runtime.getSnapshot);
+  if (compact && state.synchronized && !state.pending && !state.recording) return null;
   return (
     <small role="status">
       {!state.synchronized

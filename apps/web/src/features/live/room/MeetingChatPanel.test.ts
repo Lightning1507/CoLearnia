@@ -10,9 +10,12 @@ const id = (n: number) => n.toString(16).padStart(24, '0');
 
 afterEach(() => vi.unstubAllGlobals());
 
-type ChatInput = { before?: string; conversationId?: string };
+type ChatInput = { before?: string; conversationId?: string; text?: string };
 
-async function mount(command: (event: string, input: ChatInput) => unknown) {
+async function mount(
+  command: (event: string, input: ChatInput) => unknown,
+  authors: { viewerUserId?: string; senderNames?: Readonly<Record<string, string>> } = {},
+) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -29,7 +32,7 @@ async function mount(command: (event: string, input: ChatInput) => unknown) {
     },
   } as unknown as MainCall;
   await act(async () =>
-    root.render(createElement(MeetingChatPanel, { call, projection: roomProjection })),
+    root.render(createElement(MeetingChatPanel, { call, projection: roomProjection, ...authors })),
   );
   return {
     container,
@@ -37,7 +40,7 @@ async function mount(command: (event: string, input: ChatInput) => unknown) {
     click: (name: string) =>
       act(async () => {
         const button = [...container.querySelectorAll('button')].find(
-          (item) => item.textContent === name,
+          (item) => item.textContent === name || item.getAttribute('aria-label') === name,
         );
         expect(button).toBeDefined();
         button!.click();
@@ -139,6 +142,91 @@ it('refreshes an open Host pair from a later page without resetting the inbox cu
     expect(view.container.textContent).toContain('Chi');
     await view.click('Tải thêm cặp');
     expect(view.container.textContent).not.toContain('Tải thêm cặp');
+  } finally {
+    await view.close();
+  }
+});
+
+it('uses Enter to send once, Ctrl/Command Enter for a selected newline and skips IME', async () => {
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => {
+    fn(0);
+    return 1;
+  });
+  const sent: string[] = [];
+  const view = await mount((event, input) => {
+    if (event === 'meeting.chat.send') {
+      sent.push(input.text!);
+      return {
+        message: {
+          id: id(999),
+          senderId: roomProjection.viewer.participantId,
+          text: input.text!,
+          createdAt: '2026-12-13T00:00:00.000Z',
+        },
+      };
+    }
+    return { messages: [], nextBefore: null };
+  });
+  const field = view.container.querySelector('textarea')!;
+  const change = async (text: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+        field,
+        text,
+      );
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  const key = async (init: KeyboardEventInit = {}) =>
+    act(async () => {
+      field.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init }),
+      );
+    });
+  try {
+    for (const modifier of ['ctrlKey', 'metaKey']) {
+      await change('abcXYZdef');
+      field.setSelectionRange(3, 6);
+      await key({ [modifier]: true });
+      expect(field.value).toBe('abc' + String.fromCharCode(10) + 'def');
+      expect(sent).toEqual([]);
+    }
+    await key({ isComposing: true });
+    await key({ keyCode: 229 });
+    await key({ repeat: true });
+    expect(sent).toEqual([]);
+    await key();
+    expect(sent).toEqual(['abc' + String.fromCharCode(10) + 'def']);
+  } finally {
+    await view.close();
+  }
+});
+
+it('uses authenticated user IDs for own bubbles rather than session participant IDs', async () => {
+  const userId = id(2001),
+    otherUserId = id(2002);
+  const view = await mount(
+    () => ({
+      messages: [
+        { id: id(1), senderId: userId, text: 'Của tôi', createdAt: '2026-12-13T00:00:00.000Z' },
+        {
+          id: id(2),
+          senderId: otherUserId,
+          text: 'Của Bình',
+          createdAt: '2026-12-13T00:01:00.000Z',
+        },
+      ],
+      nextBefore: null,
+    }),
+    { viewerUserId: userId, senderNames: { [userId]: 'An', [otherUserId]: 'Bình' } },
+  );
+  try {
+    expect(view.container.querySelectorAll('.meeting-chat-message.is-mine')).toHaveLength(1);
+    expect(view.container.querySelector('.meeting-chat-message.is-mine')?.textContent).toContain(
+      'Của tôi',
+    );
+    expect(view.container.querySelectorAll('.meeting-message-meta strong')[1]?.textContent).toBe(
+      'Bình',
+    );
   } finally {
     await view.close();
   }

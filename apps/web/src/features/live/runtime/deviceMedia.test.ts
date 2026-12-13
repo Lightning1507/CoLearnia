@@ -355,3 +355,65 @@ describe('DeviceMedia', () => {
     expect(devices.getSnapshot().camera.phase).toBe('on');
   });
 });
+
+it('changes an off-device preference without capture and applies it only on an allowed start', async () => {
+  const selected = media('video');
+  const capture = vi.fn(async () => selected.stream);
+  const close = vi.fn(async () => {});
+  const publish = vi.fn(async () => ({ close }));
+  const devices = new DeviceMedia(capture, publish);
+  expect(devices.setDeviceId('camera', 'camera-B')).toBe(false);
+  devices.updateContext(context);
+  expect(devices.setDeviceId('camera', 'camera-B')).toBe(true);
+  expect(devices.getDeviceId('camera')).toBe('camera-B');
+  expect(capture).not.toHaveBeenCalled();
+  await devices.start('camera');
+  expect(capture).toHaveBeenCalledWith({
+    audio: false,
+    video: { deviceId: { exact: 'camera-B' } },
+  });
+  expect(devices.setDeviceId('camera', 'camera-C')).toBe(false);
+  await devices.stop('camera');
+  expect(close).toHaveBeenCalledOnce();
+  expect(devices.setDeviceId('camera', '')).toBe(true);
+  devices.dispose();
+  expect(devices.setDeviceId('camera', 'camera-C')).toBe(false);
+});
+
+it('does not change a preference while permission or publication acquisition is pending', async () => {
+  const pending = deferred<MediaStream>();
+  const devices = new DeviceMedia(
+    () => pending.promise,
+    async () => ({ close: async () => {} }),
+  );
+  devices.updateContext(context);
+  expect(devices.setDeviceId('microphone', 'A')).toBe(true);
+  const opening = devices.start('microphone');
+  expect(devices.setDeviceId('microphone', 'B')).toBe(false);
+  devices.dispose();
+  const mic = media('audio');
+  pending.resolve(mic.stream);
+  await opening;
+  expect(mic.track.stop).toHaveBeenCalled();
+  expect(devices.getDeviceId('microphone')).toBe('A');
+});
+
+it('keeps device selection from granting publish permission or bypassing unconfirmed cleanup', async () => {
+  const capture = vi.fn(async () => media('video').stream);
+  const devices = new DeviceMedia(capture, async () => ({
+    close: async () => {
+      throw new Error('unknown cleanup');
+    },
+  }));
+  devices.updateContext(context);
+  devices.setPermissions({ camera: false, microphone: false });
+  expect(devices.setDeviceId('camera', 'B')).toBe(true);
+  await devices.start('camera');
+  expect(capture).not.toHaveBeenCalled();
+  devices.setPermissions({ camera: true, microphone: false });
+  await devices.start('camera');
+  await devices.stop('camera');
+  expect(devices.getSnapshot().camera.cleanupUnconfirmed).toBe(true);
+  expect(devices.setDeviceId('camera', 'C')).toBe(false);
+  devices.dispose();
+});

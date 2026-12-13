@@ -9,7 +9,9 @@ import { ActivityControls } from './ActivityControls';
 export function RoomManagementPanel({
   runtime,
   projection,
+  view = 'all',
 }: {
+  view?: 'all' | 'participants' | 'groups';
   runtime: DiscussionRuntime;
   projection: SessionProjection | null;
 }) {
@@ -29,15 +31,16 @@ export function RoomManagementPanel({
         projection.hostParticipantId,
       ])
     : 'syncing';
-  const ready = projection !== null;
+  const ready = projection !== null && view !== 'participants';
   useEffect(() => {
     if (ready && eligibility.phase === 'idle') void runtime.ensureEligibility();
     // Invalidation can be observed even if syncing -> ready was coalesced into
     // the same projection render. Loading/ready/error do not start another read.
   }, [runtime, key, ready, eligibility.phase]);
+  if (view === 'participants') return <ParticipantRoster projection={projection} />;
   return (
     <div className="room-management">
-      <ParticipantRoster projection={projection} />
+      {view !== 'groups' && <ParticipantRoster projection={projection} />}
       {state.phase === 'sending' && <p role="status">Đang gửi yêu cầu…</p>}
       {state.message && <p role="status">{state.message}</p>}
       {(state.phase === 'pending' || state.phase === 'unknown') && (
@@ -49,7 +52,7 @@ export function RoomManagementPanel({
         <p role="status">Đang đồng bộ quyền và nhóm…</p>
       ) : (
         <>
-          <h4>Người tham gia LIVE</h4>
+          <h4>{view === 'groups' ? 'Nhóm học tập' : 'Người tham gia LIVE'}</h4>
           <CurrentHost projection={projection} />
           <p>Quyền host được máy chủ cập nhật khi chuyển quyền hoặc kết nối lại.</p>
           <p>
@@ -74,6 +77,7 @@ export function RoomManagementPanel({
             key={key + ':' + (eligibility.phase === 'ready' ? 'ready' : 'unavailable')}
             runtime={runtime}
             projection={projection}
+            view={view}
             eligibility={eligibility}
             busy={
               state.phase === 'sending' || state.phase === 'pending' || state.phase === 'unknown'
@@ -91,7 +95,9 @@ function SelectionForms({
   projection,
   eligibility,
   busy,
+  view,
 }: {
+  view: 'all' | 'participants' | 'groups';
   runtime: DiscussionRuntime;
   projection: SessionProjection;
   eligibility: EligibilityState;
@@ -106,7 +112,7 @@ function SelectionForms({
   const selected = candidates.find((p) => p.participantId === target);
   return (
     <>
-      {projection.viewer.role === 'HOST' && (
+      {view !== 'groups' && projection.viewer.role === 'HOST' && (
         <section aria-label="Chuyển host">
           <h4>Chuyển host</h4>
           <p>Người được chọn nhận quyền trực tiếp; bạn trở thành thành viên.</p>
@@ -164,7 +170,9 @@ function SelectionForms({
           )}
         </section>
       )}
-      <DiscussionControls runtime={runtime} projection={projection} eligibility={eligibility} />
+      {view !== 'participants' && (
+        <DiscussionControls runtime={runtime} projection={projection} eligibility={eligibility} />
+      )}
     </>
   );
 }
