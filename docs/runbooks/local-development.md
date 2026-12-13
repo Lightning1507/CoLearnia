@@ -172,9 +172,9 @@ Chỉ báo smoke đạt sau đầy đủ chuỗi I/O. Thiếu cấu hình hoặc
 
 ### Timeline/composer TEXT fixture (SCRUM-46)
 
-Run the web development server, open /workspace and select the TEXT channel. The labelled fixture controls expose populated, empty and failing history, plus successful send, first-send failure and lost acknowledgement. Reloading the page resets the fixture.
+Run the web development server, open /dev/workspace and select the TEXT channel. The labelled fixture controls expose populated, empty and failing history, plus successful send, first-send failure and lost acknowledgement. Reloading the page resets the fixture.
 
-Retry resubmits the same clientMessageId, text and root intent. The action to compose a new message copies text into the draft and retains the failed row; submitting that draft creates a new clientMessageId. Enter inserts a newline; Ctrl/Cmd+Enter sends. The shared contract validates nonblank text and the 4000-code-point limit, preserving surrounding whitespace.
+Retry resubmits the same clientMessageId, text and root intent. The action to compose a new message copies text into the draft and retains the failed row; submitting that draft creates a new clientMessageId. Enter sends; Ctrl/Cmd+Enter inserts a newline. The fixture route is available only in development; /workspace redirects to the authenticated workspace picker. The shared contract validates nonblank text and the 4000-code-point limit, preserving surrounding whitespace.
 
 Browser verification covered loading, empty and failed history with retry, sending, lost ACK with retry, and a separate edited draft. The fixture test verifies unchanged retry identity, conflict on a different payload, one merged committed message, empty/error history and cancellation. A channel/revision change remounts the panel and aborts its outstanding requests. Real REST/socket integration and server ACL verification are the consumer work in SCRUM-47.
 
@@ -182,7 +182,7 @@ Browser verification covered loading, empty and failed history with retry, sendi
 
 Populated history reads both seed messages and messages committed in the same fixture instance. Deliberate empty/error modes remain available; a full page reload still resets the in-memory fixture. Copying a failed message into a nonempty composer preserves the draft and shows a status notice. Clear or send that draft before copying. Copying into an empty composer keeps the failed row; only submitting the new draft allocates a new ID.
 
-Verified in local Chrome headless against `pnpm --filter @colearnia/web dev --port 5186`, at `/workspace` with the TEXT channel selected:
+Verified in local Chrome headless against `pnpm --filter @colearnia/web dev --port 5186`, at `/dev/workspace` with the TEXT channel selected:
 
 1. Successful send → history error → populated history: the saved message appears exactly once.
 2. Lost ACK → type another draft → compose from the failed row: draft unchanged, notice visible, original failed row and retry action retained.

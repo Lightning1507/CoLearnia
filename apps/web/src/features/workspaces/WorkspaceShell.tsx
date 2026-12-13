@@ -17,6 +17,7 @@ import { WorkspaceIcon } from './WorkspaceIcon';
 import { WorkspaceSearch } from './WorkspaceSearch';
 import { useWorkspaceDrawer, useWorkspaceTheme, workspaceInitials } from './workspace-appearance';
 import './workspace-shell.css';
+import './workspace-interior.css';
 import { CallDockRegistration, MeetingNavigation } from './meeting-navigation';
 import { DirectNavigationContext } from '../direct/direct-navigation';
 
@@ -73,13 +74,26 @@ function ChannelGroup({
   live?: boolean;
 }) {
   const headingId = useId();
+  const listId = useId();
+  const [collapsed, setCollapsed] = useState(false);
   return (
     <section className="ws-channel-group" aria-labelledby={headingId}>
       <div className="ws-section-heading">
-        <h2 id={headingId}>{label}</h2>
+        <h2 id={headingId}>
+          <button
+            className="ws-group-toggle"
+            type="button"
+            aria-expanded={!collapsed}
+            aria-controls={listId}
+            onClick={() => setCollapsed(!collapsed)}
+          >
+            <WorkspaceIcon name="chevron" />
+            {label}
+          </button>
+        </h2>
         {actions}
       </div>
-      <ul>
+      <ul id={listId} hidden={collapsed}>
         {channels.map((channel) => (
           <li key={channel.id}>
             <button
@@ -117,6 +131,7 @@ export function WorkspaceShell({
   createChannel,
   workspaceActions,
   membersPanel,
+  workspaceInvitationsPanel,
   searchMessages = [],
   workspaceMenuTriggerRef,
   chatPanel,
@@ -144,6 +159,7 @@ export function WorkspaceShell({
   const [context, setContext] = useState<'members' | 'channel'>();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const drawer = useRef<HTMLDialogElement>(null);
   if ((!mobile || meetingFocused) && drawerOpen) setDrawerOpen(false);
   const focusChannelAfterDrawer = useRef(false);
@@ -162,6 +178,7 @@ export function WorkspaceShell({
   const navigationId = useId();
   const contextId = useId();
   const optionsId = useId();
+  const pickerId = useId();
   useLayoutEffect(() => {
     const dialog = drawer.current;
     if (!dialog) return;
@@ -230,13 +247,7 @@ export function WorkspaceShell({
             onOpenWorkspaceList();
           }}
         >
-          <img
-            className="ws-brand-mark"
-            src={new URL('./workspace-mark.svg', import.meta.url).href}
-            width="32"
-            height="32"
-            alt=""
-          />{' '}
+          <img className="ws-brand-mark" src="/colearnia-icon.png" width="32" height="32" alt="" />{' '}
           CoLearnia
         </button>
         {useDrawer && (
@@ -257,30 +268,22 @@ export function WorkspaceShell({
           ref={workspaceMenuTriggerRef}
           aria-label={'Mở menu Workspace ' + workspace.name}
           aria-haspopup="dialog"
+          aria-expanded={pickerOpen}
+          aria-controls={pickerId}
           onClick={(event) => {
             onPickerOpen?.();
+            setPickerOpen(true);
             openSidebarDialog(workspacePicker.current, event.currentTarget);
           }}
         >
           <span className="ws-monogram" aria-hidden="true">
             {workspaceInitials(workspace.name)}
           </span>
-          <strong className="ws-truncate">{workspace.name}</strong>
+          <span className="ws-workspace-copy">
+            <strong className="ws-truncate">{workspace.name}</strong>
+            {user && <small>{roleNames[user.role]}</small>}
+          </span>
           <WorkspaceIcon name="chevron" />
-        </button>
-        <button
-          type="button"
-          className="ws-icon-button"
-          aria-label={'Tùy chọn Workspace ' + workspace.name}
-          aria-haspopup="dialog"
-          aria-controls={optionsId}
-          aria-expanded={optionsOpen}
-          onClick={(event) => {
-            openSidebarDialog(options.current, event.currentTarget);
-            setOptionsOpen(true);
-          }}
-        >
-          <WorkspaceIcon name="more" />
         </button>
       </div>
       <nav className="ws-channel-navigation" aria-label="Danh sách kênh">
@@ -343,6 +346,20 @@ export function WorkspaceShell({
         >
           <WorkspaceIcon name={theme === 'dark' ? 'sun' : 'moon'} />
         </button>
+        <button
+          type="button"
+          className="ws-icon-button"
+          aria-label={'Tùy chọn Workspace ' + workspace.name}
+          aria-haspopup="dialog"
+          aria-controls={optionsId}
+          aria-expanded={optionsOpen}
+          onClick={(event) => {
+            openSidebarDialog(options.current, event.currentTarget);
+            setOptionsOpen(true);
+          }}
+        >
+          <WorkspaceIcon name="more" />
+        </button>
       </div>
       {!useDrawer && registerDock && <div className="ws-call-dock" ref={dockRef} />}
     </>
@@ -350,7 +367,7 @@ export function WorkspaceShell({
 
   return (
     <div
-      className="workspace-shell ws-v8 @container/room-layout"
+      className="workspace-shell ws-v8 ws-interior @container/room-layout"
       data-workspace-theme={theme}
       data-testid="workspace-shell"
     >
@@ -481,7 +498,7 @@ export function WorkspaceShell({
           {context && (
             <aside className="ws-context" aria-label="Thông tin Workspace và kênh" id={contextId}>
               <div className="ws-dialog-heading">
-                <h2>Thông tin nhóm</h2>
+                <h2>Thông tin Workspace</h2>
                 <button
                   className="ws-icon-button"
                   ref={contextClose}
@@ -502,47 +519,44 @@ export function WorkspaceShell({
                 </button>
                 <button
                   type="button"
-                  disabled={!selected}
                   aria-pressed={context === 'channel'}
                   onClick={() => setContext('channel')}
                 >
-                  Thông tin kênh
+                  {selected ? 'Thông tin kênh' : 'Thông tin Workspace'}
                 </button>
               </div>
-              {context === 'channel' && selected ? (
+              {context === 'channel' ? (
                 <div className="ws-context-body">
-                  <p className="ws-muted">
-                    {selected.type === 'TEXT' ? 'Kênh chữ' : 'Họp trực tiếp'}
-                  </p>
-                  <h3>{selected.name}</h3>
-                  {selected.type === 'LIVE' && (
-                    <RecordingPlayback
-                      key={workspace.id + ':' + selected.id}
-                      workspaceId={workspace.id}
-                      channelId={selected.id}
-                    />
+                  {selected ? (
+                    <>
+                      <p className="ws-muted">
+                        {selected.type === 'TEXT' ? 'Kênh chữ' : 'Họp trực tiếp'}
+                      </p>
+                      <h3>{selected.name}</h3>
+                      {selected.type === 'LIVE' && (
+                        <RecordingPlayback
+                          key={workspace.id + ':' + selected.id}
+                          workspaceId={workspace.id}
+                          channelId={selected.id}
+                        />
+                      )}
+                      <p>
+                        {selected.accessMode === 'PRIVATE'
+                          ? 'Chỉ thành viên được cấp quyền truy cập.'
+                          : 'Dành cho thành viên Workspace.'}
+                      </p>
+                    </>
+                  ) : (
+                    <h3>{workspace.name}</h3>
                   )}
-                  <p>
-                    {selected.accessMode === 'PRIVATE'
-                      ? 'Chỉ thành viên được cấp quyền truy cập.'
-                      : 'Dành cho thành viên Workspace.'}
-                  </p>
+                  {workspaceInvitationsPanel}
                 </div>
               ) : (
                 <div className="ws-context-body">
-                  {user && (
-                    <div className="ws-account-identity">
-                      <span className="ws-monogram ws-avatar" aria-hidden="true">
-                        {workspaceInitials(user.displayName)}
-                      </span>
-                      <span>
-                        <strong>{user.displayName} · Bạn</strong>
-                        <small>{roleNames[user.role]}</small>
-                      </span>
-                    </div>
-                  )}
                   {membersPanel ?? (
-                    <p className="ws-muted">Danh sách thành viên Workspace chưa khả dụng.</p>
+                    <p className="ws-muted" role="status">
+                      Bản kiểm thử này không kết nối danh sách thành viên.
+                    </p>
                   )}
                 </div>
               )}
@@ -552,6 +566,8 @@ export function WorkspaceShell({
       </main>
       <dialog
         ref={workspacePicker}
+        id={pickerId}
+        onClose={() => setPickerOpen(false)}
         className="ws-dialog ws-picker ws-sidebar-dialog"
         aria-label="Menu Workspace"
         onClick={closeOnBackdrop}

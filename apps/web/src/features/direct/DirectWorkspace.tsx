@@ -4,6 +4,7 @@ import type { AuthenticatedData } from '@colearnia/contracts';
 import { createDirectApi } from './direct-api';
 import { memberApi } from '../workspaces/member-api';
 import { DirectConversation } from './DirectConversation';
+import { workspaceInitials } from '../workspaces/workspace-appearance';
 import { WorkspaceIcon } from '../workspaces/WorkspaceIcon';
 import { useTransientNotice } from '../../app/useTransientNotice';
 import './direct.css';
@@ -183,7 +184,9 @@ export function useDirectWorkspace(
         {rows.map((c) => (
           <li key={c.id}>
             <NavigateDirect id={c.id} selected={c.id === selectedId} onSelect={onSelect}>
-              <WorkspaceIcon name="chat" />
+              <span className="ws-monogram ws-avatar" aria-hidden="true">
+                {workspaceInitials(names.get(c.recipientId) ?? 'Hội thoại')}
+              </span>
               <span className="ws-truncate">
                 {names.get(c.recipientId) ?? 'Hội thoại · ' + c.recipientId.slice(-6)}
               </span>

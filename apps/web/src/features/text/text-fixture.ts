@@ -27,7 +27,7 @@ function pause(signal: AbortSignal) {
   });
 }
 
-// This provider is used only by the labelled /workspace fixture route.
+// This provider is used only by the labelled /dev/workspace fixture route.
 export function createTextFixture(channelId: string, senderId: string) {
   const conversationId = '200000000000000000000001';
   const scope = { channelId, conversationId, rootMessageId: null };
