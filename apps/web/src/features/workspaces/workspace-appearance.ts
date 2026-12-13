@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 const themeKey = 'colearnia.workspace.theme';
 const themeEvent = 'colearnia-workspace-theme';
 
-function readTheme() {
+function readTheme(): 'light' | 'dark' {
   try {
     return localStorage.getItem(themeKey) === 'dark' ? 'dark' : 'light';
   } catch {
@@ -21,7 +21,7 @@ function subscribeTheme(listener: () => void) {
 }
 
 export function useWorkspaceTheme() {
-  const theme = useSyncExternalStore(subscribeTheme, readTheme, () => 'light');
+  const theme = useSyncExternalStore<'light' | 'dark'>(subscribeTheme, readTheme, () => 'light');
   function toggle() {
     try {
       localStorage.setItem(themeKey, theme === 'dark' ? 'light' : 'dark');

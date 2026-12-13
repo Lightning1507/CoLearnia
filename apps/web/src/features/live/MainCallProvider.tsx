@@ -156,7 +156,7 @@ function MainCallHost({
   dock: HTMLDivElement | null;
   onReturnToWorkspace: () => void;
 }) {
-  const { theme } = useWorkspaceTheme();
+  const { theme, toggle } = useWorkspaceTheme();
   const state = useSyncExternalStore(call.subscribe, call.getSnapshot, call.getSnapshot);
   const notice = useTransientNotice(
     state.phase === 'idle' || (state.phase === 'active' && !state.cleanupPending)
@@ -337,6 +337,8 @@ function MainCallHost({
         state.otherTabActive || state.transferAvailable || state.transferPending ? (
           <LobbyDeviceCheck
             channelName={target.channelName}
+            theme={theme}
+            onToggleTheme={toggle}
             transfer
             {...(state.message ? { notice: state.message } : {})}
             onContinue={(preferences) => void call.join(preferences, true)}
@@ -347,6 +349,8 @@ function MainCallHost({
           <LobbyDeviceCheck
             key={target.channelId}
             channelName={target.channelName}
+            theme={theme}
+            onToggleTheme={toggle}
             {...(state.ownershipConflict
               ? {
                   notice:

@@ -3,6 +3,8 @@ import type { RefObject } from 'react';
 import type { DeviceKind, PreviewStatus } from './lobbyPreview';
 import { useLobbyPreview } from './useLobbyPreview';
 import { LobbyMicMeter } from './LobbyMicMeter';
+import { WorkspaceIcon } from '../../workspaces/WorkspaceIcon';
+import './lobby-v3.css';
 import { useTransientNotice } from '../../../app/useTransientNotice';
 
 const buttonClass = 'lobby-button';
@@ -64,6 +66,8 @@ export type LobbyDeviceCheckProps = {
   onContinue?: (preferences: LobbyDevicePreferences) => void;
   continuePending?: boolean;
   transfer?: boolean;
+  theme?: 'light' | 'dark';
+  onToggleTheme?: () => void;
 };
 
 function CameraPreview({
@@ -128,6 +132,8 @@ export function LobbyDeviceCheck({
   onContinue,
   continuePending = false,
   transfer = false,
+  theme = 'light',
+  onToggleTheme,
 }: LobbyDeviceCheckProps) {
   const { state, preview } = useLobbyPreview();
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -176,16 +182,47 @@ export function LobbyDeviceCheck({
   };
 
   return (
-    <section className="live-lobby prejoin-v11" aria-labelledby={`${id}-title`}>
+    <section
+      className="live-lobby prejoin-v11 lobby-v3"
+      data-workspace-theme={theme}
+      aria-labelledby={`${id}-title`}
+    >
       <header className="live-lobby-header">
-        <button className="lobby-back" type="button" onClick={back}>
-          <span aria-hidden="true">←</span> Quay lại Phòng học
+        <button className="lobby-back" type="button" onClick={back} aria-label="Quay lại Workspace">
+          <span aria-hidden="true">←</span>
+          <span className="lobby-back-label">Quay lại Workspace</span>
         </button>
-        <strong>CoLearnia</strong>
+        <div className="lobby-brand">
+          <img src="/colearnia-icon.png" alt="" />
+          <strong>CoLearnia</strong>
+        </div>
+        <div className="lobby-header-actions">
+          {onToggleTheme && (
+            <button
+              className="lobby-theme"
+              type="button"
+              onClick={onToggleTheme}
+              aria-label={theme === 'dark' ? 'Chuyển chế độ sáng' : 'Chuyển chế độ tối'}
+            >
+              <WorkspaceIcon name={theme === 'dark' ? 'sun' : 'moon'} />
+            </button>
+          )}
+        </div>
       </header>
       <div className="live-lobby-main">
         <div className="lobby-preview-column">
-          <section className="lobby-preview" aria-label="Xem trước camera, chỉ trên máy này">
+          <div className="lobby-preview-heading">
+            <h2>Hình xem trước</h2>
+            <span>
+              <WorkspaceIcon name="lock" />
+              Chỉ mình bạn
+            </span>
+          </div>
+          <section
+            className="lobby-preview"
+            aria-label="Xem trước camera, chỉ trên máy này"
+            data-camera={state.camera.isActive ? 'on' : 'off'}
+          >
             {state.videoStream ? (
               <CameraPreview
                 key={state.videoStream.id}
@@ -195,53 +232,75 @@ export function LobbyDeviceCheck({
             ) : (
               <div className="lobby-placeholder">
                 <span className="lobby-placeholder-icon">
-                  <DeviceIcon kind="camera" off />
+                  <WorkspaceIcon name="user" />
                 </span>
-                <strong>Sẵn sàng kiểm tra thiết bị?</strong>
-                <span>Bật camera để xem hình của bạn.</span>
+                <strong>Camera {deviceStatusLabel[state.camera.status].toLowerCase()}</strong>
+                <span>Bật camera để xem hình của bạn</span>
               </div>
             )}
+            <span className="lobby-camera-status">
+              Camera {deviceStatusLabel[state.camera.status].toLowerCase()}
+            </span>
             <div className="lobby-preview-caption">
-              <strong>Hình xem trước của bạn</strong>
-              <span>Camera {deviceStatusLabel[state.camera.status].toLowerCase()}</span>
+              <DeviceIcon kind="microphone" off={!state.microphone.isActive} />
+              <span>Bạn</span>
+            </div>
+            <div className="lobby-preview-controls" role="group" aria-label="Bật hoặc tắt thiết bị">
+              {deviceControls.map(({ kind, name }) => {
+                const { status, isActive: enabled } = state[kind];
+                const requesting = status === 'requesting';
+                const action = enabled ? 'Tắt' : requesting ? 'Hủy mở' : 'Bật';
+                return (
+                  <div className="lobby-device-control" key={kind}>
+                    <button
+                      className="lobby-device-toggle"
+                      type="button"
+                      aria-label={`${action} ${name.toLowerCase()}`}
+                      aria-pressed={enabled}
+                      aria-busy={requesting}
+                      aria-describedby={`${id}-${kind}-status`}
+                      disabled={deviceControlsDisabled}
+                      title={`${action} ${name.toLowerCase()}`}
+                      onClick={() =>
+                        enabled || requesting ? preview.stop(kind) : void preview.open(kind)
+                      }
+                    >
+                      <DeviceIcon kind={kind} off={!enabled} />
+                    </button>
+                    <span>
+                      {kind === 'microphone' ? 'Micro' : name}{' '}
+                      {enabled ? 'bật' : requesting ? 'đang mở' : 'tắt'}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </section>
-          <div className="lobby-preview-controls" role="group" aria-label="Bật hoặc tắt thiết bị">
-            {deviceControls.map(({ kind, name }) => {
-              const { status, isActive: enabled } = state[kind];
-              const requesting = status === 'requesting';
-              const action = enabled ? 'Tắt' : requesting ? 'Hủy mở' : 'Bật';
-              return (
-                <button
-                  key={kind}
-                  className="lobby-device-toggle"
-                  type="button"
-                  aria-label={`${action} ${name.toLowerCase()}`}
-                  aria-pressed={enabled}
-                  aria-describedby={`${id}-${kind}-status`}
-                  disabled={deviceControlsDisabled}
-                  title={`${action} ${name.toLowerCase()}`}
-                  onClick={() =>
-                    enabled || requesting ? preview.stop(kind) : void preview.open(kind)
-                  }
-                >
-                  <DeviceIcon kind={kind} off={!enabled} />
-                  <span>{kind === 'microphone' ? 'Micro' : name}</span>
-                </button>
-              );
-            })}
-          </div>
-          <LobbyMicMeter stream={state.audioStream} />
+          <p className="lobby-privacy">
+            <WorkspaceIcon name="shield" />
+            <span>
+              Camera và micro chỉ được mở khi bạn cho phép. Hình xem trước và âm thanh không được
+              gửi đến người khác.
+            </span>
+          </p>
         </div>
         <section className="lobby-settings" aria-labelledby={`${id}-title`}>
-          <p className="lobby-channel">Phòng trực tiếp</p>
+          <div className="lobby-room-label">
+            <span className="lobby-room-mark">
+              <WorkspaceIcon name="video" />
+            </span>
+            <div>
+              <strong>{channelName}</strong>
+              <small>Họp trực tiếp</small>
+            </div>
+          </div>
           <h1 id={`${id}-title`}>
             {transfer ? 'Chuyển cuộc gọi sang thiết bị này?' : 'Sẵn sàng tham gia?'}
           </h1>
           <p className="lobby-description">
             {transfer
               ? 'Cuộc gọi đang mở trên tab hoặc thiết bị khác. Khi chuyển, kết nối cũ sẽ ngắt và bạn tiếp tục cuộc gọi tại đây. Mic và camera bật theo lựa chọn của bạn.'
-              : 'Kiểm tra thiết bị trước khi vào phòng. Chỉ bật camera hoặc micro khi bạn muốn.'}
+              : 'Kiểm tra camera và micro để bắt đầu buổi học theo cách bạn muốn.'}
           </p>
           {lobbyNotice && (
             <p className="lobby-device-message" role="status">
@@ -253,71 +312,67 @@ export function LobbyDeviceCheck({
               {state.environmentError}
             </p>
           )}
-          {deviceControls.map(({ kind, name }) => {
-            const device = state[kind];
-            const feedback = kind === 'camera' ? cameraNotice : micNotice;
-            const showMessage = device.status === 'requesting' || Boolean(feedback);
-            return (
-              <div className="lobby-device-field" key={kind}>
-                <label htmlFor={`${id}-${kind}`}>{kind === 'microphone' ? 'Micro' : name}</label>
-                <select
-                  id={`${id}-${kind}`}
-                  value={device.selectedId}
-                  disabled={deviceControlsDisabled}
-                  aria-describedby={`${id}-${kind}-status`}
-                  onChange={(event) => preview.select(kind, event.target.value)}
-                >
-                  <option value="">Mặc định của trình duyệt</option>
-                  {device.devices.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.label}
-                    </option>
-                  ))}
-                </select>
-                <p
-                  className={showMessage ? 'lobby-device-message' : 'sr-only'}
-                  id={`${id}-${kind}-status`}
-                  role="status"
-                >
-                  {device.status === 'requesting' && device.isActive
-                    ? 'Đang đổi thiết bị…'
-                    : showMessage
-                      ? (feedback ?? device.message)
-                      : ''}
-                </p>
-              </div>
-            );
-          })}
-          <div className="lobby-device-state">
-            {deviceControls.map(({ kind }) => (
-              <span key={kind} data-state={state[kind].status}>
-                <DeviceIcon kind={kind} off={!state[kind].isActive} />
-                {kind === 'camera' ? 'Camera' : 'Mic'}{' '}
-                {deviceStatusLabel[state[kind].status].toLowerCase()}
-              </span>
-            ))}
+          <div className="lobby-settings-list">
+            {[...deviceControls].reverse().map(({ kind, name }) => {
+              const device = state[kind];
+              const feedback = kind === 'camera' ? cameraNotice : micNotice;
+              const showMessage = device.status === 'requesting' || Boolean(feedback);
+              return (
+                <div className="lobby-device-field" key={kind}>
+                  <label htmlFor={`${id}-${kind}`}>
+                    <DeviceIcon kind={kind} />
+                    {kind === 'microphone' ? 'Micro' : name}
+                  </label>
+                  <div className="lobby-select-wrap">
+                    <select
+                      id={`${id}-${kind}`}
+                      value={device.selectedId}
+                      disabled={deviceControlsDisabled}
+                      aria-describedby={`${id}-${kind}-status`}
+                      onChange={(event) => preview.select(kind, event.target.value)}
+                    >
+                      <option value="">Mặc định của trình duyệt</option>
+                      {device.devices.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </select>
+                    <WorkspaceIcon name="chevron" />
+                  </div>
+                  <p
+                    className={showMessage ? 'lobby-device-message' : 'sr-only'}
+                    id={`${id}-${kind}-status`}
+                    role="status"
+                  >
+                    {device.status === 'requesting' && device.isActive
+                      ? 'Đang đổi thiết bị…'
+                      : showMessage
+                        ? (feedback ?? device.message)
+                        : ''}
+                  </p>
+                  {kind === 'microphone' && <LobbyMicMeter stream={state.audioStream} />}
+                </div>
+              );
+            })}
+            <button
+              className="lobby-refresh"
+              type="button"
+              aria-busy={state.enumerating}
+              disabled={!!state.environmentError || state.enumerating || continuePending}
+              onClick={() => void preview.refreshDevices()}
+            >
+              <WorkspaceIcon name="refresh" />
+              {state.enumerating ? 'Đang làm mới…' : 'Làm mới thiết bị'}
+            </button>
           </div>
-          <button
-            className="lobby-refresh"
-            type="button"
-            aria-busy={state.enumerating}
-            disabled={!!state.environmentError || state.enumerating || continuePending}
-            onClick={() => void preview.refreshDevices()}
-          >
-            {state.enumerating ? 'Đang làm mới…' : 'Làm mới thiết bị'}
-          </button>
           {enumerationError && (
             <p className="lobby-device-message" role="status">
               {enumerationError}
             </p>
           )}
           {onContinue && (
-            <>
-              <p id={`${id}-continue-status`} className="lobby-entry-hint" role="status">
-                {deviceRequestPending
-                  ? 'Đang mở hoặc đổi thiết bị. Hãy chờ hoàn tất hoặc tắt thiết bị để tiếp tục.'
-                  : 'Bạn có thể tham gia khi mic và camera đang tắt.'}
-              </p>
+            <div className="lobby-join-area">
               <button
                 className="lobby-join"
                 type="button"
@@ -331,14 +386,18 @@ export function LobbyDeviceCheck({
                     ? 'Chuyển qua thiết bị này'
                     : 'Tham gia cuộc họp'}
               </button>
-            </>
+              <p id={`${id}-continue-status`} className="lobby-entry-hint" role="status">
+                {deviceRequestPending
+                  ? 'Đang mở hoặc đổi thiết bị. Hãy chờ hoàn tất hoặc tắt thiết bị để tiếp tục.'
+                  : 'Bạn có thể tham gia khi mic và camera đang tắt.'}
+              </p>
+            </div>
           )}
-          <dl className="lobby-entry-details">
-            <dt>Phòng</dt>
-            <dd>{channelName}</dd>
-          </dl>
         </section>
       </div>
+      <footer className="lobby-footer">
+        CoLearnia <span>·</span> Học cùng nhau. Tiến xa hơn.
+      </footer>
     </section>
   );
 }
