@@ -15,7 +15,7 @@ from recording_capture import Capture, Gst, SECOND
 MAX_LINE = 64 * 1024
 REQUIRED = ("rtpbin", "udpsrc", "rtpvp8depay", "rtpopusdepay", "vp8dec", "opusdec",
             "compositor", "audiomixer", "x264enc", "h264parse", "avenc_aac", "aacparse",
-            "mp4mux", "fdsink", "videotestsrc", "audiotestsrc")
+            "mp4mux", "fdsink", "videotestsrc", "audiotestsrc", "textoverlay")
 
 
 def emit(**value):
@@ -88,6 +88,8 @@ def main():
                      rtpPort=branch.get_by_name("ingress").get_property("port"),
                      rtcpPort=branch.get_by_name("control").get_property("port"))
                 continue
+            elif action == "participants":
+                capture.set_participants(command["participants"])
             elif action == "remove":
                 entry = capture.branches.get(command["name"])
                 if entry and entry["descriptor"]["generation"] == command["generation"]:

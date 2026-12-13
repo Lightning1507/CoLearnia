@@ -881,7 +881,11 @@ export function createPausedReadySignaling({
             source.descriptor.publicationState === 'PUBLISHING' &&
             !source.publication?.stopped,
         )
-        .map(({ native, descriptor }) => ({ native, descriptor }));
+        .map(({ native, descriptor, owner }) => ({
+          native,
+          descriptor,
+          callGeneration: owner.callGeneration,
+        }));
     },
     cleanupHostRole(request: SessionCleanupRequest): boolean {
       if (request.target.type !== 'HOST_ROLE' || !('callGeneration' in request)) return false;

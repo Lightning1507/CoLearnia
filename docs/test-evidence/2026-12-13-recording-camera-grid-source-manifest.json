@@ -1,0 +1,88 @@
+{
+  "branch": "fix/recording-camera-grid",
+  "parentSha": "95cb2be18a3769e9211683b4391e30eea5515242",
+  "generatedAt": "2026-12-13T07:04:42.9166913Z",
+  "state": "uncommitted camera-grid fixes; not deployed",
+  "files": [
+    {
+      "path": "apps/server/Dockerfile",
+      "sha256": "827c75728d2fbaeb6bb3241c1f6754f9cafd0bb7e1e74849ae2cf5fc9c30060a"
+    },
+    {
+      "path": "apps/server/src/live/main-runtime.ts",
+      "sha256": "877c4b5d7415444b47cb20dce5aed5e69fefb7321ea008df2453b6d94e2f1fea"
+    },
+    {
+      "path": "apps/server/src/live/media/paused-ready-signaling.ts",
+      "sha256": "b1ddd5ddfc08d8705c28089338c972ba5ee99bd0bb53b3b6e55fced0a87e3850"
+    },
+    {
+      "path": "apps/server/src/live/session-manager/main-join-registry.ts",
+      "sha256": "1a9232063b953219feaf93b4d880c80cc739863e0707f36c49e679f692b8a493"
+    },
+    {
+      "path": "apps/server/src/main.ts",
+      "sha256": "4f614ea12358a8f83007a3114f8372ffc780deb75ebbd3da32d37b20d1489451"
+    },
+    {
+      "path": "apps/server/src/recording/main-recorder.test.ts",
+      "sha256": "e014f7dea440b17c883bfdbd3fca0372179749cff561e1e8f590afea03506a43"
+    },
+    {
+      "path": "apps/server/src/recording/main-recorder.ts",
+      "sha256": "eeabe670aa35d0a0c0b2feec049a10bd37b9fc38d65125401682f97e932faa4d"
+    },
+    {
+      "path": "apps/server/src/recording/recording-helper.ts",
+      "sha256": "d2ddd7f76ea74b2d9a1e3b294f1c014061d71e9d8d28ef4934ee02a4afe72760"
+    },
+    {
+      "path": "apps/server/test/main-recording.integration.ts",
+      "sha256": "2afa010e59c35909b1309e8d9d920a0246f58841621c8370ec0ecdd6967a8aa1"
+    },
+    {
+      "path": "docs/product/recording.md",
+      "sha256": "9180877fab0f6c62658b10a5b61228d814ba3d1b64f29960779ae73494c4d326"
+    },
+    {
+      "path": "docs/runbooks/main-recording.md",
+      "sha256": "6526f8bf75f5dfcdf452f676523bf66278015cd57cadd4955e993ef019b6dbcc"
+    },
+    {
+      "path": "docs/test-evidence/2026-12-13-recording-camera-grid-off.png",
+      "sha256": "c0c1271bd8549d9988a0e4e06a7964073468e9e24b8f32c6e8e0621ed3a78b5c"
+    },
+    {
+      "path": "docs/test-evidence/2026-12-13-recording-camera-grid-on.png",
+      "sha256": "d829538fb23c05cb6e9867d4806fd994e84096bbd14f01db72a11e75d4197d55"
+    },
+    {
+      "path": "docs/test-evidence/2026-12-13-recording-camera-grid-share.png",
+      "sha256": "c4e860ed4b10da043fcbaedae21b22b7f112485193f557d9822177e65870ac5d"
+    },
+    {
+      "path": "docs/test-evidence/2026-12-13-recording-camera-grid.md",
+      "sha256": "05056bb751c29d7877312f1903e7e294ee0722a3dbc39614a069a9938bd662ee"
+    },
+    {
+      "path": "infra/recording-poc/Dockerfile",
+      "sha256": "1dedd75aba0e0fd66e1be35e5639269c81b5255e17bbb64fe182e471171505ba"
+    },
+    {
+      "path": "infra/recording-runtime/Dockerfile.test",
+      "sha256": "ebc67fd041657e5d1591d6fe433f11c2402022f629078fcd37a09f83994130ed"
+    },
+    {
+      "path": "scripts/recording_capture.py",
+      "sha256": "702c7d2c44ea4e7900e6e9d3a5a8f88e40553d385fc98342d6b9ff0f4bcfa147"
+    },
+    {
+      "path": "scripts/recording-helper.py",
+      "sha256": "b1a8ab94b22be579fda249ee98ce7299450a3d717eaab3419a808e6993c690be"
+    },
+    {
+      "path": "scripts/test-recording-grid.native.mjs",
+      "sha256": "9c01a5d6693893a348e2a799340f9a3d7a87ff3c5838d5292f522f1701f42c66"
+    }
+  ]
+}

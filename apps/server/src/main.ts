@@ -496,6 +496,10 @@ async function start() {
     }
   }
 
+  // Recorder admission checks finalizer readiness while mounting MAIN. Complete
+  // upload/finalizer preflight first, after cold session reconciliation.
+  await attachmentUpload?.start();
+
   if (!stopping && config.MEDIA_ENABLED && sessionBootstrap.isReady()) {
     acceptingLiveRuntime = true;
     try {
@@ -569,7 +573,6 @@ async function start() {
       );
     }
   }
-  await attachmentUpload?.start();
 }
 
 async function shutdown() {

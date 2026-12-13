@@ -68,6 +68,7 @@ function fixture(
     ready: ready.promise.then(() => new Date()),
     add: vi.fn(async () => ({ rtpPort: 12345, rtcpPort: 12346 })),
     remove: vi.fn(async () => {}),
+    participants: vi.fn(async () => {}),
     cut: vi.fn(async () => {}),
     drain: vi.fn(() => drain.promise),
     kill: vi.fn(async () => {
@@ -141,6 +142,89 @@ function fixture(
 }
 
 describe('MAIN recorder attempt lifecycle (ports, not browser/R2 evidence)', () => {
+  it('keeps camera-off participants without creating capture inputs, and only publishes roster deltas', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const people = [
+      { participantId: actorId, displayName: 'An', callGeneration: 1 },
+      { participantId: 'b'.repeat(24), displayName: 'Bình', callGeneration: 1 },
+    ];
+    vi.mocked(f.options.snapshot).mockResolvedValue({
+      router: {} as Awaited<ReturnType<typeof f.options.snapshot>>['router'],
+      sources: [],
+      participants: people,
+    });
+    await f.recorder.command('socket', start);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.helper.participants).toHaveBeenCalledExactlyOnceWith(people);
+    expect(f.helper.add).not.toHaveBeenCalled();
+    vi.mocked(f.options.snapshot).mockResolvedValue({
+      router: {} as Awaited<ReturnType<typeof f.options.snapshot>>['router'],
+      sources: [],
+      participants: [people[0]!],
+    });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.helper.participants).toHaveBeenLastCalledWith([people[0]!]);
+    expect(f.helperFactory).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears roster metadata on an unconfirmed authority read and never reuses it', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    sourceFixture(f);
+    await f.recorder.command('socket', start);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.helper.participants).toHaveBeenLastCalledWith([
+      { participantId: actorId, displayName: 'Camera owner', callGeneration: 1 },
+    ]);
+    vi.mocked(f.options.snapshot).mockRejectedValueOnce(new RecorderSnapshotError(true));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.helper.participants).toHaveBeenLastCalledWith([]);
+    expect(f.helper.remove).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.helper.participants).toHaveBeenLastCalledWith([
+      { participantId: actorId, displayName: 'Camera owner', callGeneration: 1 },
+    ]);
+  });
+
+  it('does not export an old-generation source for a current-generation roster tile', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const source = sourceFixture(f);
+    const snapshot = await f.options.snapshot(sessionId, epoch);
+    vi.mocked(f.options.snapshot).mockResolvedValue({
+      ...snapshot,
+      participants: [{ participantId: actorId, displayName: 'New connection', callGeneration: 2 }],
+    });
+    await f.recorder.command('socket', start);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(source.router.createPlainTransport).not.toHaveBeenCalled();
+    expect(f.helper.add).not.toHaveBeenCalled();
+    expect(f.helper.participants).toHaveBeenLastCalledWith([
+      { participantId: actorId, displayName: 'New connection', callGeneration: 2 },
+    ]);
+  });
+
+  it('does not resume a camera after add ACK when its owner has left the authorized roster', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const source = sourceFixture(f);
+    const snapshot = await f.options.snapshot(sessionId, epoch);
+    const add = deferred<{ rtpPort: number; rtcpPort: number }>();
+    f.helper.add.mockImplementation(() => add.promise);
+    await f.recorder.command('socket', start);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.helper.add).toHaveBeenCalledTimes(1);
+    // Native source cleanup may be late; current scope metadata already denies it.
+    vi.mocked(f.options.snapshot).mockResolvedValue({ ...snapshot, participants: [] });
+    add.resolve({ rtpPort: 12345, rtcpPort: 12346 });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(source.transport.closed).toBe(true);
+    expect(source.consumer.resume).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.helper.participants).toHaveBeenLastCalledWith([]);
+  });
+
   const resolveStart = (original = start.requestId): RecordingCommand => ({
     ...start,
     action: 'RESOLVE_START',
@@ -352,6 +436,7 @@ describe('MAIN recorder attempt lifecycle (ports, not browser/R2 evidence)', () 
       .mockResolvedValue({
         router: {} as Awaited<ReturnType<typeof f.options.snapshot>>['router'],
         sources: [],
+        participants: [],
       });
     await f.recorder.command('socket', start);
     await vi.advanceTimersByTimeAsync(1000);
@@ -413,6 +498,7 @@ describe('MAIN recorder attempt lifecycle (ports, not browser/R2 evidence)', () 
     unavailable.resolve({
       router: old.router as unknown as Awaited<ReturnType<typeof f.options.snapshot>>['router'],
       sources: [],
+      participants: [],
     });
     await vi.advanceTimersByTimeAsync(1);
     const fresh = sourceFixture(f);
@@ -560,6 +646,7 @@ describe('MAIN recorder attempt lifecycle (ports, not browser/R2 evidence)', () 
     const router = { createPlainTransport: vi.fn(async () => transport), rtpCapabilities: {} };
     const source = {
       native: { id: 'native', closed: false, paused: false },
+      callGeneration: 1,
       descriptor: {
         sourceId: randomUUID(),
         sourceGeneration: 1,
@@ -570,9 +657,13 @@ describe('MAIN recorder attempt lifecycle (ports, not browser/R2 evidence)', () 
     let present = true;
     vi.mocked(f.options.snapshot).mockImplementation(
       async () =>
-        ({ router, sources: present ? [source] : [] }) as unknown as Awaited<
-          ReturnType<typeof f.options.snapshot>
-        >,
+        ({
+          router,
+          sources: present ? [source] : [],
+          participants: [
+            { participantId: actorId, displayName: 'Camera owner', callGeneration: 1 },
+          ],
+        }) as unknown as Awaited<ReturnType<typeof f.options.snapshot>>,
     );
     return {
       router,

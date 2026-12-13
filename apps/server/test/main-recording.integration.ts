@@ -350,6 +350,20 @@ describe.runIf(process.env.COLEARNIA_RECORDING_NATIVE_TEST === '1')(
     });
     it('exports a MAIN producer but never allocates an export transport for DISCUSSION media', async () => {
       const t = await fixture();
+      const initialRoster = await t.f.registry.withRecordingSession(
+        t.scope.sessionId,
+        t.scope.epoch,
+        (_router, participants) => participants,
+      );
+      expect(initialRoster.map((person) => person.participantId).sort()).toEqual(
+        [t.host.result.participantId, t.member.result.participantId].sort(),
+      );
+      expect(
+        initialRoster.every(
+          (person) =>
+            Object.keys(person).sort().join(',') === 'callGeneration,displayName,participantId',
+        ),
+      ).toBe(true);
       const revision = async () => (await t.command()).request.expectedPolicyRevision;
       const group = await t.b.timeout(5000).emitWithAck('discussion.create', {
         ...t.scope,
@@ -375,7 +389,12 @@ describe.runIf(process.env.COLEARNIA_RECORDING_NATIVE_TEST === '1')(
       const router = await t.f.registry.withRecordingSession(
         t.scope.sessionId,
         t.scope.epoch,
-        (value) => value,
+        (value, participants) => {
+          expect(participants.map((person) => person.participantId)).toEqual([
+            t.host.result.participantId,
+          ]);
+          return value;
+        },
       );
       const exports = vi.spyOn(router, 'createPlainTransport');
       async function publish(socket: typeof t.a, generation: number, ssrc: number) {

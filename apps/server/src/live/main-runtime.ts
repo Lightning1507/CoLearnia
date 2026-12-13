@@ -488,10 +488,15 @@ export function createMainRuntime(options: {
             }),
           snapshot: async (sessionId, epoch) => {
             try {
-              return await registry.withRecordingSession(sessionId, epoch, (router) => ({
-                router,
-                sources: sources.recordingSources(sessionId, epoch),
-              }));
+              return await registry.withRecordingSession(
+                sessionId,
+                epoch,
+                (router, participants) => ({
+                  router,
+                  participants,
+                  sources: sources.recordingSources(sessionId, epoch),
+                }),
+              );
             } catch (error) {
               const denied =
                 error instanceof MainJoinError &&

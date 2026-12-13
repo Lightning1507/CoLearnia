@@ -4,6 +4,13 @@ import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import type { types as Media } from 'mediasoup';
 
+// Public MAIN roster only. Never pass auth, membership or native media objects.
+export type RecordingParticipant = {
+  participantId: string;
+  displayName: string;
+  callGeneration: number;
+};
+
 export type RecordingInput = {
   name: string;
   generation: number;
@@ -15,6 +22,7 @@ export type RecordingInput = {
   rtpParameters: Media.RtpParameters;
   participantId: string;
   sourceKind: string;
+  callGeneration?: number;
 };
 
 export async function preflightRecordingHelper(python: string, script: string) {
@@ -170,6 +178,8 @@ export function openRecordingHelper(options: {
       return { rtpPort: ack.rtpPort!, rtcpPort: ack.rtcpPort! };
     },
     remove: (name: string, generation: number) => command('remove', { name, generation }),
+    participants: (participants: readonly RecordingParticipant[]) =>
+      command('participants', { participants }),
     async cut() {
       const ack = (await command('cut')) as { inputStopped?: boolean };
       if (!ack.inputStopped) throw new Error('Recorder input cut unconfirmed');
