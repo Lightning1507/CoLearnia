@@ -3,6 +3,8 @@ import type { MediaSourceDescriptor, SessionProjection } from '@colearnia/contra
 import { sameSessionScope } from '@colearnia/contracts';
 import type { FocusEvent, ReactNode } from 'react';
 import type { CallHandle, CallIdentity, CallSnapshot } from '../runtime/callController';
+import { MeetingLayoutContext } from './meetingLayoutContext';
+import { WorkspaceIcon } from '../../workspaces/WorkspaceIcon';
 import { DeviceMediaControls } from './DeviceMediaControls';
 import type { DeviceMedia } from '../runtime/deviceMedia';
 import {
@@ -44,6 +46,8 @@ type RoomShellProps = {
   sidePanel?:
     | {
         label: string;
+        icon?: 'chat' | 'people' | 'pin' | 'video';
+        count?: number;
         content: ReactNode;
         description?: string;
         fillContent?: boolean;
@@ -57,6 +61,7 @@ type RoomShellProps = {
   participantNames?: Readonly<Record<string, string>>;
   shareLabel?: string;
   secondaryControls?: ReactNode;
+  duration?: ReactNode;
   volumeControls?: ReactNode;
   recordingControls?: ReactNode;
   meetingLayout?: boolean;
@@ -120,10 +125,20 @@ function StageVideo({
 
 export function RoomShell(props: RoomShellProps) {
   const [captureBridge] = useState(createBoardCaptureBridge);
+  const [pinnedId, setPinned] = useState<string>();
+  // A DISCUSSION roster may omit the MAIN host whose accepted media is inherited.
+  if (
+    pinnedId &&
+    !props.participantNames?.[pinnedId] &&
+    pinnedId !== props.participantProjection?.hostParticipantId
+  )
+    setPinned(undefined);
   return (
-    <BoardCaptureContext value={captureBridge}>
-      <RoomContents {...props} />
-    </BoardCaptureContext>
+    <MeetingLayoutContext value={{ pinnedId, setPinned }}>
+      <BoardCaptureContext value={captureBridge}>
+        <RoomContents {...props} />
+      </BoardCaptureContext>
+    </MeetingLayoutContext>
   );
 }
 
@@ -143,6 +158,7 @@ function RoomContents({
   participantNames,
   shareLabel,
   secondaryControls,
+  duration,
   volumeControls,
   recordingControls,
   meetingLayout = false,
@@ -305,7 +321,7 @@ function RoomContents({
 
   return (
     <article
-      className={`live-room-shell ${useWorkspaceWidth ? 'live-room-in-workspace' : '@container/room-layout live-room-standalone'} ${meetingLayout ? 'meeting-v11' : ''}`}
+      className={`live-room-shell ${useWorkspaceWidth ? 'live-room-in-workspace' : '@container/room-layout live-room-standalone'} ${meetingLayout ? 'meeting-v11 meeting-v3' : ''}`}
       aria-labelledby={titleId}
       ref={roomElement}
     >
@@ -313,6 +329,9 @@ function RoomContents({
         <header className="live-room-header">
           <div className="live-room-navigation">{header?.navigation}</div>
           <div className="live-room-heading">
+            {meetingLayout && (
+              <img className="meeting-room-logo" src="/colearnia-icon.png" alt="" />
+            )}
             <h2 className={useWorkspaceWidth ? 'sr-only' : undefined} id={titleId}>
               {channelName}
             </h2>
@@ -378,6 +397,11 @@ function RoomContents({
           {sidePanel && (
             <section className="live-room-panel" aria-labelledby={panelId}>
               <header className="live-room-panel-header">
+                {sidePanel.icon && (
+                  <span className="meeting-panel-icon">
+                    <WorkspaceIcon name={sidePanel.icon} />
+                  </span>
+                )}
                 <div>
                   <h3
                     className="live-room-panel-heading"
@@ -389,6 +413,9 @@ function RoomContents({
                   </h3>
                   {sidePanel.description && <p>{sidePanel.description}</p>}
                 </div>
+                {sidePanel.count !== undefined && (
+                  <span className="meeting-panel-count">{sidePanel.count} người</span>
+                )}
                 <button
                   type="button"
                   className="live-room-panel-close"
@@ -430,6 +457,7 @@ function RoomContents({
             ref={toolbar}
             tabIndex={-1}
           >
+            {duration}
             {volumeControls && <div className="live-room-volume">{volumeControls}</div>}
             <div className="live-room-controls-main">
               {roomCall?.status === 'active' && devices && (

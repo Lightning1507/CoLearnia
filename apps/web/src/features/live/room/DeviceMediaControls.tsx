@@ -80,6 +80,7 @@ function DeviceControl({
         className="live-toolbar-control inline-flex min-h-11 min-w-12 items-center justify-center gap-2 rounded-lg px-3 text-sm"
         aria-label={actionLabel}
         title={actionLabel}
+        data-device-kind={kind}
         aria-pressed={phase === 'on'}
         aria-disabled={disabled}
         aria-describedby={help ? helpId : undefined}
@@ -99,6 +100,11 @@ function DeviceControl({
               ' ' +
               (phase === 'on' ? 'bật' : phase === 'starting' ? 'đang bật' : 'tắt')}
         </span>
+        {compact && (
+          <span className="meeting-control-caption" aria-hidden="true">
+            {kind === 'microphone' ? 'Micro' : 'Camera'}
+          </span>
+        )}
       </button>
       <span
         id={helpId}

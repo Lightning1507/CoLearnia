@@ -81,6 +81,25 @@ export class DeviceMedia {
     this.#deviceIds = { ...deviceIds };
   }
 
+  getDeviceId = (kind: DeviceKind) => this.#deviceIds[kind] ?? '';
+
+  // Preference only. Existing start() remains the sole capture/publication path.
+  setDeviceId(kind: DeviceKind, deviceId: string) {
+    if (
+      this.#disposed ||
+      !this.#context ||
+      this.#snapshot[kind].phase !== 'off' ||
+      this.#snapshot[kind].cleanupUnconfirmed ||
+      this.#attempts[kind] ||
+      (kind === 'camera' ? this.#cameraCarry : this.#microphoneCarry)
+    )
+      return false;
+    this.#deviceIds[kind] = deviceId;
+    this.#snapshot = { ...this.#snapshot };
+    this.#notify();
+    return true;
+  }
+
   getSnapshot = () => this.#snapshot;
   isAllowed = (kind: DeviceKind) => this.#allowed[kind];
   setPermissions(allowed: Record<DeviceKind, boolean>) {

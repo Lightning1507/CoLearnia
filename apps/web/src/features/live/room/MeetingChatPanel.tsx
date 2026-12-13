@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from 'react';
+import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   attachmentBytes,
@@ -14,6 +14,8 @@ import type {
 } from '@colearnia/contracts';
 import { attachmentUploadId } from '../../text/text-attachment-api';
 import type { MainCall } from '../runtime/mainCall';
+import { WorkspaceIcon } from '../../workspaces/WorkspaceIcon';
+import { workspaceInitials } from '../../workspaces/workspace-appearance';
 import { BoardCaptureContext } from '../board/boardCaptureContext';
 import type { BoardCapture } from '../board/boardCaptureContext';
 
@@ -44,9 +46,13 @@ function recentHistory(
 export function MeetingChatPanel({
   call,
   projection,
+  viewerUserId,
+  senderNames,
 }: {
   call: MainCall;
   projection: SessionProjection;
+  viewerUserId?: string | undefined;
+  senderNames?: Readonly<Record<string, string>> | undefined;
 }) {
   const [tab, setTab] = useState<'EVERYONE' | 'HOST'>('EVERYONE');
   const [pairs, setPairs] = useState<Pair[]>([]);
@@ -72,6 +78,12 @@ export function MeetingChatPanel({
   const lifetime = useRef(new AbortController());
   const latest = useRef(projection);
   const operation = useRef(false);
+  const historyElement = useRef<HTMLDivElement>(null);
+  const followingLatest = useRef(true);
+  useLayoutEffect(() => {
+    if (!browsingOlder && followingLatest.current && historyElement.current)
+      historyElement.current.scrollTop = historyElement.current.scrollHeight;
+  }, [messages, browsingOlder, tab, pairId]);
   const selection = useRef(0);
   const sendAbort = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
@@ -217,6 +229,7 @@ export function MeetingChatPanel({
   function select(nextTab: typeof tab, nextPairId?: string) {
     if (sending || (nextTab === tab && nextPairId === pairId)) return;
     selection.current++;
+    followingLatest.current = true;
     setTab(nextTab);
     setPairId(nextPairId);
     setHistory(emptyHistory);
@@ -441,34 +454,36 @@ export function MeetingChatPanel({
   }
 
   return (
-    <div className="grid min-h-0 gap-3">
-      <div className="flex flex-wrap gap-2" aria-label="Phạm vi chat">
+    <div className="meeting-chat">
+      <div className="meeting-chat-tabs" aria-label="Phạm vi chat">
         <button
           type="button"
-          className="auth-secondary"
+          aria-label={`Everyone · ${group}`}
           aria-pressed={tab === 'EVERYONE'}
           disabled={sending}
           onClick={() => {
             if (tab !== 'EVERYONE') select('EVERYONE');
           }}
         >
-          Everyone · {group}
+          <WorkspaceIcon name="people" />
+          Mọi người
         </button>
         <button
           type="button"
-          className="auth-secondary"
+          aria-label="Hộp thư Host"
           aria-pressed={tab === 'HOST'}
           disabled={sending}
           onClick={() => {
             if (tab !== 'HOST') select('HOST');
           }}
         >
-          Hộp thư Host
+          <WorkspaceIcon name="shield" />
+          Host
         </button>
       </div>
-      {tab === 'HOST' && (
-        <div className="grid gap-2">
-          <label className="grid gap-1">
+      {tab === 'HOST' && (currentHost || pairs.length > 0) && (
+        <div className="meeting-chat-pairs">
+          <label>
             Cặp trao đổi riêng
             <select
               value={pairId ?? ''}
@@ -490,115 +505,251 @@ export function MeetingChatPanel({
           )}
         </div>
       )}
-      {loading && <p role="status">Đang tải chat…</p>}
-      {tabHasHistory && (
-        <div className="max-h-80 overflow-auto" aria-label="Lịch sử chat" tabIndex={0}>
-          {browsingOlder && (
-            <button
-              type="button"
-              disabled={sending}
-              onClick={() => {
-                selection.current++;
-                setHistory(emptyHistory);
-                setNotice('');
-                setLoading(true);
-              }}
-            >
-              Về tin mới nhất
-            </button>
-          )}
-          {cursor && (
-            <button type="button" onClick={() => void older(false)}>
-              Xem tin cũ hơn
-            </button>
-          )}
-          {!loading && messages.length === 0 && <p>Chưa có tin nhắn.</p>}
-          <ul className="grid gap-2 text-sm">
-            {messages.map((message) => (
-              <li key={message.id} className="rounded-lg border p-2 wrap-anywhere">
-                <time dateTime={message.createdAt} className="text-xs">
-                  {new Date(message.createdAt).toLocaleTimeString('vi-VN', {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </time>
-                {message.text && <p className="whitespace-pre-wrap">{message.text}</p>}
-                {message.image &&
-                  (preview?.id === message.id ? (
-                    <img
-                      src={preview.url}
-                      alt="Ảnh gửi trong cuộc họp"
-                      className="max-h-56 max-w-full object-contain"
-                    />
-                  ) : (
-                    <button type="button" onClick={() => void showImage(message)}>
-                      Mở ảnh
-                    </button>
-                  ))}
-              </li>
-            ))}
-          </ul>
+      <div
+        className="meeting-chat-history"
+        aria-label="Lịch sử chat"
+        tabIndex={0}
+        ref={historyElement}
+        onScroll={(event) => {
+          const el = event.currentTarget;
+          followingLatest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+        }}
+      >
+        <div className="meeting-chat-scope">
+          <WorkspaceIcon name={tab === 'EVERYONE' ? 'people' : 'lock'} />
+          <div>
+            <strong>
+              {tab === 'EVERYONE' ? 'Cuộc trò chuyện chung' : 'Trao đổi riêng với Host'}
+            </strong>
+            <p>
+              {tab === 'EVERYONE'
+                ? projection.viewer.scope.type === 'GROUP'
+                  ? 'Mọi người trong nhóm hiện tại đều có thể xem.'
+                  : 'Mọi người trong phòng chung đều có thể xem.'
+                : 'Chỉ bạn và người trong cặp trao đổi được xem nội dung này.'}
+            </p>
+          </div>
         </div>
-      )}
-      {destination ? (
-        <form onSubmit={(event) => void send(event)} className="grid gap-2">
-          <label className="grid gap-1">
-            {tab === 'EVERYONE'
-              ? `Gửi tới Everyone · ${group}`
-              : pair
-                ? `Trả lời riêng ${pair.partnerName}`
-                : `Gửi riêng tới Host${hostName ? ' · ' + hostName : ''}`}
-            <textarea
-              className="rounded-lg border p-2"
-              value={text}
-              maxLength={4000}
-              rows={2}
-              disabled={sending}
-              onChange={(event) => setText(event.target.value)}
-            />
-          </label>
-          <label className="grid gap-1 text-sm">
-            Đính kèm một ảnh
-            <input
-              ref={filePicker}
-              type="file"
-              accept={meetingChatImageMimeSchema.options.join(',')}
-              disabled={sending}
-              onChange={(event) => {
-                const selected = event.target.files?.[0];
-                if (
-                  selected &&
-                  (!meetingChatImageMimeSchema.safeParse(selected.type).success ||
-                    !selected.size ||
-                    selected.size > attachmentBytes)
-                ) {
-                  setNotice('Chọn ảnh JPEG, PNG hoặc WebP tối đa 10 MiB.');
-                  return;
-                }
-                boardImage.current = undefined;
-                setFile(selected);
-                setConfirmImage(false);
-                intent.current = undefined;
-                upload.current = undefined;
-              }}
-            />
-          </label>
-          {file && (
-            <button
-              type="button"
-              disabled={sending}
-              onClick={() => {
-                setFile(undefined);
-                boardImage.current = undefined;
-                setConfirmImage(false);
-                if (filePicker.current) filePicker.current.value = '';
-                upload.current = undefined;
-                intent.current = undefined;
-              }}
-            >
-              Bỏ ảnh {file.name}
-            </button>
-          )}
+        {loading && <p role="status">Đang tải chat…</p>}
+        {tabHasHistory && (
+          <>
+            {browsingOlder && (
+              <button
+                type="button"
+                disabled={sending}
+                onClick={() => {
+                  selection.current++;
+                  setHistory(emptyHistory);
+                  setNotice('');
+                  setLoading(true);
+                }}
+              >
+                Về tin mới nhất
+              </button>
+            )}
+            {cursor && (
+              <button type="button" onClick={() => void older(false)}>
+                Xem tin cũ hơn
+              </button>
+            )}
+            {!loading && messages.length === 0 && (
+              <div className="meeting-chat-empty">
+                <span>
+                  <WorkspaceIcon name="chat" />
+                </span>
+                <strong>Chưa có tin nhắn.</strong>
+                <p>Bắt đầu bằng một lời chào hoặc câu hỏi.</p>
+              </div>
+            )}
+            <ul className="meeting-chat-messages">
+              {messages.map((message, index) => {
+                const mine = viewerUserId === message.senderId;
+                const author = mine
+                  ? 'Bạn'
+                  : (senderNames?.[message.senderId] ??
+                    'Người gửi · ' + message.senderId.slice(-6));
+                const date = new Date(message.createdAt).toLocaleDateString('vi-VN');
+                const previous = messages[index - 1];
+                const newDay =
+                  !previous || new Date(previous.createdAt).toLocaleDateString('vi-VN') !== date;
+                return (
+                  <Fragment key={message.id}>
+                    {newDay && (
+                      <li role="presentation" className="meeting-chat-date">
+                        {new Date(message.createdAt).toDateString() === new Date().toDateString()
+                          ? 'Hôm nay'
+                          : date}
+                      </li>
+                    )}
+                    <li className={`meeting-chat-message${mine ? ' is-mine' : ''}`}>
+                      <span className="meeting-message-avatar" aria-hidden="true">
+                        {mine ? (
+                          workspaceInitials(senderNames?.[message.senderId] ?? 'Bạn')
+                        ) : senderNames?.[message.senderId] ? (
+                          workspaceInitials(author)
+                        ) : (
+                          <WorkspaceIcon name="user" />
+                        )}
+                      </span>
+                      <div className="meeting-message-content">
+                        <div className="meeting-message-meta">
+                          <strong>{author}</strong>
+                          <time dateTime={message.createdAt}>
+                            {new Date(message.createdAt).toLocaleTimeString('vi-VN', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </time>
+                        </div>
+                        {message.text && <p className="meeting-message-bubble">{message.text}</p>}
+                        {message.image &&
+                          (preview?.id === message.id ? (
+                            <img src={preview.url} alt="Ảnh gửi trong cuộc họp" />
+                          ) : (
+                            <button type="button" onClick={() => void showImage(message)}>
+                              Mở ảnh
+                            </button>
+                          ))}
+                      </div>
+                    </li>
+                  </Fragment>
+                );
+              })}
+            </ul>
+          </>
+        )}
+        {tab === 'HOST' && !destination && (
+          <p className="meeting-chat-empty">
+            {hostId ? 'Chọn cặp để đọc hoặc trả lời khi có quyền.' : 'Chưa có Host nhận tin.'}
+          </p>
+        )}
+      </div>
+      {destination && (
+        <form onSubmit={(event) => void send(event)} className="meeting-chat-composer">
+          <div className="meeting-composer-shell">
+            <label>
+              <span className="sr-only">
+                {tab === 'EVERYONE'
+                  ? `Gửi tới Everyone · ${group}`
+                  : pair
+                    ? `Trả lời riêng ${pair.partnerName}`
+                    : `Gửi riêng tới Host${hostName ? ' · ' + hostName : ''}`}
+              </span>
+              <textarea
+                placeholder="Nhập tin nhắn…"
+                value={text}
+                maxLength={4000}
+                rows={2}
+                disabled={sending}
+                onChange={(event) => setText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key !== 'Enter' ||
+                    event.nativeEvent.isComposing ||
+                    event.nativeEvent.keyCode === 229
+                  )
+                    return;
+                  if (event.ctrlKey || event.metaKey) {
+                    event.preventDefault();
+                    const field = event.currentTarget,
+                      start = field.selectionStart,
+                      end = field.selectionEnd;
+                    const next = text.slice(0, start) + '\n' + text.slice(end);
+                    if (next.length > 4000) return;
+                    setText(next);
+                    requestAnimationFrame(() => {
+                      if (field.isConnected) field.setSelectionRange(start + 1, start + 1);
+                    });
+                    return;
+                  }
+                  if (event.shiftKey || event.altKey) return;
+                  event.preventDefault();
+                  if (!event.repeat && !loading && !sending && !confirmImage) void send();
+                }}
+              />
+            </label>
+            <div className="meeting-chat-actions">
+              <button
+                type="button"
+                className="meeting-chat-icon"
+                aria-label="Đính kèm ảnh"
+                title="Đính kèm ảnh"
+                disabled={sending}
+                onClick={() => filePicker.current?.click()}
+              >
+                <WorkspaceIcon name="paperclip" />
+              </button>
+              <input
+                ref={filePicker}
+                className="sr-only"
+                tabIndex={-1}
+                aria-label="Chọn ảnh đính kèm"
+                type="file"
+                accept={meetingChatImageMimeSchema.options.join(',')}
+                disabled={sending}
+                onChange={(event) => {
+                  const selected = event.target.files?.[0];
+                  if (
+                    selected &&
+                    (!meetingChatImageMimeSchema.safeParse(selected.type).success ||
+                      !selected.size ||
+                      selected.size > attachmentBytes)
+                  ) {
+                    setNotice('Chọn ảnh JPEG, PNG hoặc WebP tối đa 10 MiB.');
+                    return;
+                  }
+                  boardImage.current = undefined;
+                  setFile(selected);
+                  setConfirmImage(false);
+                  intent.current = undefined;
+                  upload.current = undefined;
+                }}
+              />
+              {file && (
+                <button
+                  type="button"
+                  className="meeting-image-chip"
+                  disabled={sending}
+                  onClick={() => {
+                    setFile(undefined);
+                    boardImage.current = undefined;
+                    setConfirmImage(false);
+                    if (filePicker.current) filePicker.current.value = '';
+                    upload.current = undefined;
+                    intent.current = undefined;
+                  }}
+                >
+                  <span>Bỏ ảnh {file.name}</span>
+                  <WorkspaceIcon name="close" />
+                </button>
+              )}
+              {boardBridge && (
+                <button
+                  type="button"
+                  className="meeting-chat-icon"
+                  title="Chụp bảng và gửi ảnh"
+                  aria-label={`Chụp bảng và gửi tới ${tab === 'EVERYONE' ? `Everyone · ${group}` : 'Host'}`}
+                  disabled={loading || sending || confirmImage || Boolean(file)}
+                  onClick={() => void send(undefined, true)}
+                >
+                  <WorkspaceIcon name="pin" />
+                  <span className="sr-only">
+                    Chụp bảng và gửi tới {tab === 'EVERYONE' ? `Everyone · ${group}` : 'Host'}
+                  </span>
+                </button>
+              )}
+              <span className="meeting-chat-spacer" />
+              <button
+                type="submit"
+                className="auth-primary meeting-chat-send"
+                aria-label="Gửi tin nhắn"
+                disabled={loading || sending || confirmImage || (!text.trim() && !file)}
+              >
+                <WorkspaceIcon name="send" />
+                <span className="sr-only">{sending ? 'Đang gửi…' : 'Gửi tin'}</span>
+              </button>
+            </div>
+          </div>
           {confirmImage && (
             <button
               type="button"
@@ -612,34 +763,22 @@ export function MeetingChatPanel({
               Xác nhận đích gửi ảnh
             </button>
           )}
-          {boardBridge && (
-            <button
-              type="button"
-              disabled={loading || sending || confirmImage || Boolean(file)}
-              onClick={() => void send(undefined, true)}
-            >
-              Chụp bảng và gửi tới {tab === 'EVERYONE' ? `Everyone · ${group}` : 'Host'}
-            </button>
-          )}
           {sending && (
             <button type="button" onClick={() => sendAbort.current?.abort()}>
               Hủy thao tác gửi
             </button>
           )}
-          <button
-            type="submit"
-            className="auth-primary"
-            disabled={loading || sending || confirmImage || (!text.trim() && !file)}
-          >
-            {sending ? 'Đang gửi…' : 'Gửi tin'}
-          </button>
+          <small className="meeting-chat-hint">Enter gửi tin · Ctrl / ⌘ + Enter xuống dòng</small>
         </form>
-      ) : (
-        tab === 'HOST' && (
-          <p>{hostId ? 'Chọn cặp để đọc hoặc trả lời khi có quyền.' : 'Chưa có Host nhận tin.'}</p>
-        )
       )}
-      {notice && <p role="status">{notice}</p>}
+      {notice && (
+        <p
+          className={notice === 'Đã gửi ảnh hoặc tin nhắn.' ? 'sr-only' : 'meeting-chat-notice'}
+          role="status"
+        >
+          {notice}
+        </p>
+      )}
     </div>
   );
 }

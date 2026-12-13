@@ -262,7 +262,7 @@ it('shows only confirmed current host, including null during transfer and restor
 it('creates a roster from eligibility and exposes separate close-one/close-all commands to host', async () => {
   const f = await fixture();
   try {
-    const name = f.container.querySelector('input:not([type="checkbox"])')!;
+    const name = f.container.querySelector('input:not([type="checkbox"]):not([type="search"])')!;
     const purpose = f.container.querySelector('textarea')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(

@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { SessionProjection } from '@colearnia/contracts';
 import { MainCallProvider } from './MainCallProvider';
 import { MainCall } from './runtime/mainCall';
@@ -20,6 +20,24 @@ import {
 } from '../../../test/browser/room-management/fixtures';
 
 vi.mock('./runtime/mainCall', () => ({ MainCall: vi.fn() }));
+beforeEach(() => {
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: {
+      configurable: true,
+      value: function (this: HTMLDialogElement) {
+        this.open = true;
+      },
+    },
+    close: {
+      configurable: true,
+      value: function (this: HTMLDialogElement) {
+        this.open = false;
+        this.dispatchEvent(new Event('close'));
+      },
+    },
+  });
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -140,7 +158,11 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
     expect(video.srcObject).toBe(stream);
     expect(container.textContent).toContain('Bắt đầu ghi');
     await click('Người tham gia');
+    expect(container.querySelector('input[type=search]')).not.toBeNull();
+    expect(container.textContent).not.toContain('Nhóm thảo luận');
+    await click('Quản lý cuộc họp');
     expect(container.querySelector('select')!.textContent).toContain('Bình trong nhóm');
+    await click('Nhóm học tập');
     expect(container.textContent).toContain('Nhóm thảo luận');
     await click('Chat cuộc họp');
     expect(container.querySelector('[aria-label="Lịch sử chat"]')?.textContent).toContain(
@@ -163,7 +185,7 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
     expect(fetchList).toHaveBeenCalled();
     expect(container.textContent).toContain('Chỉ hiển thị video đã lưu hoàn tất');
     await click('Đóng panel');
-    expect(document.activeElement?.getAttribute('data-meeting-panel')).toBe('recordings');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Tùy chọn cuộc họp');
     expect(container.querySelector('video')).toBe(video);
     expect(video.srcObject).toBe(stream);
     expect(owner.getSnapshot()).toEqual({ status: 'active', identity: handle.identity });
