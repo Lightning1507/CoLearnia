@@ -1,6 +1,7 @@
 """Shared SCRUM-122/123 capture pipeline; no authority or fixture launcher."""
 import time
 import math
+import html
 from threading import Lock, Thread
 import gi
 gi.require_version('Gst', '1.0')
@@ -17,6 +18,9 @@ class Capture:
         self.pipeline = None
         self.queues = {}
         self.branches = {}
+        self.tiles = {}
+        self.participants = None
+        self.stream = False
         self.gate = Lock()
         self.stopped = False
         self.stats = {"writerBuffers": 0, "writerBytes": 0, "writerWaitMs": 0, "sources": {}}
@@ -26,6 +30,8 @@ class Capture:
 
     def open(self, output, delay_ms, stream=False):
         self.stream = stream
+        self.participants = None
+        self.tiles = {}
         self.capture_deadline = None
         self.pipeline = Gst.parse_launch(
             "compositor name=layout background=black ignore-inactive-pads=true max-threads=2 "
@@ -39,7 +45,9 @@ class Capture:
             (f"mp4mux name=mux fragment-duration=1000 streamable=true ! {queue('write_queue')} ! fdsink name=output fd=3 sync=false " if stream else
              f"mp4mux name=mux ! {queue('write_queue')} ! filesink name=output sync=false ") +
             "videotestsrc name=background is-live=true pattern=black "
-            "! video/x-raw,width=1280,height=720,framerate=15/1 ! layout. "
+            "! video/x-raw,width=1280,height=720,framerate=15/1 " +
+            ("! textoverlay name=empty_label font-desc=\"DejaVu Sans 24\" "
+             "valignment=center halignment=center ! layout. " if stream else "! layout. ") +
             "audiotestsrc name=silence is-live=true wave=silence "
             "! audio/x-raw,rate=48000,channels=1 ! mix."
         )
@@ -97,10 +105,95 @@ class Capture:
     def running_ns(self):
         return self.pipeline.get_clock().get_time() - self.pipeline.get_base_time()
 
+    def _remove_tile(self, participant_id):
+        entry = self.tiles.pop(participant_id)
+        entry["pad"].set_property("alpha", 0.0)
+        entry["bin"].get_static_pad("src").unlink(entry["pad"])
+        self.pipeline.get_by_name("layout").release_request_pad(entry["pad"])
+        entry["bin"].set_state(Gst.State.NULL)
+        self.pipeline.remove(entry["bin"])
+        entry["probe_pad"].remove_probe(entry["probe"])
+        self.queues.pop(entry["queue"], None)
+
+    def set_participants(self, participants):
+        # Metadata comes only from the server-authorized MAIN snapshot. It does
+        # not open devices/RTP, and cannot reopen a stopped attempt.
+        if self.stopped:
+            return
+        if not self.stream or not isinstance(participants, list) or len(participants) > 64:
+            raise RuntimeError("ROSTER_LIMIT")
+        wanted = {}
+        for person in participants:
+            if not isinstance(person, dict) or set(person) != {"participantId", "displayName", "callGeneration"}:
+                raise RuntimeError("ROSTER_FIELDS")
+            pid, name, generation = person["participantId"], person["displayName"], person["callGeneration"]
+            if (not isinstance(pid, str) or len(pid) != 24 or any(c not in "0123456789abcdef" for c in pid)
+                    or pid in wanted or not isinstance(name, str) or len(name) > 64
+                    or type(generation) is not int or generation < 1):
+                raise RuntimeError("ROSTER_VALUE")
+            # Pango strings cannot contain NUL/control characters even when the
+            # public account name is otherwise valid. Keep text, never markup.
+            safe_name = "".join(c if ord(c) >= 32 and ord(c) != 127 else " " for c in name)
+            wanted[pid] = {**person, "displayName": safe_name}
+        for source_name, entry in list(self.branches.items()):
+            descriptor = entry["descriptor"]
+            person = wanted.get(descriptor.get("participantId"))
+            if person is None or descriptor.get("callGeneration") != person["callGeneration"]:
+                # Retire sockets/decoder/cache, not merely alpha=0. Node also
+                # revokes its PlainTransport before granting a new audience.
+                self.remove(source_name, relayout=False)
+                self.stats["sources"].pop(source_name + ":" + str(descriptor["generation"]), None)
+        for pid in list(self.tiles):
+            if pid not in wanted or self.tiles[pid]["person"]["callGeneration"] != wanted[pid]["callGeneration"]:
+                self._remove_tile(pid)
+        self.participants = wanted
+        self.layout()
+
+    def _ensure_tile(self, pid, box):
+        person = self.participants[pid]
+        size = box[2:]
+        if pid in self.tiles and self.tiles[pid]["size"] != size:
+            self._remove_tile(pid)
+        fresh = pid not in self.tiles
+        if fresh:
+            qname = "tile_queue_" + pid
+            branch = Gst.parse_bin_from_description(
+                "videotestsrc is-live=true pattern=solid-color foreground-color=0xff283849 "
+                f"! video/x-raw,width={size[0]},height={size[1]},framerate=15/1 "
+                "! textoverlay name=avatar valignment=center halignment=center "
+                "! textoverlay name=person_label font-desc=\"DejaVu Sans 14\" valignment=bottom halignment=center "
+                f"! videoconvert ! {queue(qname)}", False)
+            # Optional subtitle pads must stay unlinked; otherwise textoverlay
+            # waits for subtitles instead of rendering its text property.
+            branch.add_pad(Gst.GhostPad.new("src", branch.get_by_name(qname).get_static_pad("src")))
+            branch.set_name("tile_" + pid)
+            self.pipeline.add(branch)
+            pad = self.pipeline.get_by_name("layout").request_pad_simple("sink_%u")
+            if branch.get_static_pad("src").link(pad) != Gst.PadLinkReturn.OK:
+                raise RuntimeError("ROSTER_LINK")
+            probe_pad = branch.get_static_pad("src")
+            probe = probe_pad.add_probe(Gst.PadProbeType.BUFFER, self.fallback_gate)
+            self.tiles[pid] = {"bin": branch, "pad": pad, "person": person, "size": size,
+                               "queue": qname, "probe_pad": probe_pad, "probe": probe}
+            self.queues[qname] = branch.get_by_name(qname)
+        entry = self.tiles[pid]
+        entry["person"] = person
+        words = person["displayName"].split()
+        initials = (words[0][0] + (words[-1][0] if len(words) > 1 else "")).upper() if words else "?"
+        entry["bin"].get_by_name("avatar").set_property("text", html.escape(initials))
+        entry["bin"].get_by_name("avatar").set_property("font-desc", f"DejaVu Sans Bold {max(12, min(size) // 5)}")
+        entry["bin"].get_by_name("person_label").set_property("text", html.escape(person["displayName"]))
+        if fresh:
+            entry["bin"].sync_state_with_parent()
+
     def add(self, descriptor):
         name = descriptor["name"]
         if descriptor["scope"] != "MAIN" or descriptor["ip"] != "127.0.0.1" or self.stopped:
             raise RuntimeError("Recorder rejects non-MAIN or stopped input")
+        if self.stream and self.participants is not None:
+            person = self.participants.get(descriptor.get("participantId"))
+            if person is None or descriptor.get("callGeneration") != person["callGeneration"]:
+                raise RuntimeError("Recorder rejects a source outside its MAIN roster generation")
         params = descriptor["rtpParameters"]
         codec, = params["codecs"]
         encoding, = params["encodings"]
@@ -185,6 +278,47 @@ class Capture:
     def layout(self):
         videos = {name: e for name, e in self.branches.items() if e["descriptor"]["kind"] == "video"}
         screen = next((name for name in videos if name.startswith("screen") or name == "marker"), None)
+        if self.stream and self.participants is not None:
+            ids = sorted(self.participants)
+            eligible = {name: entry for name, entry in videos.items()
+                        if entry["descriptor"].get("participantId") in self.participants
+                        and entry["descriptor"].get("callGeneration") == self.participants[entry["descriptor"]["participantId"]]["callGeneration"]}
+            screen = next((name for name in eligible if name.startswith("screen") or name == "marker"), None)
+            count = len(ids)
+            columns = max(1, math.ceil(math.sqrt(count)))
+            rows = max(1, math.ceil(count / columns))
+            def rect(index):
+                box = ((960, index * (720 // max(1, count)), 320, 720 // max(1, count)) if screen else
+                       ((index % columns) * (1280 // columns), (index // columns) * (720 // rows), 1280 // columns, 720 // rows))
+                return (box[0] + 4, box[1] + 4, max(1, box[2] - 8), max(1, box[3] - 8))
+            def place(pad, box, layer):
+                for prop, value in zip(("xpos", "ypos", "width", "height"), box):
+                    pad.set_property(prop, value)
+                pad.set_property("zorder", layer)
+                pad.set_property("alpha", 1.0)
+                pad.set_property("sizing-policy", 1)
+            for index, pid in enumerate(ids):
+                box = rect(index)
+                self._ensure_tile(pid, box)
+                place(self.tiles[pid]["pad"], box, 1)
+            cameras = {}
+            for name, entry in videos.items():
+                entry["pad"].set_property("alpha", 0.0)
+                if name not in eligible:
+                    continue
+                if name == screen:
+                    place(entry["pad"], (0, 0, 960 if count else 1280, 720), 2)
+                    continue
+                pid = entry["descriptor"].get("participantId")
+                if pid in self.participants and (pid not in cameras or entry["descriptor"]["generation"] > cameras[pid]["descriptor"]["generation"]):
+                    cameras[pid] = entry
+            for pid, entry in cameras.items():
+                x, y, width, height = rect(ids.index(pid))
+                # Keep one consistent name bar visible for both live video and
+                # camera-off tiles, rather than drawing duplicate labels.
+                place(entry["pad"], (x, y, width, max(1, height - min(28, height // 3))), 2)
+            self.pipeline.get_by_name("empty_label").set_property("text", "" if count or screen else "Chưa có người ở Phòng chung")
+            return
         cameras = sorted((name for name in videos if name != screen),
                          key=lambda name: videos[name]["descriptor"].get("participantId", name))
         for name, entry in videos.items():
@@ -207,7 +341,7 @@ class Capture:
             if self.stream:
                 pad.set_property("sizing-policy", 1)
 
-    def remove(self, name):
+    def remove(self, name, relayout=True):
         entry = self.branches.pop(name)
         with self.gate:
             entry["allowed"] = False
@@ -222,7 +356,8 @@ class Capture:
         for pad, probe in entry["probes"]:
             pad.remove_probe(probe)
         self.queues.pop(entry["queue"], None)
-        self.layout()
+        if relayout:
+            self.layout()
 
     def wait(self, seconds):
         deadline = time.monotonic() + seconds
@@ -284,6 +419,8 @@ class Capture:
             raise RuntimeError("Input advanced after acknowledged cut")
         for name in list(self.branches):
             self.remove(name)
+        for pid in list(self.tiles):
+            self._remove_tile(pid)
         for pad, probe in self.probes:
             pad.remove_probe(probe)
         self.probes.clear()

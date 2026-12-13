@@ -3195,7 +3195,10 @@ export function createMainJoinRegistry(options: {
     async withRecordingSession<T>(
       sessionId: string,
       epoch: string,
-      use: (router: MediaTypes.Router) => T,
+      use: (
+        router: MediaTypes.Router,
+        participants: { participantId: string; displayName: string; callGeneration: number }[],
+      ) => T,
     ): Promise<T> {
       const room = [...rooms.values()].find(
         (value) => value.state.sessionId === sessionId && value.state.epoch === epoch,
@@ -3207,7 +3210,25 @@ export function createMainJoinRegistry(options: {
         fencePeers(room, held);
         usable(room);
         if (room.state.state !== 'ACTIVE') throw new MainJoinError('CONFLICT');
-        return use(room.router);
+        const roster = [...ownerships.values()]
+          .filter(
+            (owner) =>
+              owner.room === room &&
+              !owner.transfer &&
+              !owner.reconnect &&
+              owner.binding.isConnected() &&
+              owner.participant.connected &&
+              !owner.participant.blocked &&
+              !owner.participant.scopeTransitionPending &&
+              owner.participant.scope.type === 'MAIN',
+          )
+          .map(({ participant }) => ({
+            participantId: participant.participantId,
+            displayName: Array.from(participant.displayName).slice(0, 64).join(''),
+            callGeneration: participant.callGeneration,
+          }))
+          .sort((a, b) => a.participantId.localeCompare(b.participantId));
+        return use(room.router, roster);
       });
     },
 

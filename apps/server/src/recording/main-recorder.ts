@@ -12,6 +12,7 @@ import type { createRecordingRuntime } from './recording-runtime.js';
 import { RecordingStartUncertainError } from './recording-runtime.js';
 import type { RecordingIdentity } from './recording-model.js';
 import { openRecordingHelper } from './recording-helper.js';
+import type { RecordingParticipant } from './recording-helper.js';
 
 type Store = Awaited<ReturnType<typeof createRecordingRuntime>>;
 const sourceReadFailureLimit = 3;
@@ -25,6 +26,7 @@ export class RecorderSnapshotError extends Error {
 }
 type Source = {
   native: Media.Producer;
+  callGeneration: number;
   descriptor: {
     sourceId: string;
     sourceGeneration: number;
@@ -75,6 +77,7 @@ type Attempt = {
   startInput?: Parameters<Store['reserveRecording']>[0];
   uncertainStart?: boolean;
   sourceReadFailures?: number;
+  rosterKey?: string;
   helper?: ReturnType<typeof openRecordingHelper>;
   pipes: Map<string, Pipe>;
   pending: Set<Pipe>;
@@ -99,7 +102,10 @@ export function createMainRecorder(options: {
     host: boolean,
     use?: () => void,
   ): Promise<LiveContext>;
-  snapshot(sessionId: string, epoch: string): Promise<{ router: Media.Router; sources: Source[] }>;
+  snapshot(
+    sessionId: string,
+    epoch: string,
+  ): Promise<{ router: Media.Router; sources: Source[]; participants: RecordingParticipant[] }>;
   status(sessionId: string, epoch: string, recordingId?: string): Promise<RecordingStatus | null>;
   replayStart?(
     sessionId: string,
@@ -241,6 +247,10 @@ export function createMainRecorder(options: {
     for (const pipe of [...attempt.pipes.values(), ...attempt.pending]) pipe.close();
     attempt.pipes.clear();
     attempt.pending.clear();
+    delete attempt.rosterKey;
+    void attempt.helper?.participants([]).catch(() => {
+      void stopInputs(attempt, true);
+    });
   }
 
   async function attach(attempt: Attempt, router: Media.Router, source: Source) {
@@ -303,13 +313,19 @@ export function createMainRecorder(options: {
         rtpParameters: consumer.rtpParameters,
         participantId: source.descriptor.ownerParticipantId,
         sourceKind: source.descriptor.sourceKind,
+        callGeneration: source.callGeneration,
       });
       // ACK can cross a source revoke, host help or a scope transition.
       const current = await readSnapshot(attempt);
       if (
         attempt.stopping ||
         removed ||
-        !current.sources.some((item) => item.native === source.native)
+        !current.sources.some((item) => item.native === source.native) ||
+        !current.participants.some(
+          (person) =>
+            person.participantId === source.descriptor.ownerParticipantId &&
+            person.callGeneration === source.callGeneration,
+        )
       )
         return close();
       await boundedNative(
@@ -360,10 +376,24 @@ export function createMainRecorder(options: {
     syncing = true;
     try {
       const snapshot = await readSnapshot(attempt);
-      const wanted = new Set(snapshot.sources.map((source) => source.native.id));
+      if (snapshot.participants.length > 64) throw new Error('Recording participant budget');
+      const sources = snapshot.sources.filter((source) =>
+        snapshot.participants.some(
+          (person) =>
+            person.participantId === source.descriptor.ownerParticipantId &&
+            person.callGeneration === source.callGeneration,
+        ),
+      );
+      const wanted = new Set(sources.map((source) => source.native.id));
       for (const [key, pipe] of attempt.pipes) if (!wanted.has(key)) pipe.close();
-      if (snapshot.sources.length > options.sourceLimit) throw new Error('Recording source budget');
-      for (const source of snapshot.sources) {
+      const rosterKey = JSON.stringify(snapshot.participants);
+      if (!attempt.stopping && rosterKey !== attempt.rosterKey) {
+        await attempt.helper.participants(snapshot.participants);
+        if (attempt.stopping) return;
+        attempt.rosterKey = rosterKey;
+      }
+      if (sources.length > options.sourceLimit) throw new Error('Recording source budget');
+      for (const source of sources) {
         if (attempt.stopping) break;
         if (!attempt.pipes.has(source.native.id)) await attach(attempt, snapshot.router, source);
       }

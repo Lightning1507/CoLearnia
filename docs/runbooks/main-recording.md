@@ -10,6 +10,35 @@ Mặc định tắt: để trống `RECORDING_RUNTIME_CONFIG_JSON`. Thiếu Linu
 
 Image server chứa Python GI, GStreamer base/good/bad/ugly/libav và FFmpeg; helper `/app/recording/recording-helper.py`. Một app process/mediasoup worker/recording slot; không triển khai app replica thứ hai trên cùng scratch.
 
+### Lưới camera bật/tắt
+
+Recorder nhận roster MAIN đã kiểm quyền dưới cùng Workspace gate với source snapshot:
+chỉ `participantId`, `displayName` (tối đa 64 ký tự Unicode) và `callGeneration`.
+Không truyền auth/native object hoặc URL avatar. Ô tắt camera dùng tên/chữ cái đại diện;
+camera bật ghép vào đúng participant/generation, tên giữ ở thanh dưới ô. Không share
+thì dùng lưới; share thì dùng vùng lớn cùng cột ô người tham gia. Người vào nhóm riêng,
+mất kết nối hoặc bị thu quyền không thuộc roster MAIN. Đọc authority không thành công
+thì xóa cả nguồn và roster đang giữ, không suy từ snapshot cũ.
+
+Helper IPC thêm lệnh `participants`, chỉ gửi khi roster thay đổi; tối đa 64 người,
+không cắt bớt roster khi quá budget. Metadata không mở thêm capture/audio graph.
+Lệnh muộn sau cut không mở lại hình; helper/roster thuộc đúng recording attempt.
+Pipeline cần **textoverlay/Pango và font DejaVu**: image server/test/PoC đã thêm
+`gstreamer1.0-x` và `fonts-dejavu-core`. Phải build image mới; chỉ copy file Python
+vào image cũ thiếu plugin sẽ không đủ. Preflight từ chối khi thiếu textoverlay.
+
+Kiểm native opt-in sau build server, trong image test Linux có dependency trên:
+
+```sh
+node scripts/test-recording-grid.native.mjs
+```
+
+Mặc định dùng temp do test sở hữu và dọn sau kiểm. Muốn giữ video/ảnh synthetic,
+đặt `COLEARNIA_RECORDING_GRID_OUTPUT` tới thư mục evidence mới; không ghi đè tệp
+đã tồn tại. Native proof gồm MP4 decode/pixel, camera off/on, generation cũ,
+share/grid, roster rời MAIN và cut/drain. Không thay nghiệm thu browser/R2/TURN
+hoặc chứng minh 25/50 người/soak 3 giờ.
+
 | Biến server-only                    | Điều kiện                                                                                                 |
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `RECORDING_SCRATCH_ROOT`            | Đường tuyệt đối, mode 0700, riêng với upload scratch, volume bền; Compose mount `/app/storage/recordings` |
