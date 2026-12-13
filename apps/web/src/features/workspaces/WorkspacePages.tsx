@@ -9,10 +9,8 @@ import { WorkspaceApiError, workspaceApi, workspaceListOptions } from './workspa
 import './workspace-picker.css';
 import { ChannelWorkspace } from '../channels/ChannelWorkspace';
 import { useTextMemory } from '../text/text-memory';
-import { useWorkspaceTheme } from './workspace-appearance';
 import { useTransientNotice } from '../../app/useTransientNotice';
-
-const roles = { OWNER: 'Chủ Workspace', ADMIN: 'Quản trị viên', MEMBER: 'Thành viên' };
+import { PickerDialog, WorkspacePickerFrame, WorkspacePickerGallery } from './WorkspacePickerView';
 const retryWindowMs = 600_000;
 type Attempt = { name: string; requestId: string; startedAt: number };
 type CreateIssue =
@@ -35,7 +33,6 @@ export function WorkspacePicker({
   session: AuthenticatedData;
   account: ReactNode;
 }) {
-  const { theme } = useWorkspaceTheme();
   const location = useLocation();
   const routeNotice = (location.state as { workspaceAccessNotice?: unknown } | null)
     ?.workspaceAccessNotice;
@@ -164,32 +161,40 @@ export function WorkspacePicker({
   const sessionLost = list.error instanceof WorkspaceApiError && list.error.status === 401;
   const listDenied =
     list.error instanceof WorkspaceApiError && [401, 403, 404].includes(list.error.status);
+  function closeCreate() {
+    if (create.isPending || updating) return;
+    setFormOpen(false);
+    setName('');
+    setIssue(null);
+    setAttempt(null);
+    setReviewed(false);
+  }
   return (
-    <main className="workspace-picker" data-workspace-theme={theme}>
-      <header className="workspace-picker-header">
-        <strong>CoLearnia</strong>
-        <span>{session.user.displayName}</span>
-        {account}
-      </header>
-      <div className="workspace-picker-content">
-        {accessNotice && <p role="status">{accessNotice}</p>}
-        <div className="workspace-picker-heading">
-          <h1>Workspace của bạn</h1>
-          {!formOpen && (
-            <button className="auth-primary" onClick={() => setFormOpen(true)}>
-              Tạo Workspace
-            </button>
-          )}
-        </div>
+    <WorkspacePickerFrame session={session} account={account} onCreate={() => setFormOpen(true)}>
+      {accessNotice && (
+        <p className="picker-notice" role="status">
+          {accessNotice}
+        </p>
+      )}
+      <PickerDialog
+        open={formOpen}
+        title="Tạo workspace"
+        description="Tạo không gian riêng cho lớp học hoặc nhóm của bạn."
+        busy={create.isPending || updating}
+        onClose={closeCreate}
+      >
         {formOpen && (
           <form
-            className="workspace-picker-form auth-field"
+            className="workspace-picker-form"
             onSubmit={(event) => void submit(event)}
             noValidate
             aria-busy={create.isPending}
           >
-            <label htmlFor="workspace-name">Tên Workspace</label>
+            <label className="field-label" htmlFor="workspace-name">
+              Tên Workspace
+            </label>
             <input
+              className="field"
               autoFocus
               id="workspace-name"
               value={name}
@@ -197,10 +202,13 @@ export function WorkspacePicker({
               disabled={create.isPending}
               aria-invalid={issue === 'invalid'}
               aria-describedby={visibleIssue ? 'workspace-create-error' : undefined}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                if (issue === 'invalid') setIssue(null);
+              }}
             />
             {visibleIssue && (
-              <p role="alert" id="workspace-create-error">
+              <p role="alert" id="workspace-create-error" className="field-error">
                 {issueMessages[visibleIssue]}
               </p>
             )}
@@ -219,9 +227,35 @@ export function WorkspacePicker({
                 Trong vòng 10 phút, máy chủ chỉ xử lý lại yêu cầu đã ghi nhận.
               </p>
             )}
-            <div className="workspace-picker-actions">
+            {attempt && reviewed && !listDenied && (
+              <section className="picker-review" aria-label="Danh sách sau khi kiểm tra">
+                <h3>Workspace đã tải lại</h3>
+                <p>
+                  Kiểm tra tên bên dưới trước khi gửi lại. Bạn có thể mở workspace nếu đã tìm thấy.
+                </p>
+                <ul>
+                  {items.map((item) => (
+                    <li key={item.id}>
+                      <Link to={`/workspaces/${item.id}`}>{item.name}</Link>
+                    </li>
+                  ))}
+                </ul>
+                {items.length === 0 && <p>Chưa có workspace trong các trang đã tải.</p>}
+                {list.hasNextPage && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={list.isFetching}
+                    onClick={() => void list.fetchNextPage()}
+                  >
+                    {list.isFetchingNextPage ? 'Đang tải…' : 'Xem thêm Workspace'}
+                  </button>
+                )}
+              </section>
+            )}
+            <div className="modal-actions">
               {(!attempt || (issue === 'unknown' && reviewed && !retryExpired)) && (
-                <button className="auth-primary" disabled={create.isPending || updating}>
+                <button className="btn btn-primary" disabled={create.isPending || updating}>
                   {create.isPending
                     ? 'Đang tạo…'
                     : attempt
@@ -232,7 +266,7 @@ export function WorkspacePicker({
               {attempt && (
                 <button
                   type="button"
-                  className="auth-secondary"
+                  className="btn btn-secondary"
                   disabled={updating || create.isPending}
                   onClick={() => void checkList()}
                 >
@@ -241,79 +275,68 @@ export function WorkspacePicker({
               )}
               <button
                 type="button"
-                className="auth-secondary"
+                className="btn btn-secondary"
                 disabled={create.isPending || updating}
-                onClick={() => {
-                  setFormOpen(false);
-                  setName('');
-                  setIssue(null);
-                  setAttempt(null);
-                  setReviewed(false);
-                }}
+                onClick={closeCreate}
               >
                 {attempt ? 'Đóng yêu cầu này' : 'Hủy'}
               </button>
             </div>
           </form>
         )}
-        {list.isPending && <p role="status">Đang tải Workspace…</p>}
-        {(list.isLoadingError || listDenied) && (
-          <div role="alert">
-            <p>
-              {sessionLost ? 'Phiên đăng nhập đã hết hạn.' : 'Chưa tải được danh sách Workspace.'}
-            </p>
-            {sessionLost ? (
-              <button
-                className="auth-secondary"
-                onClick={() => client.setQueryData(sessionKey, null)}
-              >
-                Đăng nhập lại
-              </button>
-            ) : (
-              <button
-                className="auth-secondary"
-                disabled={list.isFetching}
-                onClick={() => void list.refetch()}
-              >
-                Thử lại
-              </button>
-            )}
-          </div>
-        )}
-        {refreshError && !listDenied && <p role="alert">Chưa cập nhật được danh sách Workspace.</p>}
-        {!listDenied && items.length > 0 && (
-          <ul className="workspace-picker-grid">
-            {items.map((item) => (
-              <li key={item.id}>
-                <Link className="workspace-picker-card" to={`/workspaces/${item.id}`}>
-                  <strong>{item.name}</strong>
-                  <span>{roles[item.role]}</span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-        )}
-        {list.isSuccess && items.length === 0 && !list.hasNextPage && (
-          <section className="workspace-picker-empty">
-            <h2>Bạn chưa có Workspace nào</h2>
-            {!formOpen && (
-              <button className="auth-primary" onClick={() => setFormOpen(true)}>
-                Tạo Workspace đầu tiên
-              </button>
-            )}
-          </section>
-        )}
-        {list.hasNextPage && !listDenied && (
-          <button
-            className="auth-secondary"
-            disabled={list.isFetching}
-            onClick={() => void list.fetchNextPage()}
-          >
-            {list.isFetchingNextPage ? 'Đang tải…' : 'Xem thêm Workspace'}
+      </PickerDialog>
+      {list.isPending && (
+        <p className="picker-state" role="status">
+          Đang tải Workspace…
+        </p>
+      )}
+      {(list.isLoadingError || listDenied) && (
+        <div className="picker-state" role="alert">
+          <p>
+            {sessionLost ? 'Phiên đăng nhập đã hết hạn.' : 'Chưa tải được danh sách Workspace.'}
+          </p>
+          {sessionLost ? (
+            <button
+              className="btn btn-secondary"
+              onClick={() => client.setQueryData(sessionKey, null)}
+            >
+              Đăng nhập lại
+            </button>
+          ) : (
+            <button
+              className="btn btn-secondary"
+              disabled={list.isFetching}
+              onClick={() => void list.refetch()}
+            >
+              Thử lại
+            </button>
+          )}
+        </div>
+      )}
+      {refreshError && !listDenied && <p role="alert">Chưa cập nhật được danh sách Workspace.</p>}
+
+      {!listDenied && items.length > 0 && (
+        <WorkspacePickerGallery items={items} hasMore={Boolean(list.hasNextPage)} />
+      )}
+      {list.isSuccess && items.length === 0 && !list.hasNextPage && (
+        <section className="empty">
+          <h2>Bạn chưa có Workspace nào</h2>
+          <p>Tạo workspace mới hoặc tham gia bằng liên kết mời.</p>
+          <button className="btn btn-primary" onClick={() => setFormOpen(true)}>
+            Tạo Workspace đầu tiên
           </button>
-        )}
-      </div>
-    </main>
+        </section>
+      )}
+      {list.hasNextPage && !listDenied && (
+        <button
+          className="btn btn-secondary picker-load-more"
+          disabled={list.isFetching}
+          onClick={() => void list.fetchNextPage()}
+        >
+          {list.isFetchingNextPage ? 'Đang tải…' : 'Xem thêm Workspace'}
+        </button>
+      )}
+    </WorkspacePickerFrame>
   );
 }
 
