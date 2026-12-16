@@ -351,6 +351,13 @@
   gap: 3px;
 }
 .ws-interior .direct-list button {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  min-height: 40px;
+  transition:
+    color 0.2s,
+    background-color 0.2s;
   position: relative;
   padding: 8px 10px;
   gap: 10px;
@@ -363,6 +370,7 @@
   background: var(--workspace-channel-hover-bg);
 }
 .ws-interior .direct-list button[aria-current='page'] {
+  box-shadow: inset 3px 0 var(--workspace-channel-selected-text);
   background: var(--workspace-channel-selected-bg);
   color: var(--workspace-channel-selected-text);
 }
@@ -383,7 +391,7 @@
   font-size: 17px;
 }
 .ws-interior .text-chat {
-  --conversation-gutter: 32px;
+  --conversation-gutter: 24px;
   font-size: 14px;
 }
 .ws-interior .text-chat-scroll {
@@ -393,7 +401,7 @@
   display: flex;
   align-items: center;
   gap: 13px;
-  max-width: 1040px;
+  max-width: none;
   margin: 0 auto;
   padding: 26px var(--conversation-gutter) 22px;
 }
@@ -426,7 +434,7 @@
   margin: 0;
 }
 .ws-interior .text-message-list {
-  max-width: 1040px;
+  max-width: none;
   width: 100%;
   margin-inline: auto;
   padding: 8px var(--conversation-gutter) 20px;
@@ -508,7 +516,7 @@
 }
 .ws-interior .text-composer {
   width: calc(100% - 2 * var(--conversation-gutter));
-  max-width: 976px;
+  max-width: none;
   margin: 9px auto max(18px, env(safe-area-inset-bottom));
   padding: 0;
   gap: 0;
@@ -796,4 +804,35 @@
 }
 .ws-interior .ws-context .ws-member-actions {
   justify-content: flex-end;
+}
+
+/* Lucian UX/UI Prompt #417 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#417
+   Flat navigation rows adapted to the existing workspace sidebar. */
+.ws-interior .direct-list button:focus-visible {
+  outline-offset: -2px;
+}
+.ws-interior .text-chat-scroll:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--cl-color-focus-ring);
+}
+.ws-interior .text-message:focus {
+  outline: none;
+}
+.ws-interior .text-message:focus-visible {
+  outline: 2px solid var(--cl-color-focus-ring);
+  outline-offset: -2px;
+}
+.ws-interior .text-message > div {
+  min-width: 0;
+}
+.ws-interior .text-chat .text-thread-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  padding: 4px 0 0;
+  min-height: 28px;
+  background: transparent;
+  border: 0;
+  color: var(--workspace-channel-selected-text);
 }

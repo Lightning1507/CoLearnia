@@ -68,3 +68,65 @@ it('pins retry to the selected root and cannot match a receipt from another root
     vi.unstubAllGlobals();
   }
 });
+
+it('keeps thread creation in message actions and shows only existing reply counts below messages', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const base = {
+    channelId: '100000000000000000000004',
+    conversationId: '100000000000000000000005',
+    rootMessageId: null,
+    senderId: '100000000000000000000002',
+    senderDisplayName: 'Minh Anh',
+    createdAt: '2026-12-16T00:00:00Z',
+  };
+  const rows = [
+    {
+      ...base,
+      id: '1'.repeat(24),
+      text: 'Chưa có thread',
+      replyCount: 0,
+      commitSeq: 1,
+      clientMessageId: crypto.randomUUID(),
+    },
+    {
+      ...base,
+      id: '2'.repeat(24),
+      text: 'Đã có thread',
+      replyCount: 3,
+      commitSeq: 2,
+      clientMessageId: crypto.randomUUID(),
+    },
+  ];
+  const el = document.createElement('div');
+  document.body.append(el);
+  const root = createRoot(el);
+  const open = vi.fn();
+  try {
+    await act(async () =>
+      root.render(
+        createElement(TextTimeline, {
+          senderId: base.senderId,
+          displayName: 'Minh Anh',
+          projection: rows,
+          port: { history: async () => rows, send: vi.fn() },
+          onOpenThread: open,
+        }),
+      ),
+    );
+    expect(el.querySelectorAll('.text-thread-summary')).toHaveLength(1);
+    expect(el.querySelector('.text-thread-summary')!.textContent).toContain('3 trả lời');
+    const action = el.querySelector<HTMLButtonElement>('.text-message-actions button')!;
+    await act(async () => action.focus());
+    expect(action.getAttribute('aria-describedby')).toBeTruthy();
+    await act(async () =>
+      action.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
+    );
+    expect(action.getAttribute('aria-describedby')).toBeNull();
+    await act(async () => action.click());
+    expect(open).toHaveBeenCalledExactlyOnceWith(rows[0], action);
+  } finally {
+    await act(async () => root.unmount());
+    el.remove();
+    vi.unstubAllGlobals();
+  }
+});
