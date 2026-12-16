@@ -22,6 +22,7 @@ import { WorkspaceIcon } from '../workspaces/WorkspaceIcon';
 import { workspaceInitials } from '../workspaces/workspace-appearance';
 import { useTransientNotice } from '../../app/useTransientNotice';
 import './text-timeline.css';
+import { ThreadReplyAction } from './ThreadReplyAction';
 
 const messageTime = new Intl.DateTimeFormat('vi-VN', {
   day: '2-digit',
@@ -378,19 +379,27 @@ export function TextTimeline({
                           ))}
                         </ul>
                       )}
-                      {!direct && message.rootMessageId === null && onOpenThread && (
-                        <button
-                          type="button"
-                          className="text-thread-open"
-                          aria-label={`Trả lời trong thread: ${message.text.slice(0, 80)}`}
-                          onClick={(event) => onOpenThread(message, event.currentTarget)}
-                        >
-                          {message.replyCount
-                            ? `${message.replyCount} trả lời`
-                            : 'Trả lời trong thread'}
-                        </button>
-                      )}
+                      {!direct &&
+                        message.rootMessageId === null &&
+                        onOpenThread &&
+                        (message.replyCount ?? 0) > 0 && (
+                          <button
+                            type="button"
+                            className="text-thread-summary"
+                            onClick={(event) => onOpenThread(message, event.currentTarget)}
+                            aria-label={`Mở thread: ${message.replyCount} trả lời`}
+                          >
+                            <WorkspaceIcon name="chat" />
+                            {message.replyCount} trả lời
+                          </button>
+                        )}
                     </div>
+                    {!direct && message.rootMessageId === null && onOpenThread && (
+                      <ThreadReplyAction
+                        label={`Trả lời trong thread: ${message.text.slice(0, 80)}`}
+                        onReply={(opener) => onOpenThread(message, opener)}
+                      />
+                    )}
                   </li>
                 );
               })}

@@ -374,3 +374,123 @@
 .text-composer-validation {
   color: var(--cl-color-feedback-error-text);
 }
+
+/* Lucian UX/UI Prompt #437 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#437 */
+.text-message {
+  position: relative;
+}
+.text-message-actions.u437 {
+  position: absolute;
+  right: 8px;
+  top: -6px;
+  z-index: 1;
+  opacity: 0;
+  pointer-events: none;
+  --ux-surface: var(--workspace-content-bg);
+  --ux-surface-2: var(--workspace-channel-hover-bg);
+  --ux-ink: var(--workspace-text);
+  --ux-ink-2: var(--workspace-muted);
+  --ux-line-2: var(--workspace-border);
+  --ux-accent: var(--workspace-channel-selected-text);
+}
+.text-message:hover .text-message-actions,
+.text-message:focus-within .text-message-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.text-message-actions.u437 .u437-bar {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--ux-surface);
+  box-shadow:
+    0 0 0 1px var(--ux-line-2),
+    0 8px 20px -14px #0006;
+}
+.text-chat .text-message-actions .u437-b {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--ux-ink-2);
+  transition:
+    background-color 0.15s,
+    color 0.15s,
+    transform 0.45s cubic-bezier(0.34, 1.7, 0.5, 1);
+}
+.text-chat .text-message-actions .u437-b:hover {
+  background: var(--ux-surface-2);
+  color: var(--ux-ink);
+}
+.text-chat .text-message-actions .u437-b:active {
+  transform: scale(0.9);
+  transition: transform 0.1s;
+}
+.text-message-actions .u437-b svg {
+  width: 19px;
+  height: 19px;
+}
+.text-message-actions .u437-b:focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 1px;
+}
+.text-message-actions .u437-tip {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  pointer-events: none;
+}
+.text-message-actions .u437-in {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 9px;
+  white-space: nowrap;
+  font-size: 12px;
+  background: var(--ux-ink);
+  color: var(--ux-surface);
+}
+.text-message-actions .u437-ar {
+  position: absolute;
+  right: 14px;
+  bottom: -4px;
+  width: 9px;
+  height: 9px;
+  transform: rotate(45deg);
+  border-radius: 2px;
+  background: inherit;
+}
+.text-message:has(.text-message-actions):hover .text-message-meta,
+.text-message:has(.text-message-actions):focus-within .text-message-meta {
+  padding-right: 42px;
+}
+@media (hover: none), (pointer: coarse) {
+  .text-message-actions.u437 {
+    opacity: 1;
+    pointer-events: auto;
+    top: 2px;
+    right: 0;
+  }
+  .text-chat .text-message-actions .u437-b {
+    width: 36px;
+    height: 36px;
+  }
+  .text-message:has(.text-message-actions) .text-message-meta {
+    padding-right: 44px;
+    min-height: 36px;
+    align-content: center;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .text-message-actions.u437 * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
