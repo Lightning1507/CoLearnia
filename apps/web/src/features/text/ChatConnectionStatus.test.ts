@@ -15,6 +15,16 @@ it('uses a loading skeleton for initial sync, stays quiet when ready and preserv
   expect(view(true, false)).toContain('text-loading-skeleton');
   expect(view(true, false)).not.toContain('Đang kết nối và đồng bộ');
   expect(view(false, false)).toBe('');
+  expect(
+    renderToStaticMarkup(
+      createElement(ChatConnectionStatus, {
+        initial: false,
+        offline: false,
+        needsRetry: true,
+        onRetry: vi.fn(),
+      }),
+    ),
+  ).toContain('Vui lòng thử lại');
   expect(view(false, true)).toContain('Kết nối lại');
   expect(view(true, false, 'Không thể kết nối')).toContain('Không thể kết nối');
 });

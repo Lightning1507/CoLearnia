@@ -122,6 +122,7 @@ export function DirectConversation({
         </div>
       ) : (
         <ChatConnectionStatus
+          needsRetry={state.phase === 'resync'}
           initial={!runtime}
           offline={!!runtime && !online}
           {...(error ? { error: 'Không thể kết nối. Vui lòng thử lại.' } : {})}

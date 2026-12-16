@@ -224,6 +224,7 @@ export function TextChannel({
           </article>
         )}
         <ChatConnectionStatus
+          needsRetry={state.phase === 'resync'}
           initial={!opened && state.phase !== 'live'}
           offline={opened && !socketOnline}
           {...(error ? { error: 'Không thể kết nối. Vui lòng thử lại.' } : {})}

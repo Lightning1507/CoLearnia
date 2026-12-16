@@ -2,19 +2,26 @@ export function ChatConnectionStatus({
   initial,
   offline,
   error,
+  needsRetry = false,
   onRetry,
 }: {
   initial: boolean;
   offline: boolean;
   error?: string;
+  needsRetry?: boolean;
   onRetry: () => void;
 }) {
-  if (error || offline)
+  if (error || offline || needsRetry)
     return (
       <div className="text-channel-status text-connection-notice" role="status">
-        <p>{error || 'Mất kết nối. Chưa thể gửi tin nhắn.'}</p>
+        <p>
+          {error ||
+            (offline
+              ? 'Mất kết nối. Chưa thể gửi tin nhắn.'
+              : 'Chưa thể tải tin nhắn. Vui lòng thử lại.')}
+        </p>
         <button type="button" onClick={onRetry}>
-          Kết nối lại
+          {needsRetry && !offline ? 'Thử lại' : 'Kết nối lại'}
         </button>
       </div>
     );
