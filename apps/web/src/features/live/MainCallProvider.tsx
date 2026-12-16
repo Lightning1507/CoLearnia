@@ -30,7 +30,7 @@ import './meeting-v3.css';
 import { MeetingHeaderActions } from './room/MeetingHeaderActions';
 import { useMeetingClock } from './room/useMeetingClock';
 import { useFloatingCallPosition } from './room/useFloatingCallPosition';
-import { MiniCallPreview } from './room/MiniCallPreview';
+import { MiniCallPreview, MiniCallSpeakingStatus } from './room/MiniCallPreview';
 import { MeetingDeviceSettings, MeetingLayoutSettings } from './room/MeetingSettings';
 
 import { MainCallContext } from './runtime/mainCallContext';
@@ -331,6 +331,7 @@ export function MainCallHost({
             className="main-call-strip meeting-mini live-v11"
             ref={miniRef}
             data-workspace-theme={theme}
+            data-has-share={Boolean(state.stream || state.stageSource)}
             data-dock-mode={
               dockMode === 'floating' ? 'floating' : dock && !mobile ? 'sidebar' : 'compact'
             }
@@ -345,6 +346,9 @@ export function MainCallHost({
                     ? `Đang trong cuộc gọi · ${elapsed}`
                     : 'Cuộc gọi cần xử lý'}
                 </small>
+                {state.phase === 'active' && state.projection && (
+                  <MiniCallSpeakingStatus projection={state.projection} />
+                )}
               </div>
               {state.phase === 'active' && state.resources && (
                 <RecordingIndicator runtime={state.resources.recording} compact />
@@ -372,6 +376,8 @@ export function MainCallHost({
               <MiniCallPreview
                 projection={state.projection}
                 localParticipantId={state.handle.identity.participantId}
+                stream={state.stream}
+                sharing={Boolean(state.stageSource)}
               />
             )}
             <div className="mini-call-actions">
@@ -489,6 +495,22 @@ export function MainCallHost({
                 onToggle={() => positionMeetingMenu(options.current, optionsButton.current)}
               >
                 <h3>Tùy chọn cuộc họp</h3>
+                <button
+                  type="button"
+                  className="meeting-menu-item"
+                  aria-label="Âm lượng cuộc họp"
+                  aria-haspopup="dialog"
+                  onClick={() => {
+                    options.current?.hidePopover?.();
+                    audioDialog.current?.showModal();
+                  }}
+                >
+                  <WorkspaceIcon name="volume" />
+                  <span>
+                    <strong>Âm lượng</strong>
+                    <small>Tổng và từng người tham gia</small>
+                  </span>
+                </button>
                 <button
                   type="button"
                   className="meeting-menu-item"
@@ -713,17 +735,6 @@ export function MainCallHost({
                 onMinimize={onReturnToWorkspace}
                 count={state.projection?.participants.length}
               >
-                <button
-                  type="button"
-                  className="meeting-icon meeting-volume-button"
-                  aria-label="Âm lượng cuộc họp"
-                  title="Âm lượng cuộc họp"
-                  aria-haspopup="dialog"
-                  onClick={() => audioDialog.current?.showModal()}
-                >
-                  <WorkspaceIcon name="volume" />
-                  <span>Âm lượng</span>
-                </button>
                 <RecordingIndicator runtime={state.resources.recording} compact />
               </MeetingHeaderActions>
             ),

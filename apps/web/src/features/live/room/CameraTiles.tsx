@@ -241,6 +241,15 @@ function MeetingTile({
           Host
         </span>
       )}
+      {mediaState?.speaking === 'speaking' && (
+        <span className="meeting-speaking-badge" title="Đang nói" aria-hidden="true">
+          <i className="meeting-speaking-bars">
+            <i />
+            <i />
+            <i />
+          </i>
+        </span>
+      )}
       {mediaState && (
         <span
           className="meeting-microphone"
