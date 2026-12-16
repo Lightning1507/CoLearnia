@@ -100,7 +100,7 @@ export function RoomAudioControls({
       {level('master', 'Tổng')}
       {discussion && level('priority', 'Tiếng giảng')}
       {level('discussion', discussion ? 'Trao đổi nhóm' : 'Trao đổi')}
-      {level('screen', 'Âm thanh chia sẻ')}
+      {level('screen', 'Tiếng từ màn hình')}
       {expanded ? (
         <section className="meeting-audio-people" aria-label="Âm lượng từng người">
           <h4>
@@ -121,31 +121,36 @@ export function RoomAudioControls({
       )}
       {audio.announcement && (
         <p role="status">
-          Đang ưu tiên thông báo của host; lựa chọn âm lượng và tắt tiếng của bạn được giữ.
+          Host đang nói với tất cả nhóm; mức âm lượng và lựa chọn tắt tiếng của bạn vẫn được giữ.
         </p>
+      )}
+      {host && scope?.type === 'MAIN' && (
+        <h4 className="room-announcement-heading">Nói toàn phòng</h4>
       )}
       {canStart && (
         <button
           type="button"
           disabled={busy}
+          className="room-announcement-button"
           onClick={() => void commands.run('announcement.start', {})}
         >
-          Bắt đầu thông báo
+          Nói với tất cả nhóm
         </button>
       )}
       {host && scope?.type === 'MAIN' && announcement && (
         <button
           type="button"
           disabled={busy}
+          className="room-announcement-button"
           onClick={() =>
             void commands.run('announcement.stop', { announcementId: announcement.announcementId })
           }
         >
-          Dừng thông báo
+          Kết thúc nói toàn phòng
         </button>
       )}
       {host && scope?.type === 'MAIN' && (
-        <p>Thông báo dùng micro hiện tại, không tự bật micro đang tắt.</p>
+        <p>Các nhóm cùng nghe host, tiếng thảo luận được hạ nhỏ. Cần bật micro trước khi nói.</p>
       )}
       {ownOperation && (operation.phase !== 'idle' || operation.message) && (
         <p role="status">{operation.message ?? 'Đang gửi yêu cầu thông báo…'}</p>

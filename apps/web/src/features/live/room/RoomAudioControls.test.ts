@@ -45,7 +45,7 @@ it('mounts local controls, exposes announcement rejection and hides announcement
     expect(owner.getAudioSettings().levels.master?.muted).toBe(true);
     await act(async () =>
       buttons()
-        .find((b) => b.textContent === 'Bắt đầu thông báo')!
+        .find((b) => b.textContent === 'Nói với tất cả nhóm')!
         .click(),
     );
     expect(command).toHaveBeenCalledOnce();
@@ -73,7 +73,7 @@ it('mounts local controls, exposes announcement rejection and hides announcement
         }),
       ),
     );
-    expect(buttons().some((b) => b.textContent === 'Bắt đầu thông báo')).toBe(false);
+    expect(buttons().some((b) => b.textContent === 'Nói với tất cả nhóm')).toBe(false);
     expect(container.querySelector('input[aria-label="Âm lượng Tiếng giảng"]')).toBeNull();
     expect(owner.getAudioSettings().levels.master?.muted).toBe(true);
   } finally {

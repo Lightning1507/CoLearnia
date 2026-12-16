@@ -92,7 +92,7 @@ async function mount() {
 }
 it('cancel does not mutate; confirm sends original incarnation/revision and waits for authority before success', async () => {
   const f = await mount();
-  await f.click('Loại');
+  await f.click('Xóa khỏi Workspace');
   await f.click('Hủy');
   expect(memberApi.mutate).not.toHaveBeenCalled();
   let complete!: (value: Awaited<ReturnType<typeof memberApi.mutate>>) => void;
@@ -102,7 +102,7 @@ it('cancel does not mutate; confirm sends original incarnation/revision and wait
         complete = resolve;
       }),
   );
-  await f.click('Loại');
+  await f.click('Xóa khỏi Workspace');
   await f.click('Xác nhận');
   expect(memberApi.mutate).toHaveBeenCalledWith(
     workspaceId,
@@ -138,7 +138,7 @@ it('cancel does not mutate; confirm sends original incarnation/revision and wait
 it('unknown response retains the exact operation for read-back, while 409 requires fresh confirmation', async () => {
   const f = await mount();
   vi.mocked(memberApi.mutate).mockRejectedValue(new Error('Synthetic connection loss'));
-  await f.click('Cấp Admin');
+  await f.click('Đặt làm quản trị viên');
   await f.click('Xác nhận');
   const sent = vi.mocked(memberApi.mutate).mock.calls.at(-1)![2];
   expect(f.element.textContent).toContain('Chưa xác nhận được kết quả.');
@@ -162,14 +162,14 @@ it('unknown response retains the exact operation for read-back, while 409 requir
   );
   expect(f.element.textContent).toContain('Đã cập nhật thành viên.');
   vi.mocked(memberApi.mutate).mockRejectedValue(new WorkspaceApiError(409, 'CONFLICT'));
-  await f.click('Cấp Admin');
+  await f.click('Đặt làm quản trị viên');
   await f.click('Xác nhận');
   expect(f.element.textContent).toContain('Dữ liệu đã thay đổi.');
 });
 
 it('a target removed by another admin stops the rejected attempt and refreshes other available actions', async () => {
   const f = await mount();
-  await f.click('Loại');
+  await f.click('Xóa khỏi Workspace');
   vi.mocked(memberApi.mutate).mockRejectedValue(new WorkspaceApiError(404, 'NOT_FOUND'));
   const other = {
     ...member,
@@ -186,7 +186,7 @@ it('a target removed by another admin stops the rejected attempt and refreshes o
   expect(f.element.textContent).not.toContain('Yêu cầu cho Người thử chưa được xác nhận');
   expect(f.element.textContent).toContain('Thành viên khác');
   const promote = [...f.element.querySelectorAll('button')].find(
-    (button) => button.textContent === 'Cấp Admin',
+    (button) => button.textContent === 'Đặt làm quản trị viên',
   );
   expect(promote?.disabled).toBe(false);
   expect(memberApi.mutate).toHaveBeenCalledOnce();
@@ -194,7 +194,7 @@ it('a target removed by another admin stops the rejected attempt and refreshes o
 it('a missing read-back receipt alone never clears an ambiguous attempt; explicit rejected replay can stop it', async () => {
   const f = await mount();
   vi.mocked(memberApi.mutate).mockRejectedValue(new Error('Synthetic lost ACK'));
-  await f.click('Loại');
+  await f.click('Xóa khỏi Workspace');
   await f.click('Xác nhận');
   const sent = vi.mocked(memberApi.mutate).mock.calls.at(-1)![2];
   vi.mocked(memberApi.operation).mockRejectedValue(new WorkspaceApiError(404, 'NOT_FOUND'));
@@ -212,7 +212,7 @@ it('failed CSRF session refresh stays handled, does not replay a mutation or dis
   const before = f.client.getQueryData(sessionKey);
   vi.mocked(memberApi.mutate).mockRejectedValue(new WorkspaceApiError(403, 'CSRF_INVALID'));
   vi.spyOn(authApi, 'me').mockRejectedValue(new Error('Synthetic read-back outage'));
-  await f.click('Loại');
+  await f.click('Xóa khỏi Workspace');
   await f.click('Xác nhận');
   expect(memberApi.mutate).toHaveBeenCalledOnce();
   expect(f.client.getQueryData(sessionKey)).toEqual(before);
@@ -222,8 +222,23 @@ it('failed CSRF session refresh stays handled, does not replay a mutation or dis
 it('an unstructured proxy 404 stays uncertain instead of discarding an ambiguous operation', async () => {
   const f = await mount();
   vi.mocked(memberApi.mutate).mockRejectedValue(new WorkspaceApiError(404, ''));
-  await f.click('Loại');
+  await f.click('Xóa khỏi Workspace');
   await f.click('Xác nhận');
   expect(f.element.textContent).toContain('Yêu cầu cho Người thử chưa được xác nhận');
   expect(f.element.textContent).toContain('Chưa xác nhận được kết quả.');
+});
+it('opens member actions on demand and Escape returns focus to the trigger', async () => {
+  const f = await mount();
+  const menu = f.element.querySelector('details')!;
+  const summary = menu.querySelector('summary')!;
+  expect(menu.open).toBe(false);
+  await act(async () => summary.click());
+  expect(menu.open).toBe(true);
+  expect(menu.textContent).toContain('Đặt làm quản trị viên');
+  await act(async () =>
+    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
+  );
+  expect(menu.open).toBe(false);
+  expect(document.activeElement).toBe(summary);
+  expect(memberApi.mutate).not.toHaveBeenCalled();
 });

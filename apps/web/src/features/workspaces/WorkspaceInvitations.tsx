@@ -270,24 +270,36 @@ export function WorkspaceInvitations({
                 Link đang bật
                 <input readOnly value={invitationUrl(state.token, window.location.origin)} />
               </label>
-              <button type="button" onClick={() => void copy()}>
-                Sao chép
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirm('DISABLE');
-                  dialog.current?.showModal();
-                }}
-              >
-                Tắt link
-              </button>
+              <div className="ws-invitation-actions">
+                <button type="button" onClick={() => void copy()}>
+                  Sao chép
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirm('DISABLE');
+                    dialog.current?.showModal();
+                  }}
+                >
+                  Tắt link
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirm('ROTATE');
+                    dialog.current?.showModal();
+                  }}
+                >
+                  Tạo lại link
+                </button>
+              </div>
             </>
           )}
           {state?.status === 'disabled' && (
             <p>Link đã tắt, không còn dùng để tham gia Workspace.</p>
           )}
-          {!busy && !attempt && state && state.status !== 'absent' && (
+          {!busy && !attempt && state && state.status === 'disabled' && (
             <button
               type="button"
               onClick={() => {

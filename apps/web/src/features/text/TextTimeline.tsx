@@ -418,9 +418,16 @@ export function TextTimeline({
                         ))}
                       </ul>
                     )}
-                    <div className="text-send-state" role="status">
+                    <div
+                      className="text-send-state"
+                      data-sending={intent.status === 'sending'}
+                      role="status"
+                    >
                       {intent.status === 'sending' ? (
-                        'Đang gửi…'
+                        <>
+                          <span className="text-sending-dot" aria-hidden="true" />
+                          <span>Đang gửi</span>
+                        </>
                       ) : (
                         <>
                           <span>{intent.error ?? 'Chưa nhận được xác nhận gửi.'}</span>

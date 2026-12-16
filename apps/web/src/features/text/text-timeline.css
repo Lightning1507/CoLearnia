@@ -604,3 +604,17 @@
     height: 44px;
   }
 }
+
+.text-send-state[data-sending='true'] {
+  color: var(--workspace-muted);
+  gap: 5px;
+  font-size: 11px;
+}
+.text-sending-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  opacity: 0.65;
+}
