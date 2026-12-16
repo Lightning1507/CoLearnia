@@ -21,6 +21,7 @@ const shapes = {
 
   hash: 'M5 9h14M4 15h14M10 3 8 21M16 3l-2 18',
   lock: 'M5 10h14v10H5zM8 10V7a4 4 0 0 1 8 0v3',
+  videoOff: 'M3 3l18 18M3 6h13v7M16 10l5-3v10l-5-3M3 6v12h13v-2',
   video: 'M3 6h13v12H3zM16 10l5-3v10l-5-3',
   plus: 'M12 5v14M5 12h14',
   chevron: 'm6 9 6 6 6-6',

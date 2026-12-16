@@ -28,31 +28,80 @@ async function start() {
       role: i === (asHost ? 0 : 1) ? 'HOST' : 'MEMBER',
     })),
   };
+  const fixtureScope = new URLSearchParams(location.search).get('scope');
+  if (fixtureScope === 'discussion') {
+    projection.viewer.scope = {
+      type: 'GROUP',
+      groupId: projection.groups[0]!.groupId,
+      mode: 'DISCUSSION',
+    };
+    projection.permissions = { ...projection.permissions, publishScreen: false, freezeBoard: true };
+  }
+  if (fixtureScope === 'activity') {
+    const roundId = crypto.randomUUID();
+    projection.phase = 'ACTIVITY';
+    projection.round = { roundId, deadline: new Date(Date.now() + 15 * 60_000).toISOString() };
+    projection.serverTime = new Date().toISOString();
+    projection.groups = projection.groups.map((group) => ({ ...group, mode: 'ACTIVITY' }));
+    projection.viewer.scope = {
+      type: 'GROUP',
+      groupId: projection.groups[0]!.groupId,
+      mode: 'ACTIVITY',
+      roundId,
+      deadline: projection.round.deadline,
+    };
+  }
+  let activityDraft: import('@colearnia/contracts').ActivityDraft | null = null;
   const cursor = roomCursor(projection),
     owner = new CallControllerOwner();
   const handle = await owner.acquire(cursor, () => () => {}),
     abort = new AbortController();
   const metadata = {
     getSnapshot: () => ({ status: 'ready' as const, cursor, projection }),
+    getActivityDeadline: () =>
+      projection.round ? Date.parse(projection.round.deadline) - performance.timeOrigin : null,
     subscribe: () => () => {},
     resync: () => {},
   };
   const discussion = new DiscussionRuntime(
     metadata,
-    async (_, input) => ({
-      requestId: input.requestId,
-      data: {
-        status: 'completed',
-        result: {
-          policyRevision: projection.policyRevision,
-          participants: projection.participants.map((p) => ({
-            ...p,
-            connected: true,
-            scope: { type: 'MAIN' as const },
-          })),
+    async (event, input) => {
+      if (event === 'activity.draft.get' || event === 'activity.draft.save') {
+        if (event === 'activity.draft.save') {
+          const payload =
+            input.payload as import('@colearnia/contracts').ActivityDraftSaveInput['payload'];
+          activityDraft = {
+            draftId: payload.draftId ?? crypto.randomUUID(),
+            draftRevision: (payload.expectedDraftRevision ?? 0) + 1,
+            preparedPolicyRevision: projection.policyRevision,
+            durationMinutes: payload.durationMinutes,
+            groups: payload.assignment.mode === 'MANUAL' ? payload.assignment.groups : [],
+            stale: false,
+          };
+        }
+        return {
+          requestId: input.requestId,
+          data: {
+            status: 'completed',
+            result: { policyRevision: projection.policyRevision, draft: activityDraft },
+          },
+        };
+      }
+      return {
+        requestId: input.requestId,
+        data: {
+          status: 'completed',
+          result: {
+            policyRevision: projection.policyRevision,
+            participants: projection.participants.map((p) => ({
+              ...p,
+              connected: true,
+              scope: { type: 'MAIN' as const },
+            })),
+          },
         },
-      },
-    }),
+      };
+    },
     abort.signal,
   );
   const recording = new RecordingRuntime(
@@ -131,6 +180,10 @@ async function start() {
     clear: () => {},
     leave: () => {},
     subscribeMeetingChat: () => () => {},
+    subscribeBoard: () => () => {},
+    requestBoard: async () => {
+      throw new Error('Fixture bố cục không cung cấp backend board');
+    },
     async meetingChatCommand(_context: unknown, event: string, input: MeetingChatSendInput) {
       let data: unknown = { messages: rows, nextBefore: null };
       if (event === 'meeting.chat.send') {

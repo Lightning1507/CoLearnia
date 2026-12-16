@@ -216,11 +216,13 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
 
     await click('Người tham gia');
     expect(container.querySelector('input[type=search]')).not.toBeNull();
-    expect(container.textContent).not.toContain('Nhóm thảo luận');
+    expect(container.querySelector('.discussion-controls')).toBeNull();
     await click('Quản lý cuộc họp');
     expect(container.querySelector('select')!.textContent).toContain('Bình trong nhóm');
     await click('Nhóm học tập');
-    expect(container.textContent).toContain('Nhóm thảo luận');
+    expect(container.querySelector('.discussion-controls summary')?.textContent).toBe(
+      'Nhóm trao đổi',
+    );
     await click('Chat cuộc họp');
     expect(container.querySelector('[aria-label="Lịch sử chat"]')?.textContent).toContain(
       'Chưa có tin nhắn.',
