@@ -2036,3 +2036,212 @@
   gap: 12px;
   align-items: flex-start;
 }
+
+/* Keep listening volume directly discoverable in the meeting header. */
+.meeting-header-actions button.meeting-volume-button {
+  width: auto;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  color: var(--meeting-selected-ink);
+  background: var(--meeting-selected);
+  white-space: nowrap;
+}
+.meeting-volume-button span {
+  font-size: 12px;
+}
+.meeting-audio-dialog > .room-audio-controls[open] {
+  position: static;
+  width: auto;
+  max-height: none;
+  overflow: visible;
+  box-shadow: none;
+  border-radius: 0;
+  border-top: 0;
+  padding: 20px 0;
+}
+.meeting-audio-dialog .room-audio-controls > summary {
+  display: none;
+}
+.meeting-audio-dialog .room-audio-level {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px 36px;
+  gap: 8px;
+  padding: 6px 0;
+  margin-block: 8px;
+}
+.meeting-audio-dialog .room-audio-level label {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.meeting-audio-dialog .room-audio-level input {
+  width: 100%;
+  min-height: 24px;
+}
+.meeting-audio-dialog .room-audio-level output {
+  align-self: end;
+  padding-bottom: 10px;
+}
+.meeting-audio-dialog .room-audio-level button {
+  align-self: end;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border: 1px solid var(--meeting-line);
+  border-radius: 8px;
+  background: var(--meeting-canvas);
+}
+.meeting-audio-dialog .room-audio-level button[aria-pressed='true'] {
+  background: var(--meeting-selected);
+  color: var(--meeting-selected-ink);
+}
+@media (max-width: 760px) {
+  .meeting-volume-button span {
+    display: none;
+  }
+  .meeting-header-actions button.meeting-volume-button {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+
+/* Lucian #192 mixer, adapted to horizontal rows requested for the meeting. */
+.meeting-v3.meeting-v11 .meeting-audio-dialog {
+  width: min(360px, calc(100vw - 24px));
+}
+.meeting-v3.meeting-v11 .meeting-audio-dialog > header {
+  padding: 12px 14px;
+}
+.meeting-v3.meeting-v11 .meeting-audio-dialog > header h3 {
+  font-size: 14px;
+}
+.meeting-audio-dialog > .room-audio-controls[open] {
+  margin: 0 14px;
+  padding: 10px 0;
+}
+.meeting-v3.meeting-v11 .meeting-audio-dialog > footer {
+  padding: 0 14px 12px;
+}
+.meeting-audio-dialog > footer button {
+  min-height: 32px;
+  padding: 5px 12px;
+  font-size: 12px;
+}
+.meeting-audio-mixer.u192 {
+  --ux-surface: var(--meeting-surface);
+  --ux-ink: var(--meeting-ink);
+  --ux-ink-2: var(--meeting-muted);
+  --ux-line-2: var(--meeting-line);
+  --ux-accent: var(--meeting-selected-ink);
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+.meeting-audio-mixer.u192,
+.meeting-audio-mixer.u192 * {
+  box-sizing: border-box;
+}
+.meeting-audio-mixer.u192 :focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 3px;
+}
+.meeting-audio-mixer.u192 h4 {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ux-ink-2);
+  margin: 10px 0 4px;
+}
+.meeting-audio-mixer.u192 h4 span {
+  float: right;
+}
+.meeting-v3.meeting-v11 .meeting-audio-mixer.u192 > p {
+  margin: 0 0 10px;
+  font-size: 11px;
+}
+.meeting-audio-mixer.u192 .room-audio-level {
+  grid-template-columns: minmax(0, 1fr) 30px 30px;
+  gap: 6px;
+  padding: 2px 0;
+  margin: 3px 0;
+  align-items: center;
+}
+.meeting-audio-mixer.u192 .room-audio-level label {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  margin: 0;
+}
+.meeting-audio-mixer.u192 label > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.meeting-audio-mixer.u192 input[type='range'] {
+  accent-color: var(--ux-accent);
+  min-width: 0;
+  width: 100%;
+  min-height: 28px;
+  margin: 0;
+  cursor: pointer;
+}
+.meeting-audio-mixer.u192 .room-audio-level output {
+  align-self: center;
+  padding: 0;
+  font-size: 10px;
+  color: var(--ux-ink-2);
+  text-align: right;
+}
+.meeting-audio-mixer.u192 .room-audio-level button {
+  width: 30px;
+  min-height: 30px;
+  align-self: center;
+  border-radius: 9px;
+  transition:
+    background 0.2s,
+    transform 0.3s,
+    color 0.2s;
+  color: var(--ux-ink);
+  background: var(--ux-surface);
+  border: 1px solid var(--ux-line-2);
+}
+.meeting-audio-mixer.u192 .room-audio-level button svg {
+  width: 15px;
+  height: 15px;
+}
+.meeting-audio-mixer.u192 button:active {
+  transform: translateY(1px);
+}
+.meeting-audio-mixer.u192 .room-audio-level button[aria-pressed='true'] {
+  color: var(--meeting-selected-ink);
+  background: var(--meeting-selected);
+}
+.meeting-audio-people {
+  border-top: 1px solid var(--meeting-line);
+  margin-top: 10px;
+  padding-top: 2px;
+}
+.meeting-audio-people-list {
+  max-height: 210px;
+  overflow-y: auto;
+  padding: 2px 4px;
+  margin: 0 -4px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .meeting-audio-mixer.u192 *,
+  .meeting-audio-mixer.u192 *::before,
+  .meeting-audio-mixer.u192 *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

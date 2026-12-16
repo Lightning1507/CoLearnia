@@ -1,4 +1,6 @@
 const shapes = {
+  volumeOff: 'M11 5 6 9H3v6h3l5 4V5Zm5 4 6 6m0-6-6 6',
+  volume: 'M11 5 6 9H3v6h3l5 4V5Zm4 3a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14',
   groups: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   clock: 'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
   fullscreen: 'M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5',

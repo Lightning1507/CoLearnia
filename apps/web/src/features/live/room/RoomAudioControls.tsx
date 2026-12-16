@@ -1,7 +1,9 @@
+// Lucian UX/UI Prompt #192 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#192
 import { useSyncExternalStore } from 'react';
 import type { SessionProjection } from '@colearnia/contracts';
 import type { CallControllerOwner, CallIdentity } from '../runtime/callController';
 import type { DiscussionRuntime } from '../runtime/discussionRuntime';
+import { WorkspaceIcon } from '../../workspaces/WorkspaceIcon';
 import { defaultLevel } from '../../audio/runtime/audioPreferences';
 
 export function RoomAudioControls({
@@ -9,7 +11,9 @@ export function RoomAudioControls({
   identity,
   projection,
   commands,
+  expanded = false,
 }: {
+  expanded?: boolean;
   owner: CallControllerOwner;
   identity: CallIdentity;
   projection: SessionProjection | null;
@@ -35,12 +39,24 @@ export function RoomAudioControls({
   const busy =
     operation.phase === 'sending' || operation.phase === 'unknown' || operation.phase === 'pending';
   const ownOperation = operation.event?.startsWith('announcement.');
+  const people = new Map(
+    projection?.participants
+      .filter((person) => person.participantId !== identity.participantId)
+      .map((person) => [person.participantId, person.displayName]) ?? [],
+  );
+  for (const speaker of audio.speakers) {
+    if (speaker.participantId !== identity.participantId && !people.has(speaker.participantId))
+      people.set(
+        speaker.participantId,
+        projection?.hostParticipantId === speaker.participantId ? 'Host' : 'Thành viên',
+      );
+  }
   const level = (key: string, label: string) => {
     const selected = audio.levels[key] ?? defaultLevel;
     return (
       <div className="room-audio-level" key={key}>
         <label>
-          {label}
+          <span title={label}>{label}</span>
           <input
             type="range"
             min="0"
@@ -58,26 +74,50 @@ export function RoomAudioControls({
           aria-pressed={selected.muted}
           onClick={() => owner.setAudioLevel(identity, key, { muted: !selected.muted })}
         >
-          {selected.muted ? 'Đang tắt tiếng' : 'Tắt tiếng'}
+          {expanded ? (
+            <WorkspaceIcon name={selected.muted ? 'volumeOff' : 'volume'} />
+          ) : selected.muted ? (
+            'Đang tắt tiếng'
+          ) : (
+            'Tắt tiếng'
+          )}
         </button>
       </div>
     );
   };
   return (
-    <details className="room-audio-controls">
+    <details
+      className={`room-audio-controls${expanded ? ' ux u192 meeting-audio-mixer' : ''}`}
+      open={expanded || undefined}
+    >
       <summary>Âm thanh {audio.announcement ? '· Đang thông báo' : ''}</summary>
-      <p>Chỉ điều chỉnh âm thanh bạn nghe. Không đổi micro của người khác.</p>
+      <p>
+        {expanded
+          ? 'Điều chỉnh âm thanh bạn nghe.'
+          : 'Chỉ điều chỉnh âm thanh bạn nghe. Không đổi micro của người khác.'}
+      </p>
+      {expanded && <h4>Âm lượng chung</h4>}
       {level('master', 'Tổng')}
       {discussion && level('priority', 'Tiếng giảng')}
       {level('discussion', discussion ? 'Trao đổi nhóm' : 'Trao đổi')}
       {level('screen', 'Âm thanh chia sẻ')}
-      {audio.speakers.map((speaker) =>
-        level(
-          `speaker:${speaker.participantId}`,
-          projection?.participants.find((p) => p.participantId === speaker.participantId)
-            ?.displayName ??
-            (projection?.hostParticipantId === speaker.participantId ? 'Host' : 'Thành viên'),
-        ),
+      {expanded ? (
+        <section className="meeting-audio-people" aria-label="Âm lượng từng người">
+          <h4>
+            Từng người <span>{people.size}</span>
+          </h4>
+          <div className="meeting-audio-people-list">
+            {[...people].map(([participantId, name]) => level(`speaker:${participantId}`, name))}
+          </div>
+          {!people.size && <p>Chưa có người tham gia khác.</p>}
+        </section>
+      ) : (
+        audio.speakers.map((speaker) =>
+          level(
+            `speaker:${speaker.participantId}`,
+            people.get(speaker.participantId) ?? 'Thành viên',
+          ),
+        )
       )}
       {audio.announcement && (
         <p role="status">
