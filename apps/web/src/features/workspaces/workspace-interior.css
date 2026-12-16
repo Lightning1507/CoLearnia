@@ -836,3 +836,35 @@
   border: 0;
   color: var(--workspace-channel-selected-text);
 }
+
+/* Readable type at normal browser zoom, including the thread pane. */
+.ws-v8.ws-interior .text-message,
+.ws-v8.ws-interior .text-thread-panel .text-message {
+  font-size: 16px;
+  line-height: 1.6;
+}
+.ws-v8.ws-interior .text-message-meta strong,
+.ws-v8.ws-interior .text-thread-panel .text-message-meta strong {
+  font-size: 15px;
+}
+.ws-v8.ws-interior .text-message time {
+  font-size: 13px;
+}
+.ws-v8.ws-interior .workspace-channel,
+.ws-v8.ws-interior .direct-list button {
+  font-size: 15px;
+}
+.ws-v8.ws-interior .ws-section-heading h2,
+.ws-v8.ws-interior .text-conversation-intro p {
+  font-size: 14px;
+}
+.ws-v8.ws-interior .text-composer textarea {
+  font-size: 16px;
+}
+.ws-v8.ws-interior .text-thread-panel h2 {
+  font-size: 17px;
+}
+.ws-v8.ws-interior .text-thread-root {
+  font-size: 15px;
+  line-height: 1.6;
+}

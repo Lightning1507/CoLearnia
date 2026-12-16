@@ -367,7 +367,7 @@ function RoomContents({
                   hidden={showCameraStage}
                   style={showCameraStage ? { display: 'none' } : undefined}
                 >
-                  {sharedStage && shareLabel && <p className="live-share-status">{shareLabel}</p>}
+                  {sharedStage && shareLabel && <span className="sr-only">{shareLabel}</span>}
                   {error ? (
                     <p role="alert">{error}</p>
                   ) : (

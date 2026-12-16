@@ -1,11 +1,14 @@
 import { StrictMode, useState, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { TextHistoryMessage } from '@colearnia/contracts';
+import { WorkspaceIcon } from '../../../src/features/workspaces/WorkspaceIcon';
 import { WorkspaceShell } from '../../../src/features/workspaces/WorkspaceShell';
 import {
   sidebarFixture,
   workspaceFixture,
 } from '../../../src/features/workspaces/workspace-fixture';
+import { ChatConnectionStatus } from '../../../src/features/text/ChatConnectionStatus';
+import { ThreadPanel } from '../../../src/features/text/ThreadPanel';
 import { TextTimeline } from '../../../src/features/text/TextTimeline';
 import { createTextFixture } from '../../../src/features/text/text-fixture';
 import { NavigateDirect } from '../../../src/features/direct/DirectNavigation';
@@ -16,6 +19,7 @@ const channel = sidebarFixture.find(({ channel }) => channel.type === 'TEXT')!.c
 const viewer = '200000000000000000000007';
 const fixture = createTextFixture(channel.id, viewer);
 const port = fixture.port('messages');
+const connection = new URLSearchParams(location.search).get('connection');
 const names = ['Minh Anh', 'Hoàng Quân', 'Thảo Linh', 'Ngọc Hà'];
 const messages: TextHistoryMessage[] = names.map((name, index) => ({
   id: String(index + 1).repeat(24),
@@ -38,8 +42,10 @@ const messages: TextHistoryMessage[] = names.map((name, index) => ({
 }));
 
 export function WorkspaceChatFixture() {
-  const [selected, setSelected] = useState('0');
+  const [selected, setSelected] = useState('');
+  const picker = useRef<HTMLDialogElement>(null);
   const [thread, setThread] = useState<TextHistoryMessage>();
+  const [threadWidth, setThreadWidth] = useState(380);
   const opener = useRef<HTMLButtonElement | null>(null);
   return (
     <WorkspaceShell
@@ -51,52 +57,107 @@ export function WorkspaceChatFixture() {
       persistentCallControls={null}
       callPanel={null}
       directSidebar={
-        <ul className="direct-list">
-          {names.map((name, index) => (
-            <li key={name}>
-              <NavigateDirect
-                id={String(index)}
-                selected={selected === String(index)}
-                onSelect={setSelected}
+        <section className="ws-channel-group" aria-label="Trò chuyện riêng">
+          <div className="ws-section-heading">
+            <h2>Trò chuyện</h2>
+            <button
+              type="button"
+              className="ws-icon-button ws-small"
+              aria-label="Bắt đầu trò chuyện riêng"
+              aria-haspopup="dialog"
+              onClick={() => picker.current?.showModal()}
+            >
+              <WorkspaceIcon name="plus" />
+            </button>
+          </div>
+          <dialog
+            ref={picker}
+            className="direct-picker"
+            aria-label="Chọn người trò chuyện · dữ liệu kiểm thử"
+          >
+            <h2>Trò chuyện mới</h2>
+            <p>Dữ liệu kiểm thử</p>
+            {names.map((name, index) => (
+              <button
+                type="button"
+                key={name}
+                onClick={() => {
+                  setSelected(String(index));
+                  picker.current?.close();
+                }}
               >
-                <span className="ws-monogram ws-avatar" aria-hidden="true">
-                  {name
-                    .split(' ')
-                    .map((n) => n[0])
-                    .join('')}
-                </span>
-                <span className="ws-truncate">{name}</span>
-              </NavigateDirect>
-            </li>
-          ))}
-        </ul>
+                {name}
+              </button>
+            ))}
+            <button type="button" onClick={() => picker.current?.close()}>
+              Đóng
+            </button>
+          </dialog>
+          <ul className="direct-list">
+            {names.map((name, index) => (
+              <li key={name}>
+                <NavigateDirect
+                  id={String(index)}
+                  selected={selected === String(index)}
+                  onSelect={setSelected}
+                >
+                  <span className="ws-monogram ws-avatar" aria-hidden="true">
+                    {name
+                      .split(' ')
+                      .map((n) => n[0])
+                      .join('')}
+                  </span>
+                  <span className="ws-truncate">{name}</span>
+                </NavigateDirect>
+              </li>
+            ))}
+          </ul>
+        </section>
       }
       chatPanel={
         <section className="text-channel text-with-thread">
           <div className="text-channel-main">
-            <TextTimeline
-              port={port}
-              senderId={viewer}
-              displayName="Minh Anh"
-              channelName={channel.name}
-              projection={messages}
-              onOpenThread={(message, button) => {
-                opener.current = button;
-                setThread(message);
-              }}
+            <ChatConnectionStatus
+              initial={connection === 'loading'}
+              offline={connection === 'offline'}
+              onRetry={() => location.assign(location.pathname)}
             />
+            {connection !== 'loading' && (
+              <TextTimeline
+                connected={connection !== 'offline'}
+                port={port}
+                senderId={viewer}
+                displayName="Minh Anh"
+                channelName={channel.name}
+                projection={messages}
+                onOpenThread={(message, button) => {
+                  opener.current = button;
+                  setThread(message);
+                }}
+              />
+            )}
           </div>
           {thread && (
-            <aside className="text-thread-panel" aria-label="Thread kiểm thử">
+            <ThreadPanel
+              preferredWidth={threadWidth}
+              onWidthChange={setThreadWidth}
+              onClose={() => {
+                setThread(undefined);
+                opener.current?.focus();
+              }}
+            >
               <header>
                 <h2>Thread</h2>
                 <button
+                  className="text-thread-close"
+                  aria-label="Đóng thread"
+                  title="Đóng thread"
                   onClick={() => {
                     setThread(undefined);
                     opener.current?.focus();
                   }}
                 >
-                  Đóng thread
+                  <WorkspaceIcon name="close" />
                 </button>
               </header>
               <div className="text-thread-root">
@@ -111,7 +172,7 @@ export function WorkspaceChatFixture() {
                 rootMessageId={thread.id}
                 scope={'thread:' + thread.id}
               />
-            </aside>
+            </ThreadPanel>
           )}
         </section>
       }

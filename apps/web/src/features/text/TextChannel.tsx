@@ -8,13 +8,15 @@ import {
 } from 'react';
 import type { AuthenticatedData, TextHistoryMessage } from '@colearnia/contracts';
 import { io } from 'socket.io-client';
+import { WorkspaceIcon } from '../workspaces/WorkspaceIcon';
 import { TextTimeline } from './TextTimeline';
+import { ThreadPanel } from './ThreadPanel';
+import { ChatConnectionStatus } from './ChatConnectionStatus';
 import { createTextAttachmentApi } from './text-attachment-api';
 import { createTextApi } from './text-api';
 import { createTextSynchronizer, type TextSyncState } from './text-sync';
 import { createTextConnection } from './text-connection';
 import { useTextMemory } from './text-memory';
-import { useTransientNotice } from '../../app/useTransientNotice';
 import { TextAttachmentDownload } from './TextAttachmentDownload';
 
 // Bounded in-memory projection. These budgets do not establish server capacity.
@@ -79,6 +81,7 @@ export function TextChannel({
   const [socketOnline, setSocketOnline] = useState(false);
   const [error, setError] = useState('');
   const [threadRoot, setThreadRoot] = useState<TextHistoryMessage>();
+  const [threadWidth, setThreadWidth] = useState(380);
   const threadOpener = useRef<HTMLElement | null>(null);
   const restoreThreadFocus = useRef(false);
   function closeThread() {
@@ -95,7 +98,6 @@ export function TextChannel({
     setWasSelected(selected);
     if (!selected) setThreadRoot(undefined);
   }
-  const errorNotice = useTransientNotice(error);
   const connectionRef = useRef<ReturnType<typeof createTextConnection> | null>(null);
   useEffect(() => {
     if (selected && onSearchProjection)
@@ -181,7 +183,7 @@ export function TextChannel({
   if (state.phase === 'blocked')
     return (
       <div role="alert">
-        <p>Bộ nhớ chat đã đạt giới hạn.</p>
+        <p>Không thể tải thêm tin nhắn.</p>
         <button
           type="button"
           onClick={() => {
@@ -193,7 +195,7 @@ export function TextChannel({
             setSyncAttempt((value) => value + 1);
           }}
         >
-          Tải lại tin nhắn của kênh
+          Tải lại cuộc trò chuyện
         </button>
       </div>
     );
@@ -221,22 +223,12 @@ export function TextChannel({
             ))}
           </article>
         )}
-        {(error ||
-          state.phase === 'resync' ||
-          (!opened && state.phase !== 'live') ||
-          (opened && !socketOnline)) && (
-          <div className="text-channel-status" role={errorNotice ? 'alert' : 'status'}>
-            <p>
-              {errorNotice ||
-                (state.phase === 'resync'
-                  ? 'Chat đang chờ đồng bộ.'
-                  : error
-                    ? 'Chat đang chờ kết nối.'
-                    : 'Đang kết nối và đồng bộ tin nhắn…')}
-            </p>
-            <button onClick={() => connectionRef.current?.retry()}>Thử kết nối lại</button>
-          </div>
-        )}
+        <ChatConnectionStatus
+          initial={!opened && state.phase !== 'live'}
+          offline={opened && !socketOnline}
+          {...(error ? { error: 'Không thể kết nối. Vui lòng thử lại.' } : {})}
+          onRetry={() => connectionRef.current?.retry()}
+        />
         {runtime && opened && (
           <TextTimeline
             {...(!rootMessage && {
@@ -294,20 +286,22 @@ export function TextChannel({
         )}
       </div>
       {!rootMessage && selected && threadRoot && (
-        <section
-          className="text-thread-panel"
-          aria-label="Thảo luận trong thread"
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              event.stopPropagation();
-              closeThread();
-            }
-          }}
+        <ThreadPanel
+          onClose={closeThread}
+          preferredWidth={threadWidth}
+          onWidthChange={setThreadWidth}
         >
           <header>
             <h2>Trả lời</h2>
-            <button type="button" autoFocus aria-label="Đóng thread" onClick={closeThread}>
-              Đóng
+            <button
+              type="button"
+              autoFocus
+              className="text-thread-close"
+              aria-label="Đóng thread"
+              title="Đóng thread"
+              onClick={closeThread}
+            >
+              <WorkspaceIcon name="close" />
             </button>
           </header>
           <TextChannel
@@ -320,7 +314,7 @@ export function TextChannel({
             onAccessLost={() => setThreadRoot(undefined)}
             onSubscriptionBusy={onSubscriptionBusy}
           />
-        </section>
+        </ThreadPanel>
       )}
     </div>
   );

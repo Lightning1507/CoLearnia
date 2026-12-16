@@ -702,7 +702,6 @@ export function MainCallHost({
                 <ActivityRoundStatus
                   runtime={state.resources.discussion}
                   projection={state.projection}
-                  sourceLabel={state.shareLabel}
                 />
               </>
             ),

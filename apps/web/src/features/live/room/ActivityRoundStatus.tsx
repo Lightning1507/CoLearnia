@@ -7,12 +7,11 @@ import type { DiscussionRuntime } from '../runtime/discussionRuntime';
 type Props = {
   runtime: DiscussionRuntime;
   projection: SessionProjection | null;
-  sourceLabel?: string | undefined;
 };
 export function ActivityRoundStatus(props: Props) {
   return <RoundStatus key={props.projection?.round?.roundId ?? 'idle'} {...props} />;
 }
-function RoundStatus({ runtime, projection, sourceLabel }: Props) {
+function RoundStatus({ runtime, projection }: Props) {
   const [now, tick] = useState(() => performance.now());
   const operation = useSyncExternalStore(runtime.subscribe, runtime.getSnapshot);
   const round = projection?.round;
@@ -46,7 +45,7 @@ function RoundStatus({ runtime, projection, sourceLabel }: Props) {
   return (
     <div className="activity-round-status" aria-label="Trạng thái hoạt động">
       {!projection ? (
-        <span>Đang đồng bộ phòng và thời hạn…</span>
+        <span className="sr-only">Đang tải thông tin phòng</span>
       ) : (
         <>
           <span>
@@ -57,13 +56,12 @@ function RoundStatus({ runtime, projection, sourceLabel }: Props) {
           {round && (
             <span role="timer" aria-label="Thời gian hoạt động còn lại" aria-live="off">
               {projection.phase === 'ACTIVITY_ENDING' || seconds === 0
-                ? 'Hết giờ · đang chờ máy chủ hoàn tất đưa về MAIN'
+                ? 'Hết giờ · Đang về phòng chung…'
                 : projection.phase === 'ACTIVITY_STARTING'
-                  ? 'Đang bắt đầu / hủy lượt…'
+                  ? 'Đang chuẩn bị hoạt động…'
                   : seconds === null
-                    ? 'Chưa đồng bộ thời gian'
+                    ? '—:—'
                     : `Còn ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`}
-              {' · '}Hạn máy chủ: <time dateTime={round.deadline}>{round.deadline}</time>
             </span>
           )}
           {scope?.type === 'GROUP' &&
@@ -72,10 +70,9 @@ function RoundStatus({ runtime, projection, sourceLabel }: Props) {
               <>
                 <span>
                   {host
-                    ? 'Bạn đang hỗ trợ nhóm này. Chủ động về MAIN giữ trạng thái mic và chuyển tiếng sang phòng chung/hướng dẫn.'
-                    : 'Mic/camera/chat/nguồn hình chỉ trong nhóm này. Về MAIN sẽ pause mic; bạn tự bật lại khi muốn.'}
+                    ? 'Bạn đang hỗ trợ nhóm này.'
+                    : 'Mic, camera và chat chỉ trong nhóm. Về phòng chung sẽ tạm tắt mic.'}
                 </span>
-                <span>Nguồn màn hình nhóm: {sourceLabel ?? 'Chưa có nguồn chia sẻ'}</span>
                 <button
                   type="button"
                   disabled={busy || seconds === null || seconds === 0}
@@ -113,11 +110,7 @@ function RoundStatus({ runtime, projection, sourceLabel }: Props) {
                   Vào lại {g.name}
                 </button>
               ))}
-          {projection.hostControl?.announcement && (
-            <span role="status">
-              Host đang thông báo · dùng micro hiện tại, chỉ MAIN và DISCUSSION nhận.
-            </span>
-          )}
+          {projection.hostControl?.announcement && <span role="status">Host đang thông báo</span>}
           {projection.hostControl?.helpingGroupId && (
             <span>
               {host ? 'Bạn đang hỗ trợ' : 'Host đang hỗ trợ'}{' '}

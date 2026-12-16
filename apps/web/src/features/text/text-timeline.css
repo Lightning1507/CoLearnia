@@ -494,3 +494,113 @@
     animation: none !important;
   }
 }
+
+/* Lucian UX/UI Prompt #101 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#101 */
+.text-thread-panel.u101 {
+  position: relative;
+  min-width: 0;
+  --ux-accent: var(--workspace-channel-selected-text);
+}
+.text-thread-resizer.sep {
+  position: absolute;
+  inset: 0 auto 0 -12px;
+  z-index: 6;
+  width: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--workspace-muted);
+  cursor: col-resize;
+  touch-action: none;
+  display: grid;
+  place-items: center;
+}
+.text-thread-resizer.sep::before {
+  content: '';
+  position: absolute;
+  inset: 0 10px;
+  background: transparent;
+}
+.text-thread-resizer.sep:hover::before,
+.text-thread-resizer.sep:focus-visible::before {
+  background: var(--ux-accent);
+  opacity: 0.35;
+}
+.text-thread-resizer.sep span {
+  position: relative;
+  font-size: 24px;
+  background: var(--workspace-content-bg);
+  border: 1px solid var(--workspace-border);
+  border-radius: 5px;
+  line-height: 28px;
+}
+.text-thread-resizer.sep:focus-visible {
+  outline: none;
+}
+.text-thread-resizer.sep:focus-visible span {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 2px;
+}
+.text-loading-skeleton {
+  padding: 24px;
+}
+.text-loading-skeleton > div {
+  display: grid;
+  grid-template-columns: 36px 1fr;
+  gap: 8px 12px;
+  margin: 0 0 24px;
+  max-width: 620px;
+}
+.text-loading-skeleton span {
+  grid-row: span 2;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--workspace-channel-hover-bg);
+}
+.text-loading-skeleton i {
+  height: 12px;
+  width: 70%;
+  border-radius: 4px;
+  background: var(--workspace-channel-hover-bg);
+}
+.text-loading-skeleton i:last-child {
+  width: 95%;
+}
+.text-connection-notice {
+  font-size: 13px;
+  padding: 6px 16px;
+}
+@media (max-width: 900px) {
+  .text-thread-panel.u101 {
+    position: absolute;
+    inset: 0;
+  }
+  .text-thread-resizer.sep {
+    display: none;
+  }
+}
+
+.text-thread-panel > header .text-thread-close {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--workspace-muted);
+}
+.text-thread-panel > header .text-thread-close:hover {
+  background: var(--workspace-channel-hover-bg);
+  color: var(--workspace-text);
+}
+@media (pointer: coarse) {
+  .text-thread-panel > header .text-thread-close {
+    width: 44px;
+    height: 44px;
+  }
+}
