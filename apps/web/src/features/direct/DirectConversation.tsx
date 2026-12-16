@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
 import type { AuthenticatedData, TextHistoryMessage, DirectMessage } from '@colearnia/contracts';
+import { ChatConnectionStatus } from '../text/ChatConnectionStatus';
 import { TextTimeline } from '../text/TextTimeline';
 import { createTextAttachmentApi } from '../text/text-attachment-api';
 import { createTextConnection } from '../text/text-connection';
 import { createDirectApi } from './direct-api';
 import { createDirectSync, type DirectSyncState } from './direct-sync';
-import { useTransientNotice } from '../../app/useTransientNotice';
 
 function directTimelineMessage(
   message: DirectMessage,
@@ -49,7 +49,6 @@ export function DirectConversation({
   }>();
   const [online, setOnline] = useState(false),
     [error, setError] = useState('');
-  const notice = useTransientNotice(error);
   useEffect(() => {
     let active = true;
     const base = import.meta.env.VITE_API_BASE_URL ?? '/api/v1';
@@ -115,24 +114,20 @@ export function DirectConversation({
     <section className="direct-panel">
       <header>
         <h2>{recipientName}</h2>
-        <p>
-          Trò chuyện riêng · {online && state.phase === 'live' ? 'Đã kết nối' : 'Đang chờ đồng bộ'}
-        </p>
+        <p>Trò chuyện riêng</p>
       </header>
-      {(state.phase !== 'live' || !online || notice) && (
-        <div className="text-channel-status" role={notice ? 'alert' : 'status'}>
-          <p>
-            {notice ||
-              (state.phase === 'blocked'
-                ? 'Bộ nhớ hội thoại đã đạt giới hạn. Đóng và mở lại để tải các tin gần nhất.'
-                : 'Đang đồng bộ trò chuyện riêng…')}
-          </p>
-          {state.phase !== 'blocked' && (
-            <button type="button" onClick={() => runtime?.connection.retry()}>
-              Thử kết nối lại
-            </button>
-          )}
+      {state.phase === 'blocked' ? (
+        <div className="text-channel-status" role="alert">
+          <p>Không thể tải thêm tin nhắn. Đóng rồi mở lại cuộc trò chuyện.</p>
         </div>
+      ) : (
+        <ChatConnectionStatus
+          needsRetry={state.phase === 'resync'}
+          initial={!runtime}
+          offline={!!runtime && !online}
+          {...(error ? { error: 'Không thể kết nối. Vui lòng thử lại.' } : {})}
+          onRetry={() => runtime?.connection.retry()}
+        />
       )}
       {runtime && state.phase !== 'blocked' && (
         <TextTimeline

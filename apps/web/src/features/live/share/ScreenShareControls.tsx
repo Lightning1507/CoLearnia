@@ -103,7 +103,9 @@ export function ScreenShareControls({
         id={statusId}
         role="status"
         tabIndex={-1}
-        className={status === 'hidden' && !feedback ? 'sr-only focus:not-sr-only' : 'empty:sr-only'}
+        className={
+          feedback || status === 'unavailable' ? 'empty:sr-only' : 'sr-only focus:not-sr-only'
+        }
       >
         {feedback ??
           (choosing

@@ -225,7 +225,8 @@ it('shows the same monotonic round deadline in MAIN, survives a wall clock jump,
     await act(async () => {
       await vi.advanceTimersByTimeAsync(40_000);
     });
-    expect(f.container.querySelector('[role="timer"]')?.textContent).toContain('chờ máy chủ');
+    expect(f.container.querySelector('[role="timer"]')?.textContent).toContain('Hết giờ');
+    expect(f.container.querySelector('[role="timer"]')?.textContent).not.toContain(round.deadline);
     expect(f.command).not.toHaveBeenCalled();
     await act(async () => document.dispatchEvent(new Event('visibilitychange')));
     expect(f.projection.resync).toHaveBeenCalledOnce();
