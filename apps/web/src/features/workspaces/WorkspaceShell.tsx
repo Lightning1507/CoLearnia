@@ -327,7 +327,18 @@ export function WorkspaceShell({
       </nav>
       <div className="ws-account">
         {user && (
-          <div className="ws-account-identity">
+          <button
+            type="button"
+            className="ws-account-identity ws-account-trigger"
+            aria-label={'Tài khoản ' + user.displayName}
+            aria-haspopup="dialog"
+            aria-controls={optionsId}
+            aria-expanded={optionsOpen}
+            onClick={(event) => {
+              openSidebarDialog(options.current, event.currentTarget);
+              setOptionsOpen(true);
+            }}
+          >
             <span className="ws-monogram ws-avatar" aria-hidden="true">
               {workspaceInitials(user.displayName)}
             </span>
@@ -335,7 +346,7 @@ export function WorkspaceShell({
               <strong className="ws-truncate">{user.displayName}</strong>
               <small>{roleNames[user.role]}</small>
             </span>
-          </div>
+          </button>
         )}
         <button
           type="button"
@@ -345,20 +356,6 @@ export function WorkspaceShell({
           onClick={toggle}
         >
           <WorkspaceIcon name={theme === 'dark' ? 'sun' : 'moon'} />
-        </button>
-        <button
-          type="button"
-          className="ws-icon-button"
-          aria-label={'Tùy chọn Workspace ' + workspace.name}
-          aria-haspopup="dialog"
-          aria-controls={optionsId}
-          aria-expanded={optionsOpen}
-          onClick={(event) => {
-            openSidebarDialog(options.current, event.currentTarget);
-            setOptionsOpen(true);
-          }}
-        >
-          <WorkspaceIcon name="more" />
         </button>
       </div>
       {!useDrawer && registerDock && <div className="ws-call-dock" ref={dockRef} />}
@@ -648,8 +645,12 @@ export function WorkspaceShell({
       >
         <div className="ws-dialog-heading">
           <div className="ws-option-title">
-            <h2>{workspace.name}</h2>
-            {user && <p className="ws-muted">{roleNames[user.role]}</p>}
+            <h2>{user?.displayName ?? workspace.name}</h2>
+            {user && (
+              <p className="ws-muted">
+                {workspace.name} · {roleNames[user.role]}
+              </p>
+            )}
           </div>
           <button
             type="button"

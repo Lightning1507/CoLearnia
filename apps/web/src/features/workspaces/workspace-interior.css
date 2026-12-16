@@ -868,3 +868,54 @@
   font-size: 15px;
   line-height: 1.6;
 }
+
+.ws-interior .ws-account-trigger {
+  display: flex;
+  flex: 1;
+  padding: 6px;
+  margin: -6px 0 -6px -6px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--workspace-text);
+  text-align: left;
+  cursor: pointer;
+}
+.ws-account-trigger:hover {
+  background: var(--workspace-channel-hover-bg);
+}
+.ws-account-trigger:focus-visible {
+  outline: 2px solid var(--cl-color-focus-ring);
+  outline-offset: 2px;
+}
+.ws-options.ws-sidebar-dialog {
+  width: min(280px, calc(100vw - 20px));
+}
+.ws-options > div:last-child:not(.ws-dialog-heading) {
+  margin-top: 6px;
+}
+.ws-options .auth-secondary {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 40px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-top: 1px solid var(--workspace-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ws-danger);
+  box-shadow: none;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+}
+.ws-options .auth-secondary:hover:not(:disabled) {
+  background: var(--workspace-channel-hover-bg);
+}
+.ws-interior .ws-option-actions .channel-list-button {
+  font-size: 13px;
+  min-height: 40px;
+  padding: 8px 10px;
+}

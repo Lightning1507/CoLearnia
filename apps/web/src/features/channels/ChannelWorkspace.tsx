@@ -415,9 +415,7 @@ export function ChannelWorkspace({
             disabled={content.isFetching || management.isFetching}
           >
             <WorkspaceIcon name="refresh" />
-            {content.isRefetching || management.isRefetching
-              ? 'Đang làm mới…'
-              : 'Làm mới danh sách'}
+            {content.isRefetching || management.isRefetching ? 'Đang cập nhật…' : 'Cập nhật kênh'}
           </button>
           {contentRefreshError && !accessRejected(contentRefreshError) && (
             <p className="ws-muted" role="alert">
@@ -433,7 +431,7 @@ export function ChannelWorkspace({
               onClick={() => setManage(!manage)}
             >
               <WorkspaceIcon name="settings" />
-              Quản lý kênh
+              Quyền truy cập kênh
             </button>
           )}
         </>
@@ -465,8 +463,11 @@ export function ChannelWorkspace({
         manage && canManage ? (
           <section className="channel-management">
             <header>
-              <h2>Quản lý kênh</h2>
-              <p>Các kênh trong {workspace.name}</p>
+              <h2>Quyền truy cập kênh</h2>
+              <p>
+                Thêm hoặc gỡ thành viên ở kênh riêng tư trong {workspace.name}. Kênh toàn Workspace
+                dành cho mọi thành viên.
+              </p>
             </header>
             {management.isPending && <p role="status">Đang tải danh sách quản trị…</p>}
             {management.isLoadingError && <p role="alert">{message(management.error)}</p>}
@@ -485,27 +486,36 @@ export function ChannelWorkspace({
                 onClose={() => setAccessChannel(undefined)}
               />
             )}
+            {management.isSuccess && !managed.some((row) => row.accessMode === 'PRIVATE') && (
+              <p>
+                Chưa có kênh riêng tư trong danh sách đã tải. Các kênh toàn Workspace không cần cấp
+                quyền riêng.
+              </p>
+            )}
             <ul className="channel-management-list">
-              {managed.map((row) => (
-                <li key={row.id}>
-                  <div>
-                    <strong>{row.name}</strong>
-                    <p>
-                      {row.type} · {row.accessMode === 'PRIVATE' ? 'Riêng tư' : 'Toàn Workspace'}
-                    </p>
-                  </div>
-                  {row.accessMode === 'PRIVATE' && (
-                    <button type="button" onClick={() => setAccessChannel(row)}>
-                      Quản lý quyền truy cập
-                    </button>
-                  )}
-                  {'canReadContent' in row && row.canReadContent === true ? (
-                    <span>Có quyền truy cập nội dung</span>
-                  ) : (
-                    <span>Chưa được cấp quyền truy cập nội dung</span>
-                  )}
-                </li>
-              ))}
+              {managed
+                .filter((row) => row.accessMode === 'PRIVATE')
+                .map((row) => (
+                  <li key={row.id}>
+                    <div>
+                      <strong>{row.name}</strong>
+                      <p>
+                        {row.type === 'LIVE' ? 'Phòng trực tiếp' : 'Kênh trò chuyện'} ·{' '}
+                        {row.accessMode === 'PRIVATE' ? 'Riêng tư' : 'Toàn Workspace'}
+                      </p>
+                    </div>
+                    {row.accessMode === 'PRIVATE' && (
+                      <button type="button" onClick={() => setAccessChannel(row)}>
+                        Quản lý quyền truy cập
+                      </button>
+                    )}
+                    {'canReadContent' in row && row.canReadContent === true ? (
+                      <span>Có quyền truy cập nội dung</span>
+                    ) : (
+                      <span>Chưa được cấp quyền truy cập nội dung</span>
+                    )}
+                  </li>
+                ))}
             </ul>
             {management.hasNextPage && (
               <button

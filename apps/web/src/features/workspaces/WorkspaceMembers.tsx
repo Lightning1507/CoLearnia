@@ -11,6 +11,7 @@ import { memberApi } from './member-api';
 import { WorkspaceApiError } from './workspace-api';
 import { authApi, sessionKey } from '../auth/session';
 import './workspace-members.css';
+import { WorkspaceIcon } from './WorkspaceIcon';
 
 type Attempt = {
   userId: string;
@@ -205,8 +206,14 @@ export function WorkspaceMembers({
     <section className="ws-members" aria-label="Danh sách thành viên">
       <div className="ws-members-heading">
         <strong>Thành viên</strong>
-        <button type="button" onClick={() => void data.refetch()} disabled={data.isFetching}>
-          Làm mới
+        <button
+          type="button"
+          aria-label="Cập nhật thành viên"
+          title="Cập nhật thành viên"
+          onClick={() => void data.refetch()}
+          disabled={data.isFetching}
+        >
+          <WorkspaceIcon name="refresh" />
         </button>
       </div>
       {notice && <p role="status">{notice}</p>}
@@ -232,35 +239,57 @@ export function WorkspaceMembers({
                   </strong>
                   <small>{roles[member.role]}</small>
                 </div>
-                <div className="ws-member-actions">
-                  {member.canChangeRole && (
-                    <button
-                      type="button"
-                      aria-label={`${member.role === 'ADMIN' ? 'Gỡ Admin' : 'Cấp Admin'} · ${member.displayName}`}
-                      disabled={Boolean(attempt) || busy || data.isError}
-                      onClick={(event) =>
-                        open(
-                          member,
-                          event.currentTarget,
-                          member.role === 'ADMIN' ? 'MEMBER' : 'ADMIN',
-                        )
+                {(member.canChangeRole || member.canRemove) && (
+                  <details
+                    className="ws-member-menu"
+                    name={title}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') {
+                        event.currentTarget.open = false;
+                        event.currentTarget.querySelector('summary')?.focus();
+                        event.stopPropagation();
                       }
+                    }}
+                  >
+                    <summary
+                      aria-label={'Quản lý ' + member.displayName}
+                      title={'Quản lý ' + member.displayName}
                     >
-                      {member.role === 'ADMIN' ? 'Gỡ Admin' : 'Cấp Admin'}
-                    </button>
-                  )}
-                  {member.canRemove && (
-                    <button
-                      type="button"
-                      className="ws-member-danger"
-                      aria-label={`Loại ${member.displayName} khỏi Workspace`}
-                      disabled={Boolean(attempt) || busy || data.isError}
-                      onClick={(event) => open(member, event.currentTarget)}
-                    >
-                      Loại
-                    </button>
-                  )}
-                </div>
+                      <WorkspaceIcon name="more" />
+                    </summary>
+                    <div className="ws-member-menu-items">
+                      {member.canChangeRole && (
+                        <button
+                          type="button"
+                          aria-label={`${member.role === 'ADMIN' ? 'Chuyển thành thành viên' : 'Đặt làm quản trị viên'} · ${member.displayName}`}
+                          disabled={Boolean(attempt) || busy || data.isError}
+                          onClick={(event) =>
+                            open(
+                              member,
+                              event.currentTarget,
+                              member.role === 'ADMIN' ? 'MEMBER' : 'ADMIN',
+                            )
+                          }
+                        >
+                          {member.role === 'ADMIN'
+                            ? 'Chuyển thành thành viên'
+                            : 'Đặt làm quản trị viên'}
+                        </button>
+                      )}
+                      {member.canRemove && (
+                        <button
+                          type="button"
+                          className="ws-member-danger"
+                          aria-label={`Xóa ${member.displayName} khỏi Workspace`}
+                          disabled={Boolean(attempt) || busy || data.isError}
+                          onClick={(event) => open(member, event.currentTarget)}
+                        >
+                          Xóa khỏi Workspace
+                        </button>
+                      )}
+                    </div>
+                  </details>
+                )}
               </li>
             ))}
           </ul>
@@ -298,9 +327,9 @@ export function WorkspaceMembers({
         <h2 id={title}>
           {confirm?.role
             ? confirm.role === 'ADMIN'
-              ? 'Cấp quản trị viên?'
-              : 'Gỡ quản trị viên?'
-            : 'Loại thành viên?'}
+              ? 'Đặt làm quản trị viên?'
+              : 'Chuyển thành thành viên?'
+            : 'Xóa khỏi Workspace?'}
         </h2>
         <p>
           {confirm?.member.displayName} · {workspaceName}

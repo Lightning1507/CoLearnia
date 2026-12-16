@@ -70,3 +70,82 @@
   border: 1px solid var(--workspace-border);
   border-radius: 8px;
 }
+
+.ws-members li {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.ws-member-identity {
+  min-width: 0;
+  padding-top: 2px;
+}
+.ws-member-menu {
+  flex: none;
+  max-width: 44px;
+}
+.ws-member-menu summary {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--workspace-muted);
+}
+.ws-member-menu summary::-webkit-details-marker {
+  display: none;
+}
+.ws-member-menu summary:hover,
+.ws-member-menu[open] summary {
+  background: var(--workspace-channel-hover-bg);
+  color: var(--workspace-text);
+}
+.ws-member-menu summary:focus-visible {
+  outline: 2px solid var(--cl-color-focus-ring);
+}
+.ws-member-menu-items {
+  display: grid;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 10px;
+  background: var(--ws-raised);
+  width: 100%;
+}
+.ws-member-menu[open] {
+  flex: 0 0 100%;
+  max-width: none;
+}
+.ws-members li:has(.ws-member-menu[open]) {
+  flex-wrap: wrap;
+}
+.ws-member-menu[open] summary {
+  margin-left: auto;
+  margin-top: -42px;
+  margin-bottom: 6px;
+}
+.ws-members .ws-member-menu-items button {
+  width: 100%;
+  min-height: 40px;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+  text-align: left;
+  padding: 9px 10px;
+}
+.ws-members .ws-member-menu-items button:hover:not(:disabled) {
+  background: var(--workspace-channel-hover-bg);
+}
+.ws-members-heading > button {
+  display: grid;
+  place-items: center;
+  min-width: 36px;
+  min-height: 36px;
+}
+@media (pointer: coarse) {
+  .ws-member-menu summary {
+    width: 44px;
+    height: 44px;
+  }
+}

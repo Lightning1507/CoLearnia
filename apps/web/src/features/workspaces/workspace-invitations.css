@@ -35,3 +35,27 @@
   border: 1px solid var(--workspace-border);
   border-radius: 8px;
 }
+
+.ws-invitations button {
+  white-space: nowrap;
+  font-size: 12px;
+  padding: 7px 9px;
+  min-height: 36px;
+  margin: 0;
+}
+.ws-invitations input {
+  text-overflow: ellipsis;
+  box-sizing: border-box;
+}
+
+.ws-invitations .ws-invitation-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  width: 100%;
+  gap: 6px;
+}
+.ws-invitations .ws-invitation-actions button {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-inline: 6px;
+}
