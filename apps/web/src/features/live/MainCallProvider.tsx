@@ -202,6 +202,7 @@ export function MainCallHost({
   const options = useRef<HTMLDivElement>(null);
   const optionsButton = useRef<HTMLButtonElement>(null);
   const settingsDialog = useRef<HTMLDialogElement>(null);
+  const audioDialog = useRef<HTMLDialogElement>(null);
   const layoutDialog = useRef<HTMLDialogElement>(null);
   const recordingDialog = useRef<HTMLDialogElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -595,14 +596,37 @@ export function MainCallHost({
                   </button>
                 </header>
                 {settingsOpen && <MeetingDeviceSettings devices={state.resources.devices} />}
+
+                <footer>
+                  <button type="button" onClick={() => settingsDialog.current?.close()}>
+                    Xong
+                  </button>
+                </footer>
+              </dialog>
+              <dialog
+                ref={audioDialog}
+                className="meeting-settings-dialog meeting-audio-dialog"
+                aria-label="Âm lượng cuộc họp"
+              >
+                <header>
+                  <h3>Âm lượng cuộc họp</h3>
+                  <button
+                    type="button"
+                    aria-label="Đóng âm lượng"
+                    onClick={() => audioDialog.current?.close()}
+                  >
+                    <WorkspaceIcon name="close" />
+                  </button>
+                </header>
                 <RoomAudioControls
+                  expanded
                   owner={owner}
                   identity={state.handle.identity}
                   projection={state.projection}
                   commands={state.resources.discussion}
                 />
                 <footer>
-                  <button type="button" onClick={() => settingsDialog.current?.close()}>
+                  <button type="button" onClick={() => audioDialog.current?.close()}>
                     Xong
                   </button>
                 </footer>
@@ -690,6 +714,17 @@ export function MainCallHost({
                 onMinimize={onReturnToWorkspace}
                 count={state.projection?.participants.length}
               >
+                <button
+                  type="button"
+                  className="meeting-icon meeting-volume-button"
+                  aria-label="Âm lượng cuộc họp"
+                  title="Âm lượng cuộc họp"
+                  aria-haspopup="dialog"
+                  onClick={() => audioDialog.current?.showModal()}
+                >
+                  <WorkspaceIcon name="volume" />
+                  <span>Âm lượng</span>
+                </button>
                 <RecordingIndicator runtime={state.resources.recording} compact />
               </MeetingHeaderActions>
             ),

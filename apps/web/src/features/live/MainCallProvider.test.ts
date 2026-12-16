@@ -109,7 +109,13 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
     expanded: true,
     handle,
     resources,
-    projection: roomProjection,
+    projection: {
+      ...roomProjection,
+      participants: [
+        ...roomProjection.participants,
+        { participantId: '3'.repeat(24), displayName: 'Bình', role: 'MEMBER' },
+      ],
+    },
     stream,
     target: { workspaceId, channelId, channelName: 'Phòng thử entry' },
   };
@@ -157,6 +163,51 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
     const video = container.querySelector('video')!;
     expect(video.srcObject).toBe(stream);
     expect(container.textContent).toContain('Bắt đầu ghi');
+    await click('Âm lượng cuộc họp');
+    const audioDialog = container.querySelector<HTMLDialogElement>(
+      'dialog[aria-label="Âm lượng cuộc họp"]',
+    )!;
+    expect(audioDialog.open).toBe(true);
+    expect(audioDialog.querySelector('details')!.open).toBe(true);
+    const master = audioDialog.querySelector<HTMLInputElement>(
+      'input[aria-label="Âm lượng Tổng"]',
+    )!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        master,
+        '0.35',
+      );
+      master.dispatchEvent(new Event('input', { bubbles: true }));
+      master.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(owner.getAudioSettings().levels.master?.volume).toBe(0.35);
+    const person = state.projection!.participants.find(
+      (p) => p.participantId !== handle.identity.participantId,
+    )!;
+    const individual = audioDialog.querySelector<HTMLInputElement>(
+      `input[aria-label="Âm lượng ${person.displayName}"]`,
+    )!;
+    expect(individual).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        individual,
+        '0.6',
+      );
+      individual.dispatchEvent(new Event('input', { bubbles: true }));
+      individual.dispatchEvent(new Event('change', { bubbles: true }));
+      audioDialog
+        .querySelector<HTMLButtonElement>(`button[aria-label="Tắt tiếng ${person.displayName}"]`)!
+        .click();
+    });
+    expect(owner.getAudioSettings().levels[`speaker:${person.participantId}`]).toEqual({
+      volume: 0.6,
+      muted: true,
+    });
+    expect(owner.getAudioSettings().levels.master?.volume).toBe(0.35);
+
+    await click('Đóng âm lượng');
+    expect(audioDialog.open).toBe(false);
+
     await click('Người tham gia');
     expect(container.querySelector('input[type=search]')).not.toBeNull();
     expect(container.textContent).not.toContain('Nhóm thảo luận');
