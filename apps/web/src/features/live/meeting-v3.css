@@ -2037,21 +2037,6 @@
   align-items: flex-start;
 }
 
-/* Keep listening volume directly discoverable in the meeting header. */
-.meeting-header-actions button.meeting-volume-button {
-  width: auto;
-  display: inline-flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
-  padding: 0 10px;
-  color: var(--meeting-selected-ink);
-  background: var(--meeting-selected);
-  white-space: nowrap;
-}
-.meeting-volume-button span {
-  font-size: 12px;
-}
 .meeting-audio-dialog > .room-audio-controls[open] {
   position: static;
   width: auto;
@@ -2101,16 +2086,6 @@
 .meeting-audio-dialog .room-audio-level button[aria-pressed='true'] {
   background: var(--meeting-selected);
   color: var(--meeting-selected-ink);
-}
-@media (max-width: 760px) {
-  .meeting-volume-button span {
-    display: none;
-  }
-  .meeting-header-actions button.meeting-volume-button {
-    width: 36px;
-    padding: 0;
-    justify-content: center;
-  }
 }
 
 /* Lucian #192 mixer, adapted to horizontal rows requested for the meeting. */
@@ -2244,4 +2219,179 @@
     transition: none !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* Current speaker feedback comes only from the call's accepted VAD snapshot. */
+.meeting-v3.meeting-v11 .meeting-tile[data-speaking='true'],
+.meeting-mini .meeting-tile[data-speaking='true'] {
+  outline: 3px solid #21a77a;
+  outline-offset: -3px;
+  animation: meeting-speaker-pulse 1.6s ease-in-out infinite;
+}
+.meeting-speaking-badge {
+  position: absolute;
+  right: 11px;
+  bottom: 44px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 26px;
+  border-radius: 8px;
+  background: #107b58;
+  color: #fff;
+}
+.meeting-speaking-bars {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 14px;
+}
+.meeting-speaking-bars > i {
+  display: block;
+  width: 3px;
+  height: 8px;
+  border-radius: 2px;
+  background: currentColor;
+  animation: meeting-speaking-level 0.9s ease-in-out infinite alternate;
+}
+.meeting-speaking-bars > i:nth-child(2) {
+  height: 14px;
+  animation-delay: -0.3s;
+}
+.meeting-speaking-bars > i:nth-child(3) {
+  animation-delay: -0.6s;
+}
+.mini-call-preview .meeting-speaking-badge {
+  right: 5px;
+  bottom: 28px;
+  width: 23px;
+  height: 21px;
+}
+.mini-call-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16/9;
+  background: #0b1422;
+  border: 1px solid var(--meeting-line);
+  border-radius: 9px;
+  overflow: hidden;
+}
+.mini-call-stage video {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+}
+.mini-call-stage button {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 7px;
+  padding: 8px;
+  background: var(--meeting-surface);
+  color: var(--meeting-ink);
+  white-space: nowrap;
+}
+.mini-call-stage-pending {
+  background: var(--meeting-canvas);
+}
+.mini-call-speakers {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-height: 27px;
+  padding: 5px 1px 0;
+  font-size: 11px;
+  color: var(--meeting-muted);
+}
+.mini-speaking-person {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--meeting-ink);
+  max-width: 100%;
+}
+.mini-speaking-person > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.meeting-mini[data-dock-mode='compact'][data-has-share='true'] {
+  flex-wrap: wrap;
+}
+.meeting-mini[data-dock-mode='compact'][data-has-share='true'] .mini-call-preview {
+  display: block;
+  order: 2;
+  flex-basis: 100%;
+  padding: 0 8px 8px;
+}
+.meeting-mini[data-dock-mode='compact'][data-has-share='true'] .mini-call-stage {
+  max-height: 180px;
+}
+@keyframes meeting-speaker-pulse {
+  0%,
+  100% {
+    box-shadow: inset 0 0 0 1px #21a77a33;
+  }
+  50% {
+    box-shadow: inset 0 0 0 6px #21a77a33;
+  }
+}
+@keyframes meeting-speaking-level {
+  from {
+    transform: scaleY(0.45);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .meeting-v3.meeting-v11 .meeting-tile[data-speaking='true'],
+  .meeting-mini .meeting-tile[data-speaking='true'],
+  .meeting-speaking-bars > i {
+    animation: none;
+  }
+}
+
+.mini-speaking-person .meeting-speaking-bars {
+  color: #21a77a;
+}
+.meeting-mini .mini-call-actions .main-call-leave:hover:enabled {
+  background: #bf3043;
+  color: #fff;
+}
+
+.meeting-mini .mini-call-preview .meeting-tiles[data-share='false'] > .meeting-tile {
+  width: 100%;
+  max-width: 100%;
+  aspect-ratio: auto;
+}
+
+.mini-call-title .mini-compact-speaker {
+  display: none;
+}
+.meeting-mini[data-dock-mode='compact'] .mini-call-title .mini-compact-speaker {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--meeting-ink);
+}
+.meeting-mini[data-dock-mode='compact']
+  .mini-call-title:has(.mini-compact-speaker)
+  small:not(.mini-compact-speaker) {
+  display: none;
+}
+.mini-compact-speaker > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mini-compact-speaker .meeting-speaking-bars {
+  flex: none;
+  color: #21a77a;
+}
+.meeting-mini[data-dock-mode='compact'] .mini-call-speakers {
+  display: none;
 }

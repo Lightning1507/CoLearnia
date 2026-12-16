@@ -159,7 +159,7 @@ async function start() {
       participants: projection.participants,
     }),
   });
-  const media: ParticipantMediaSnapshot = {
+  let media: ParticipantMediaSnapshot = {
     synchronized: true,
     context: cursor,
     participants: Object.fromEntries(
@@ -170,8 +170,72 @@ async function start() {
     ),
   };
   const cameras = { synchronized: true, cameras: [] };
+  const mediaListeners = new Set<() => void>();
+  let presentation: MediaStream | undefined;
+  let drawing: ReturnType<typeof setInterval> | undefined;
+  const showPresentation = (enabled: boolean) => {
+    if (drawing !== undefined) clearInterval(drawing);
+    presentation?.getTracks().forEach((track) => track.stop());
+    presentation = undefined;
+    if (enabled) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 960;
+      canvas.height = 540;
+      const context = canvas.getContext('2d')!;
+      let frame = 0;
+      const draw = () => {
+        context.fillStyle = '#142a4b';
+        context.fillRect(0, 0, 960, 540);
+        context.fillStyle = '#91cfff';
+        context.font = 'bold 38px sans-serif';
+        context.fillText('CoLearnia · TRÌNH CHIẾU KIỂM THỬ', 45, 90);
+        context.fillStyle = '#ffffff';
+        context.font = '26px sans-serif';
+        context.fillText('Khung hình trực tiếp ' + ++frame, 45, 155);
+        context.fillStyle = '#29b48a';
+        context.fillRect(45, 220, 180 + (frame % 5) * 100, 80);
+        context.fillStyle = '#c8dcf5';
+        context.fillText('Nguồn canvas tổng hợp · không dùng camera', 45, 430);
+      };
+      draw();
+      drawing = setInterval(draw, 1000);
+      presentation = canvas.captureStream(5);
+    }
+    state = { ...state, stream: presentation };
+    emit();
+  };
+  Object.assign(window, {
+    meetingFixtureShowShare: showPresentation,
+    meetingFixtureSpeak: (participantId: string | null) => {
+      media = {
+        ...media,
+        participants: Object.fromEntries(
+          projection.participants.map((person) => [
+            person.participantId,
+            {
+              microphone: person.participantId === participantId ? 'on' : 'off',
+              camera: 'Camera tắt',
+              speaking: person.participantId === participantId ? 'speaking' : 'silent',
+            },
+          ]),
+        ),
+      };
+      mediaListeners.forEach((fn) => fn());
+    },
+    meetingFixturePresentation: () => ({
+      id: presentation?.id,
+      tracks: presentation?.getTracks().map((track) => ({ id: track.id, state: track.readyState })),
+    }),
+  });
   const source = {
-    subscribe: owner.subscribe,
+    subscribe: (fn: () => void) => {
+      const off = owner.subscribe(fn);
+      mediaListeners.add(fn);
+      return () => {
+        off();
+        mediaListeners.delete(fn);
+      };
+    },
     getSnapshot: owner.getSnapshot,
     getAudioBlocked: () => false,
     enableAudio: () => {},
@@ -244,6 +308,8 @@ async function start() {
   window.addEventListener(
     'pagehide',
     () => {
+      if (drawing !== undefined) clearInterval(drawing);
+      presentation?.getTracks().forEach((track) => track.stop());
       abort.abort();
       devices.dispose();
       owner.shutdown();

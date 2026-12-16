@@ -163,6 +163,12 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
     const video = container.querySelector('video')!;
     expect(video.srcObject).toBe(stream);
     expect(container.textContent).toContain('Bắt đầu ghi');
+    expect(
+      container.querySelector('.meeting-header-actions [aria-label="Âm lượng cuộc họp"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('.meeting-more-panel [aria-label="Âm lượng cuộc họp"]'),
+    ).not.toBeNull();
     await click('Âm lượng cuộc họp');
     const audioDialog = container.querySelector<HTMLDialogElement>(
       'dialog[aria-label="Âm lượng cuộc họp"]',
