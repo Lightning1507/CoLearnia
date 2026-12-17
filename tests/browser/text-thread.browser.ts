@@ -210,10 +210,24 @@ it('uses TEXT root/reply UI across isolated browsers, uploads files and drops PR
     );
     await a.evaluate('window.__loseReplyAck=true');
     await type(a, 'Trả lời từ chủ phòng');
-    await click(a, 'Gửi tin', '.text-thread-panel');
+    const feedback = await a.evaluate<{ ms: number; count: number }>(`(async()=>{
+      const start=performance.now();
+      [...document.querySelectorAll('.text-thread-panel button')].find(b=>b.getAttribute('aria-label')==='Gửi tin'||b.textContent.trim()==='Gửi tin').click();
+      await new Promise(requestAnimationFrame);
+      window.__chatBubble=[...document.querySelectorAll('.text-thread-panel .text-message')].find(e=>e.textContent.includes('Trả lời từ chủ phòng'));
+      return {ms:performance.now()-start,count:window.__chatBubble?1:0};
+    })()`);
+    expect(feedback.count).toBe(1);
+    await mkdir(resolve('test-results'), { recursive: true });
+    await writeFile(resolve('test-results/chat-feedback.json'), JSON.stringify(feedback));
     await wait(b, 'Trả lời từ chủ phòng', '.text-thread-panel');
     await wait(a, 'Trả lời từ chủ phòng', '.text-thread-panel');
     expect(await a.evaluate<boolean>('window.__loseReplyAck')).toBe(false);
+    expect(
+      await a.evaluate<boolean>(
+        "window.__chatBubble === [...document.querySelectorAll('.text-thread-panel .text-message')].find(e=>e.textContent.includes('Trả lời từ chủ phòng'))",
+      ),
+    ).toBe(true);
     await vi.waitFor(async () =>
       expect(
         await a.evaluate<number>(
@@ -262,10 +276,18 @@ it('uses TEXT root/reply UI across isolated browsers, uploads files and drops PR
     await click(a, 'Gửi tin', '.text-thread-panel');
     await wait(b, 'thread.txt', '.text-thread-panel');
     await wait(b, 'thread-image.png', '.text-thread-panel');
+    await vi.waitFor(async () =>
+      expect(
+        await b.evaluate<boolean>(
+          "[...document.querySelectorAll('.text-thread-panel .chat-image img')].some(img=>img.naturalWidth>0)",
+        ),
+      ).toBe(true),
+    );
+    const beforeDownload = downloads;
     await b.evaluate(
       "[...document.querySelectorAll('.text-thread-panel .text-attachment-list li')].find(e=>e.textContent.includes('thread.txt')).querySelector('button').click()",
     );
-    await vi.waitFor(() => expect(downloads).toBe(1));
+    await vi.waitFor(() => expect(downloads).toBeGreaterThan(beforeDownload));
     await vi.waitFor(async () =>
       expect(
         await b.evaluate<boolean>(

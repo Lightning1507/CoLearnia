@@ -277,6 +277,7 @@ async function persist(
   return {
     message: {
       id: row._id.toHexString(),
+      clientMessageId: input.clientMessageId,
       senderId: context.auth.userId,
       text: input.text,
       createdAt: row.createdAt.toISOString(),
@@ -370,7 +371,14 @@ export function createMeetingSend(options: {
         )
         .then(async (result) => {
           const { message, recipients } = await result;
-          ack(meetingChatSendAckSchema.parse({ requestId, data: { message } }));
+          const { clientMessageId: _receipt, ...legacyMessage } = message;
+          void _receipt;
+          ack(
+            meetingChatSendAckSchema.parse({
+              requestId,
+              data: { message: input.receiptVersion === 2 ? message : legacyMessage },
+            }),
+          );
           for (const { socketId, ...recipient } of recipients) {
             if (socketId !== socket.id)
               options.publish(socketId, {

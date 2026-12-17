@@ -813,6 +813,7 @@ export async function setup(
   async function connect(
     account: Awaited<ReturnType<typeof signUp>>,
     textCapabilities: {
+      meetingChatReceipts?: 2;
       textSenderNames?: boolean;
       textPersistentSubscription?: boolean;
       sessionProjectionVersion?: 2;

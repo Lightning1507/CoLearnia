@@ -100,7 +100,7 @@ export function useTextAttachments(
         );
       }
       if (receipt.uploadId !== entry.id) throw new AttachmentApiError('CONFLICT');
-      if (receipt.state === 'STAGED') update({ state: 'staged', staged: receipt, file: undefined });
+      if (receipt.state === 'STAGED') update({ state: 'staged', staged: receipt });
       else if (receipt.state === 'UPLOADING') update({ state: 'pending' });
       else update({ state: 'expired' });
     } catch (error) {

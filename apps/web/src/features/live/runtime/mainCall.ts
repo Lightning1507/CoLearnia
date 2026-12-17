@@ -115,7 +115,7 @@ export class MainCall {
   #tabs: ReturnType<typeof createCallTabPresence> | undefined;
   constructor(private readonly owner: CallControllerOwner) {}
   getSnapshot = () => this.#state;
-  subscribeMeetingChat(listener: () => void) {
+  subscribeMeetingChat(listener: (event: unknown) => void) {
     const socket = this.#socket;
     if (!socket) return () => {};
     socket.on('meeting.chat.message', listener);
@@ -175,6 +175,7 @@ export class MainCall {
       event,
       {
         ...payload,
+        receiptVersion: 2,
         requestId: crypto.randomUUID(),
         sessionId: projection.sessionId,
         epoch: projection.epoch,
@@ -522,7 +523,7 @@ export class MainCall {
     const socket = io(origin, {
       transports: ['websocket'],
       withCredentials: true,
-      auth: { csrfToken: csrf, sessionProjectionVersion: 2 },
+      auth: { csrfToken: csrf, sessionProjectionVersion: 2, meetingChatReceipts: 2 },
       autoConnect: false,
       reconnection: false,
     });

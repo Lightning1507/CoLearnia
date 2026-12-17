@@ -317,7 +317,17 @@ export function createMainRuntime(options: {
       }
     },
     recipients: registry.meetingChatRecipients,
-    publish: (socketId, event) => sockets.get(socketId)?.emit('meeting.chat.message', event),
+    publish: (socketId, event) => {
+      const { clientMessageId: _receipt, ...legacyMessage } = event.message;
+      void _receipt;
+      sockets.get(socketId)?.emit('meeting.chat.message', {
+        ...event,
+        message:
+          rawSockets.get(socketId)?.handshake.auth.meetingChatReceipts === 2
+            ? event.message
+            : legacyMessage,
+      });
+    },
   });
   const meetingFileGate: ResolveMeetingFile = (input, actor) => ({
     destination: input.destination,

@@ -17,6 +17,7 @@ import { createTextApi } from './text-api';
 import { createTextSynchronizer, type TextSyncState } from './text-sync';
 import { createTextConnection } from './text-connection';
 import { useTextMemory } from './text-memory';
+import { ChatImage } from './ChatImage';
 import { TextAttachmentDownload } from './TextAttachmentDownload';
 
 // Bounded in-memory projection. These budgets do not establish server capacity.
@@ -210,6 +211,15 @@ export function TextChannel({
             <p>{rootMessage.text}</p>
             {rootMessage.attachments?.map((file) => (
               <div key={file.fileId}>
+                {runtime && file.mimeType.startsWith('image/') && (
+                  <ChatImage
+                    api={runtime.attachments}
+                    fileId={file.fileId}
+                    name={file.originalName}
+                    byteSize={file.byteSize}
+                    enabled={selected && socketOnline && state.phase === 'live'}
+                  />
+                )}
                 {file.originalName}{' '}
                 {runtime && (
                   <TextAttachmentDownload

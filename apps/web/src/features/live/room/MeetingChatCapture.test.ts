@@ -22,6 +22,10 @@ it.each([
   'retains capture identity across upload/retry: stale=%s invalidFile=%s',
   async (stale, invalidFile) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal(
+      'URL',
+      Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:test'), revokeObjectURL: vi.fn() }),
+    );
     const rootElement = document.createElement('div');
     const root = createRoot(rootElement);
     const bridge = createBoardCaptureBridge();
@@ -112,12 +116,12 @@ it.each([
             picker.dispatchEvent(new Event('change', { bubbles: true }));
           });
           expect(rootElement.textContent).toContain('Chọn ảnh JPEG, PNG hoặc WebP');
-          expect(rootElement.textContent).toContain('Bỏ ảnh board.png');
+          expect(rootElement.querySelector('img[alt="Ảnh đã chọn board.png"]')).not.toBeNull();
         }
         await act(async () =>
-          rootElement
-            .querySelector('form')!
-            .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
+          [...rootElement.querySelectorAll('button')]
+            .find((button) => button.textContent === 'Thử gửi lại tin chờ')!
+            .click(),
         );
         if (invalidFile && stale) {
           expect(sends).toHaveLength(1);

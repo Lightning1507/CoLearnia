@@ -1,4 +1,12 @@
-import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  Fragment,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useEffectEvent,
+} from 'react';
 import type { FormEvent } from 'react';
 import {
   attachmentBytes,
@@ -6,12 +14,15 @@ import {
   meetingChatHistoryAckSchema,
   meetingChatInboxAckSchema,
   meetingChatSendAckSchema,
+  meetingChatEventSchema,
+  sameSessionScope,
 } from '@colearnia/contracts';
 import type {
   MeetingChatMessage,
   MeetingChatSendInput,
   SessionProjection,
 } from '@colearnia/contracts';
+import { ChatImage, ChatDraftImage } from '../../text/ChatImage';
 import { attachmentUploadId } from '../../text/text-attachment-api';
 import type { MainCall } from '../runtime/mainCall';
 import { WorkspaceIcon } from '../../workspaces/WorkspaceIcon';
@@ -66,15 +77,64 @@ export function MeetingChatPanel({
   const boardBridge = useContext(BoardCaptureContext);
   const boardImage = useRef<BoardCapture | undefined>(undefined);
   const filePicker = useRef<HTMLInputElement>(null);
-  const [confirmImage, setConfirmImage] = useState(false);
-  const [preview, setPreview] = useState<{ id: string; url: string }>();
-  const upload = useRef<{ file: File; id: string; revision: number; imageId?: string } | undefined>(
-    undefined,
-  );
+  const [imageApi, setImageApi] = useState<{
+    projection: SessionProjection;
+    api: Awaited<ReturnType<MainCall['meetingImageApi']>>;
+  }>();
+  type Pending = {
+    id: string;
+    text: string;
+    status: 'sending' | 'unknown' | 'failed';
+    createdAt: string;
+    progress?: number;
+    destination: NonNullable<typeof destination>;
+    context: SessionProjection;
+    file?: File | undefined;
+    board?: BoardCapture | undefined;
+    uploadId: string;
+    imageId?: string;
+    capture: boolean;
+    history: boolean;
+  };
+  const [pending, setPending] = useState<Pending[]>([]);
+  const pendingRef = useRef<Pending[]>([]);
+  const activeSends = useRef(new Set<string>());
+  const sendTail = useRef(Promise.resolve());
+  function updatePending(apply: (rows: Pending[]) => Pending[]) {
+    pendingRef.current = apply(pendingRef.current);
+    setPending(pendingRef.current);
+  }
+  const acceptMessages = useEffectEvent((incoming: MeetingChatMessage[]) => {
+    if (!pendingRef.current.length) return;
+    updatePending((rows) =>
+      rows.filter(
+        (row) =>
+          !incoming.some(
+            (message) =>
+              message.senderId === viewerUserId &&
+              message.clientMessageId === row.id &&
+              message.text === row.text &&
+              (message.image?.fileId ?? undefined) === row.imageId,
+          ),
+      ),
+    );
+  });
+  useEffect(() => {
+    if (!call.meetingImageApi) return;
+    const controller = new AbortController();
+    void call
+      .meetingImageApi(projection, controller.signal)
+      .then((api) => {
+        if (!controller.signal.aborted) setImageApi({ projection, api });
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [call, projection]);
   const [sending, setSending] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const retryHistory = useRef<() => void>(() => {});
   const [notice, setNotice] = useState('');
-  const intent = useRef<{ id: string; text: string } | undefined>(undefined);
   const lifetime = useRef(new AbortController());
   const latest = useRef(projection);
   const operation = useRef(false);
@@ -83,26 +143,9 @@ export function MeetingChatPanel({
   useLayoutEffect(() => {
     if (!browsingOlder && followingLatest.current && historyElement.current)
       historyElement.current.scrollTop = historyElement.current.scrollHeight;
-  }, [messages, browsingOlder, tab, pairId]);
+  }, [messages, pending, browsingOlder, tab, pairId]);
   const selection = useRef(0);
   const sendAbort = useRef<AbortController | undefined>(undefined);
-  useEffect(() => {
-    if (!file || !boardImage.current || sending) return;
-    const timer = setTimeout(() => {
-      boardImage.current = undefined;
-      upload.current = undefined;
-      intent.current = undefined;
-      setFile(undefined);
-      setNotice('Ảnh chờ đã hết hạn. Kiểm tra lịch sử trước khi chụp lại.');
-    }, 120_000);
-    return () => clearTimeout(timer);
-  }, [file, sending]);
-  useEffect(
-    () => () => {
-      if (preview) URL.revokeObjectURL(preview.url);
-    },
-    [preview],
-  );
   useEffect(() => {
     latest.current = projection;
   }, [projection]);
@@ -138,8 +181,9 @@ export function MeetingChatPanel({
     const abort = new AbortController();
     let head: string | undefined;
     let loaded = false;
+    const received = new Map<string, MeetingChatMessage>();
     async function refresh() {
-      if (operation.current || abort.signal.aborted) return;
+      if (operation.current || activeSends.current.size || abort.signal.aborted) return;
       operation.current = true;
       const context = latest.current;
       try {
@@ -200,31 +244,66 @@ export function MeetingChatPanel({
           }
           if (!abort.signal.aborted) {
             const reset = !loaded || !found;
+            acceptMessages([...catchUp, ...received.values()]);
             setHistory((existing) =>
-              recentHistory(existing, catchUp, reset ? before : existing.cursor, reset),
+              recentHistory(
+                existing,
+                [...catchUp, ...received.values()],
+                reset ? before : existing.cursor,
+                reset,
+              ),
             );
             if (!found && before) setNotice('Có thêm tin cũ. Chọn Xem tin cũ hơn để tải tiếp.');
             head = page.messages[0]?.id;
           }
         }
+        if (!loaded && !abort.signal.aborted) setNotice('');
         loaded = true;
+        if (!abort.signal.aborted) setHistoryFailed(false);
       } catch {
-        if (!loaded && !abort.signal.aborted)
-          setNotice('Chưa tải được chat. Đang thử đồng bộ lại.');
+        if (!loaded && !abort.signal.aborted) {
+          setHistoryFailed(true);
+          setNotice('Chưa tải được chat. Bạn có thể thử lại.');
+        }
       } finally {
         operation.current = false;
         if (!abort.signal.aborted) setLoading(false);
       }
     }
+    const unsubscribe = call.subscribeMeetingChat((raw) => {
+      const parsed = meetingChatEventSchema.safeParse(raw);
+      if (!parsed.success) {
+        void refresh();
+        return;
+      }
+      const event = parsed.data,
+        context = latest.current;
+      if (
+        abort.signal.aborted ||
+        event.sessionId !== context.sessionId ||
+        event.epoch !== context.epoch ||
+        event.callGeneration !== context.viewer.callGeneration ||
+        event.audienceEpoch !== context.viewer.audienceEpoch ||
+        !sameSessionScope(event.scope, context.viewer.scope) ||
+        (event.recipientUserId && event.recipientUserId !== viewerUserId)
+      )
+        return;
+      if (event.destination === 'EVERYONE' && tab === 'EVERYONE' && !browsingOlder) {
+        acceptMessages([event.message]);
+        received.set(event.message.id, event.message);
+        if (received.size > historyLimit) received.delete(received.keys().next().value!);
+        setHistory((existing) => recentHistory(existing, [event.message], existing.cursor));
+      } else void refresh();
+    });
+    retryHistory.current = () => void refresh();
     void refresh();
-    const unsubscribe = call.subscribeMeetingChat(() => void refresh());
     const timer = setInterval(() => void refresh(), 4000);
     return () => {
       abort.abort();
       clearInterval(timer);
       unsubscribe();
     };
-  }, [browsingOlder, call, pairId, tab, tabHasHistory]);
+  }, [browsingOlder, call, pairId, tab, tabHasHistory, viewerUserId]);
 
   function select(nextTab: typeof tab, nextPairId?: string) {
     if (sending || (nextTab === tab && nextPairId === pairId)) return;
@@ -236,13 +315,10 @@ export function MeetingChatPanel({
     setText('');
     setFile(undefined);
     boardImage.current = undefined;
-    setConfirmImage(false);
     if (filePicker.current) filePicker.current.value = '';
-    upload.current = undefined;
-    setPreview(undefined);
+    updatePending(() => []);
     setNotice('');
     setLoading(true);
-    intent.current = undefined;
   }
 
   async function older(isInbox: boolean) {
@@ -297,162 +373,193 @@ export function MeetingChatPanel({
     }
   }
 
-  async function send(event?: FormEvent<HTMLFormElement>, capture = false) {
+  function send(event?: FormEvent<HTMLFormElement>, capture = false) {
     event?.preventDefault();
-    if (!destination || sending || confirmImage || (!capture && !text.trim() && !file)) return;
+    if (!destination || (!capture && !text.trim() && !file)) return;
+    if (pendingRef.current.length >= 8) {
+      setNotice('Có 8 tin đang chờ. Hãy xử lý tin chờ trước khi gửi tiếp.');
+      return;
+    }
     if (boardImage.current && !boardImage.current.isCurrent()) {
       setNotice('Bảng hoặc đích gửi đã đổi. Bỏ ảnh cũ và chụp lại trước khi gửi.');
       return;
     }
-    if (
-      file &&
-      upload.current?.revision !== undefined &&
-      upload.current.revision !== projection.policyRevision
-    ) {
-      setConfirmImage(true);
-      setNotice('Quyền hoặc đích chat đã đổi. Xác nhận lại trước khi gửi ảnh.');
-      return;
-    }
-    if (operation.current) {
-      setNotice('Đang đồng bộ chat. Vui lòng thử gửi lại.');
-      return;
-    }
-    const current =
-      intent.current?.text === text ? intent.current : { id: crypto.randomUUID(), text };
-    intent.current = current;
-    operation.current = true;
-    setSending(true);
+    const entry: Pending = {
+      id: crypto.randomUUID(),
+      text: text.trim() ? text : '',
+      status: 'sending',
+      createdAt: new Date().toISOString(),
+      destination,
+      context: projection,
+      file,
+      board: boardImage.current,
+      uploadId: attachmentUploadId(),
+      capture,
+      history: tabHasHistory,
+    };
+    updatePending((rows) => [...rows, entry]);
+    setText('');
+    setFile(undefined);
+    boardImage.current = undefined;
+    if (filePicker.current) filePicker.current.value = '';
+    enqueue(entry);
+  }
+
+  function enqueue(entry: Pending) {
+    if (activeSends.current.has(entry.id)) return;
+    activeSends.current.add(entry.id);
     setNotice('');
+    setSending(true);
+    updatePending((rows) =>
+      rows.map((row) => (row.id === entry.id ? { ...entry, status: 'sending' } : row)),
+    );
+    sendTail.current = sendTail.current
+      .catch(() => {})
+      .then(() => transmit(entry))
+      .finally(() => {
+        activeSends.current.delete(entry.id);
+        if (!lifetime.current.signal.aborted) setSending(activeSends.current.size > 0);
+      });
+  }
+
+  async function transmit(entry: Pending) {
     const cancellation = new AbortController();
     sendAbort.current = cancellation;
     const signal = AbortSignal.any([
       lifetime.current.signal,
       cancellation.signal,
-      AbortSignal.timeout(120_000),
+      AbortSignal.timeout(120000),
     ]);
-    let unknown = false;
+    let unknown = false,
+      acquired = false;
     try {
-      let selectedFile = file;
-      if (capture) {
-        if (!boardBridge) throw new Error('VIDEO_NOT_READY');
-        setNotice('Đang chụp hình và nét vẽ…');
-        const result = await boardBridge.capture(signal);
-        boardImage.current = result;
-        selectedFile = result.file;
-        setFile(result.file);
-        upload.current = undefined;
-      }
-      let imageId: string | undefined;
-      if (selectedFile) {
-        if (boardImage.current && !boardImage.current.isCurrent())
-          throw new Error('SOURCE_CHANGED');
-        let pending =
-          upload.current?.file === selectedFile
-            ? upload.current
-            : { file: selectedFile, id: attachmentUploadId(), revision: projection.policyRevision };
-        upload.current = pending;
-        if (!pending.imageId) {
-          setNotice('Đang tải ảnh…');
-          const api = await call.meetingImageApi(
-            projection,
-            signal,
-            destination,
-            boardImage.current && {
-              board: boardImage.current.board,
-              frameId: boardImage.current.frameId,
-            },
-          );
-          const staged = await api.upload(pending.id, selectedFile, signal, () => {});
-          if (staged.state !== 'STAGED') throw new Error('Ảnh chưa sẵn sàng.');
-          pending = { ...pending, imageId: staged.fileId };
-          upload.current = pending;
-        }
-        imageId = pending.imageId;
+      while (operation.current) {
+        signal.throwIfAborted();
+        await new Promise((resolve) => setTimeout(resolve, 20));
       }
       signal.throwIfAborted();
-      if (boardImage.current && !boardImage.current.isCurrent()) throw new Error('SOURCE_CHANGED');
-      setNotice('Đang gửi tin…');
+      const currentContext = latest.current;
+      if (
+        currentContext.sessionId !== entry.context.sessionId ||
+        currentContext.epoch !== entry.context.epoch ||
+        !sameSessionScope(currentContext.viewer.scope, entry.context.viewer.scope) ||
+        (entry.destination.type === 'HOST' &&
+          currentContext.hostParticipantId !== entry.destination.participantId)
+      )
+        throw new Error('SOURCE_CHANGED');
+      entry.context = currentContext;
+      operation.current = true;
+      acquired = true;
+      if (entry.capture && !entry.board) {
+        if (!boardBridge) throw new Error('VIDEO_NOT_READY');
+        entry.board = await boardBridge.capture(signal);
+        entry.file = entry.board.file;
+      }
+      if (entry.board && !entry.board.isCurrent()) throw new Error('SOURCE_CHANGED');
+      if (entry.file && !entry.imageId) {
+        const api = await call.meetingImageApi(
+          entry.context,
+          signal,
+          entry.destination,
+          entry.board && { board: entry.board.board, frameId: entry.board.frameId },
+        );
+        // An unknown upload outcome is checked by the same upload ID on retry.
+        const staged = await api.upload(entry.uploadId, entry.file, signal, (progress) => {
+          if (!signal.aborted)
+            updatePending((rows) =>
+              rows.map((row) => (row.id === entry.id ? { ...row, progress } : row)),
+            );
+        });
+        if (staged.state !== 'STAGED') throw new Error('IMAGE_NOT_READY');
+        entry.imageId = staged.fileId;
+      }
+      signal.throwIfAborted();
+      if (entry.board && !entry.board.isCurrent()) throw new Error('SOURCE_CHANGED');
       unknown = true;
       const reply = meetingChatSendAckSchema.parse(
         await call.meetingChatCommand(
-          projection,
+          entry.context,
           'meeting.chat.send',
           {
-            clientMessageId: current.id,
-            text: text.trim() ? text : '',
-            destination,
-            ...(imageId && { imageId }),
-            ...(boardImage.current && {
-              boardCapture: {
-                board: boardImage.current.board,
-                frameId: boardImage.current.frameId,
-              },
+            clientMessageId: entry.id,
+            text: entry.text,
+            destination: entry.destination,
+            ...(entry.imageId && { imageId: entry.imageId }),
+            ...(entry.board && {
+              boardCapture: { board: entry.board.board, frameId: entry.board.frameId },
             }),
           },
           signal,
         ),
       );
+      if ('error' in reply) {
+        unknown = ![
+          'AUTH_REQUIRED',
+          'FORBIDDEN',
+          'NOT_FOUND',
+          'CONFLICT',
+          'VALIDATION_ERROR',
+          'PAYLOAD_TOO_LARGE',
+        ].includes(reply.error.code);
+        throw new Error(reply.error.message);
+      }
+      signal.throwIfAborted();
+      if (latest.current !== entry.context) throw new Error('SOURCE_CHANGED');
+      if (
+        reply.data.message.text !== entry.text ||
+        (reply.data.message.image?.fileId ?? undefined) !== entry.imageId ||
+        (viewerUserId && reply.data.message.senderId !== viewerUserId)
+      )
+        throw new Error('WRONG_RECEIPT');
+      if (reply.data.message.clientMessageId && reply.data.message.clientMessageId !== entry.id)
+        throw new Error('WRONG_RECEIPT');
       unknown = false;
-      if ('error' in reply) throw new Error(reply.error.message);
-      setNotice('Đã gửi ảnh hoặc tin nhắn.');
-      if (!tabHasHistory) setNotice('Đã gửi riêng cho Host. Tin sẽ xuất hiện trong Hộp thư Host.');
-      if (tabHasHistory)
+      if (entry.history)
         setHistory((existing) =>
           existing.browsingOlder
             ? existing
             : recentHistory(existing, [reply.data.message], existing.cursor),
         );
-      intent.current = undefined;
-      upload.current = undefined;
-      setFile(undefined);
-      boardImage.current = undefined;
-      if (filePicker.current) filePicker.current.value = '';
-      setText('');
+      else setNotice('Đã gửi riêng cho Host. Tin sẽ xuất hiện trong Hộp thư Host.');
+      updatePending((rows) => rows.filter((row) => row.id !== entry.id));
     } catch (error) {
-      if (!lifetime.current.signal.aborted)
-        setNotice(
-          (error instanceof Error && error.message === 'SOURCE_CHANGED') ||
-            (boardImage.current && !boardImage.current.isCurrent())
-            ? 'Bảng hoặc đích gửi đã đổi. Bỏ ảnh cũ và chụp lại trước khi gửi.'
-            : unknown
-              ? 'Chưa xác định kết quả gửi. Kiểm tra lịch sử; thử lại giữ nguyên mã tin để tránh gửi trùng.'
-              : error instanceof Error && error.message === 'VIDEO_NOT_READY'
-                ? 'Chưa có hình nguồn hoặc FRAME sẵn sàng để chụp.'
-                : error instanceof Error && error.message === 'FRAME_TOO_LARGE'
-                  ? 'Ảnh vượt giới hạn kích thước hoặc dung lượng cho phép.'
-                  : 'Chưa thể chụp hoặc gửi ảnh. Kiểm tra nguồn hình, quyền và đích chat trước khi thử lại.',
+      if (!lifetime.current.signal.aborted) {
+        updatePending((rows) =>
+          rows.map((row) =>
+            row.id === entry.id ? { ...entry, status: unknown ? 'unknown' : 'failed' } : row,
+          ),
         );
+        setNotice(
+          error instanceof Error && error.message === 'SOURCE_CHANGED'
+            ? 'Bảng hoặc đích gửi đã đổi. Kiểm tra tin chờ trước khi gửi lại.'
+            : unknown
+              ? 'Chưa xác định kết quả gửi. Thử lại giữ nguyên mã tin để tránh gửi trùng.'
+              : 'Chưa thể chụp hoặc gửi ảnh. Kiểm tra nguồn hình, quyền và đích chat trước khi thử lại.',
+        );
+      }
     } finally {
-      operation.current = false;
+      if (acquired) operation.current = false;
       sendAbort.current = undefined;
-      setSending(false);
     }
   }
 
-  async function showImage(message: MeetingChatMessage) {
-    if (!message.image || operation.current) return;
-    const view = selection.current;
-    operation.current = true;
-    try {
-      const signal = lifetime.current.signal;
-      const api = await call.meetingImageApi(projection, signal);
-      const data = await api.download(message.image.fileId, signal);
-      signal.throwIfAborted();
-      if (
-        view !== selection.current ||
-        latest.current !== projection ||
-        data.size !== message.image.byteSize ||
-        !meetingChatImageMimeSchema.safeParse(data.type).success
+  const displayed: MeetingChatMessage[] = [
+    ...messages,
+    ...pending
+      .filter(
+        (entry) =>
+          !messages.some(
+            (message) => message.senderId === viewerUserId && message.clientMessageId === entry.id,
+          ),
       )
-        throw new Error('Ảnh đã đổi quyền hoặc không hợp lệ.');
-      setPreview({ id: message.id, url: URL.createObjectURL(data) });
-    } catch {
-      setNotice('Chưa mở được ảnh. Kiểm tra quyền và thử lại.');
-    } finally {
-      operation.current = false;
-    }
-  }
-
+      .map((entry) => ({
+        id: entry.id,
+        clientMessageId: entry.id,
+        senderId: viewerUserId ?? 'self',
+        text: entry.text,
+        createdAt: entry.createdAt,
+      })),
+  ];
   return (
     <div className="meeting-chat">
       <div className="meeting-chat-tabs" aria-label="Phạm vi chat">
@@ -531,7 +638,21 @@ export function MeetingChatPanel({
           </div>
         </div>
         {loading && <p role="status">Đang tải chat…</p>}
-        {tabHasHistory && (
+        {historyFailed && (
+          <div role="alert">
+            <p>Chưa tải được lịch sử chat.</p>
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true);
+                retryHistory.current();
+              }}
+            >
+              Thử tải chat
+            </button>
+          </div>
+        )}
+        {(tabHasHistory || pending.length > 0) && (
           <>
             {browsingOlder && (
               <button
@@ -552,7 +673,7 @@ export function MeetingChatPanel({
                 Xem tin cũ hơn
               </button>
             )}
-            {!loading && messages.length === 0 && (
+            {!loading && !historyFailed && messages.length === 0 && pending.length === 0 && (
               <div className="meeting-chat-empty">
                 <span>
                   <WorkspaceIcon name="chat" />
@@ -562,18 +683,19 @@ export function MeetingChatPanel({
               </div>
             )}
             <ul className="meeting-chat-messages">
-              {messages.map((message, index) => {
-                const mine = viewerUserId === message.senderId;
+              {displayed.map((message, index) => {
+                const entry = pending.find((row) => row.id === message.clientMessageId);
+                const mine = Boolean(entry) || viewerUserId === message.senderId;
                 const author = mine
                   ? 'Bạn'
                   : (senderNames?.[message.senderId] ??
                     'Người gửi · ' + message.senderId.slice(-6));
                 const date = new Date(message.createdAt).toLocaleDateString('vi-VN');
-                const previous = messages[index - 1];
+                const previous = displayed[index - 1];
                 const newDay =
                   !previous || new Date(previous.createdAt).toLocaleDateString('vi-VN') !== date;
                 return (
-                  <Fragment key={message.id}>
+                  <Fragment key={`${message.senderId}:${message.clientMessageId ?? message.id}`}>
                     {newDay && (
                       <li role="presentation" className="meeting-chat-date">
                         {new Date(message.createdAt).toDateString() === new Date().toDateString()
@@ -602,14 +724,55 @@ export function MeetingChatPanel({
                           </time>
                         </div>
                         {message.text && <p className="meeting-message-bubble">{message.text}</p>}
-                        {message.image &&
-                          (preview?.id === message.id ? (
-                            <img src={preview.url} alt="Ảnh gửi trong cuộc họp" />
-                          ) : (
-                            <button type="button" onClick={() => void showImage(message)}>
-                              Mở ảnh
-                            </button>
-                          ))}
+                        {message.image && imageApi?.projection === projection && (
+                          <ChatImage
+                            api={imageApi.api}
+                            fileId={message.image.fileId}
+                            name="Ảnh gửi trong cuộc họp"
+                            byteSize={message.image.byteSize}
+                            enabled
+                          />
+                        )}
+                        {!entry && mine && (
+                          <span className="chat-delivery-space" aria-hidden="true" />
+                        )}
+                        {entry && (
+                          <>
+                            {entry.file && <ChatDraftImage file={entry.file} />}
+                            <span
+                              className={`chat-pending-state${entry.status === 'sending' ? ' is-sending' : ''}`}
+                              role="status"
+                            >
+                              {entry.status === 'sending'
+                                ? entry.progress !== undefined && entry.progress < 100
+                                  ? `Đang tải ảnh ${entry.progress}%`
+                                  : 'Đang gửi'
+                                : entry.status === 'unknown'
+                                  ? 'Chưa xác định kết quả gửi.'
+                                  : 'Chưa gửi được tin.'}
+                            </span>
+                            {entry.status !== 'sending' && (
+                              <button type="button" onClick={() => enqueue(entry)}>
+                                Thử gửi lại tin chờ
+                              </button>
+                            )}
+                            {entry.status !== 'sending' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  updatePending((rows) =>
+                                    rows.filter((row) => row.id !== entry.id),
+                                  );
+                                  setNotice(
+                                    'Đã ẩn tin chờ. Tin đã lưu trên máy chủ vẫn có thể xuất hiện trong lịch sử.',
+                                  );
+                                }}
+                              >
+                                Ẩn khỏi tin chờ
+                              </button>
+                            )}
+                          </>
+                        )}
                       </div>
                     </li>
                   </Fragment>
@@ -640,7 +803,6 @@ export function MeetingChatPanel({
                 value={text}
                 maxLength={4000}
                 rows={2}
-                disabled={sending}
                 onChange={(event) => setText(event.target.value)}
                 onKeyDown={(event) => {
                   if (
@@ -664,7 +826,7 @@ export function MeetingChatPanel({
                   }
                   if (event.shiftKey || event.altKey) return;
                   event.preventDefault();
-                  if (!event.repeat && !loading && !sending && !confirmImage) void send();
+                  if (!event.repeat && !loading) void send();
                 }}
               />
             </label>
@@ -700,11 +862,9 @@ export function MeetingChatPanel({
                   }
                   boardImage.current = undefined;
                   setFile(selected);
-                  setConfirmImage(false);
-                  intent.current = undefined;
-                  upload.current = undefined;
                 }}
               />
+              {file && <ChatDraftImage file={file} />}
               {file && (
                 <button
                   type="button"
@@ -713,10 +873,7 @@ export function MeetingChatPanel({
                   onClick={() => {
                     setFile(undefined);
                     boardImage.current = undefined;
-                    setConfirmImage(false);
                     if (filePicker.current) filePicker.current.value = '';
-                    upload.current = undefined;
-                    intent.current = undefined;
                   }}
                 >
                   <span>Bỏ ảnh {file.name}</span>
@@ -729,7 +886,7 @@ export function MeetingChatPanel({
                   className="meeting-chat-icon"
                   title="Chụp bảng và gửi ảnh"
                   aria-label={`Chụp bảng và gửi tới ${tab === 'EVERYONE' ? `Everyone · ${group}` : 'Host'}`}
-                  disabled={loading || sending || confirmImage || Boolean(file)}
+                  disabled={loading || sending || Boolean(file)}
                   onClick={() => void send(undefined, true)}
                 >
                   <WorkspaceIcon name="pin" />
@@ -743,26 +900,13 @@ export function MeetingChatPanel({
                 type="submit"
                 className="auth-primary meeting-chat-send"
                 aria-label="Gửi tin nhắn"
-                disabled={loading || sending || confirmImage || (!text.trim() && !file)}
+                disabled={loading || (!text.trim() && !file)}
               >
                 <WorkspaceIcon name="send" />
                 <span className="sr-only">{sending ? 'Đang gửi…' : 'Gửi tin'}</span>
               </button>
             </div>
           </div>
-          {confirmImage && (
-            <button
-              type="button"
-              onClick={() => {
-                upload.current = undefined;
-                intent.current = undefined;
-                setConfirmImage(false);
-                setNotice('Đã xác nhận đích chat. Bấm Gửi tin để tải ảnh lại.');
-              }}
-            >
-              Xác nhận đích gửi ảnh
-            </button>
-          )}
           {sending && (
             <button type="button" onClick={() => sendAbort.current?.abort()}>
               Hủy thao tác gửi

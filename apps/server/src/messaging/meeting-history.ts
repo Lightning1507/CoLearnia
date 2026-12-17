@@ -187,7 +187,7 @@ export function createMeetingHistory(
         },
         {
           ...query,
-          projection: { senderId: 1, text: 1, createdAt: 1, image: 1 },
+          projection: { senderId: 1, clientMessageId: 1, text: 1, createdAt: 1, image: 1 },
           sort: { createdAt: -1, _id: -1 },
           limit: input.limit + 1,
         },
@@ -205,6 +205,7 @@ export function createMeetingHistory(
     return {
       messages: page.map((row) => ({
         id: row._id.toHexString(),
+        ...(input.receiptVersion === 2 && { clientMessageId: row.clientMessageId }),
         senderId: row.senderId.toHexString(),
         text: row.text,
         ...(row.image && { image: row.image }),
