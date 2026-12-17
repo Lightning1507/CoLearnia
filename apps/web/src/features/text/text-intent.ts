@@ -8,6 +8,7 @@ import {
 
 export type OutgoingText = {
   payload: TextMessageSendBody;
+  createdAt?: string | undefined;
   status: 'sending' | 'failed';
   attachmentNames?: readonly string[];
   error?: string;
@@ -20,6 +21,7 @@ export function newTextIntent(
   rootMessageId?: string,
 ): OutgoingText {
   return {
+    createdAt: new Date().toISOString(),
     payload: (direct ? directMessageSendBodySchema : textMessageSendBodySchema).parse({
       clientMessageId: crypto.randomUUID(),
       text,

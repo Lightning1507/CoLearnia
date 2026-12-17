@@ -19,10 +19,10 @@ async function mount(
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const container = document.createElement('div');
   const root = createRoot(container);
-  let notify: (() => void) | undefined;
+  let notify: ((event?: unknown) => void) | undefined;
   const call = {
     async meetingChatCommand(_context: unknown, event: string, input: ChatInput) {
-      return { requestId: crypto.randomUUID(), data: command(event, input) };
+      return { requestId: crypto.randomUUID(), data: await command(event, input) };
     },
     subscribeMeetingChat(listener: () => void) {
       notify = listener;
@@ -36,7 +36,7 @@ async function mount(
   );
   return {
     container,
-    refresh: () => act(async () => notify?.()),
+    refresh: (packet?: unknown) => act(async () => notify?.(packet)),
     click: (name: string) =>
       act(async () => {
         const button = [...container.querySelectorAll('button')].find(
@@ -227,6 +227,213 @@ it('uses authenticated user IDs for own bubbles rather than session participant 
     expect(view.container.querySelectorAll('.meeting-message-meta strong')[1]?.textContent).toBe(
       'Bình',
     );
+  } finally {
+    await view.close();
+  }
+});
+
+it('shows queued messages immediately, preserves a new draft and serializes sends behind history', async () => {
+  const userId = id(2001);
+  let finishHistory: (() => void) | undefined;
+  let finishSend: (() => void) | undefined;
+  let delayed = false;
+  const sent: { clientMessageId: string; text: string }[] = [];
+  const view = await mount(
+    async (event, input) => {
+      if (event === 'meeting.chat.history') {
+        if (delayed)
+          await new Promise<void>((resolve) => {
+            finishHistory = resolve;
+          });
+        return { messages: [], nextBefore: null };
+      }
+      const payload = input as { clientMessageId: string; text: string };
+      sent.push(payload);
+      if (sent.length === 1)
+        await new Promise<void>((resolve) => {
+          finishSend = resolve;
+        });
+      return {
+        message: {
+          id: id(sent.length),
+          senderId: userId,
+          clientMessageId: payload.clientMessageId,
+          text: payload.text,
+          createdAt: new Date().toISOString(),
+        },
+      };
+    },
+    { viewerUserId: userId },
+  );
+  const field = view.container.querySelector('textarea')!;
+  const submit = async (text: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+        field,
+        text,
+      );
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () =>
+      view.container
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
+    );
+  };
+  try {
+    delayed = true;
+    await view.refresh();
+    await submit('Một');
+    await submit('Hai');
+    expect(sent).toHaveLength(0);
+    expect(view.container.querySelectorAll('.meeting-chat-message')).toHaveLength(2);
+    const firstBubble = view.container.querySelector('.meeting-chat-message');
+    await act(async () => {
+      finishHistory!();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(sent).toHaveLength(1);
+    expect(field.disabled).toBe(false);
+    await act(async () => {
+      finishSend!();
+    });
+    expect(sent.map((row) => row.text)).toEqual(['Một', 'Hai']);
+    expect(view.container.querySelectorAll('.meeting-chat-message')).toHaveLength(2);
+    expect(view.container.querySelector('.meeting-chat-message')).toBe(firstBubble);
+    expect(view.container.textContent).not.toContain('Đang gửi');
+  } finally {
+    finishHistory?.();
+    finishSend?.();
+    await view.close();
+  }
+});
+
+it('renders a matching live event without another history request and drops stale events', async () => {
+  const history = vi.fn(() => ({ messages: [], nextBefore: null }));
+  const view = await mount(history);
+  try {
+    const packet = {
+      sessionId: roomProjection.sessionId,
+      epoch: roomProjection.epoch,
+      callGeneration: roomProjection.viewer.callGeneration,
+      audienceEpoch: roomProjection.viewer.audienceEpoch,
+      scope: roomProjection.viewer.scope,
+      destination: 'EVERYONE',
+      message: {
+        id: id(1),
+        senderId: id(500),
+        text: 'Tin trực tiếp',
+        createdAt: new Date().toISOString(),
+      },
+    };
+    await view.refresh(packet);
+    expect(view.container.textContent).toContain('Tin trực tiếp');
+    expect(history).toHaveBeenCalledTimes(1);
+    await view.refresh({
+      ...packet,
+      audienceEpoch: packet.audienceEpoch + 1,
+      message: { ...packet.message, id: id(2), text: 'Sai phạm vi' },
+    });
+    expect(view.container.textContent).not.toContain('Sai phạm vi');
+  } finally {
+    await view.close();
+  }
+});
+
+it('retries a lost ACK with the original payload after another draft has been sent', async () => {
+  const sent: { text: string; clientMessageId: string }[] = [];
+  const userId = id(2001);
+  const view = await mount(
+    (event, input) => {
+      if (event !== 'meeting.chat.send') return { messages: [], nextBefore: null };
+      const payload = input as { text: string; clientMessageId: string };
+      sent.push(payload);
+      if (sent.length === 1) throw new Error('ACK lost after commit');
+      return {
+        message: {
+          id: id(sent.length),
+          senderId: userId,
+          text: payload.text,
+          clientMessageId: payload.clientMessageId,
+          createdAt: new Date().toISOString(),
+        },
+      };
+    },
+    { viewerUserId: userId },
+  );
+  const submit = async (value: string) => {
+    await act(async () => {
+      const field = view.container.querySelector('textarea')!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+        field,
+        value,
+      );
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () =>
+      view.container
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
+    );
+  };
+  try {
+    await submit('Tin đầu');
+    await submit('Bản nháp khác');
+    expect(view.container.textContent).toContain('Chưa xác định kết quả gửi.');
+    await view.click('Thử gửi lại tin chờ');
+    expect(sent[2]).toEqual(sent[0]);
+    expect(sent[1]?.clientMessageId).not.toBe(sent[0]?.clientMessageId);
+    expect(view.container.querySelectorAll('.meeting-chat-message')).toHaveLength(2);
+    expect(view.container.textContent).not.toContain('Chưa xác định kết quả gửi.');
+  } finally {
+    await view.close();
+  }
+});
+
+it('retains an event arriving while the initial history snapshot is still pending', async () => {
+  let finish!: (value: unknown) => void;
+  const view = await mount(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  try {
+    await view.refresh({
+      sessionId: roomProjection.sessionId,
+      epoch: roomProjection.epoch,
+      callGeneration: roomProjection.viewer.callGeneration,
+      audienceEpoch: roomProjection.viewer.audienceEpoch,
+      scope: roomProjection.viewer.scope,
+      destination: 'EVERYONE',
+      message: {
+        id: id(1),
+        senderId: id(500),
+        text: 'Trong lúc mở chat',
+        createdAt: new Date().toISOString(),
+      },
+    });
+    await act(async () => finish({ messages: [], nextBefore: null }));
+    expect(view.container.textContent).toContain('Trong lúc mở chat');
+    expect(view.container.querySelectorAll('.meeting-chat-message')).toHaveLength(1);
+  } finally {
+    await view.close();
+  }
+});
+
+it('distinguishes failed initial history from an empty conversation and allows explicit retry', async () => {
+  let unavailable = true;
+  const view = await mount(() => {
+    if (unavailable) throw new Error('Temporary network failure');
+    return { messages: [], nextBefore: null };
+  });
+  try {
+    expect(view.container.textContent).toContain('Chưa tải được lịch sử chat.');
+    expect(view.container.textContent).not.toContain('Chưa có tin nhắn.');
+    unavailable = false;
+    await view.click('Thử tải chat');
+    expect(view.container.textContent).toContain('Chưa có tin nhắn.');
+    expect(view.container.textContent).not.toContain('Chưa tải được lịch sử chat.');
   } finally {
     await view.close();
   }

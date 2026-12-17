@@ -29,3 +29,30 @@ Upload và download dùng các đường `uploads` và `files/:fileId/content` c
 Ảnh JPEG, PNG hoặc WebP giữ cùng ngưỡng byte, pixel và quota của adapter upload. Gửi một ảnh bằng `imageId` từ receipt STAGED, có thể gửi kèm text hoặc để text rỗng. Tin và binding READY ghi cùng transaction. Đọc ảnh kiểm conversation ở scope hiện tại hoặc cặp HOST_PRIVATE và kiểm binding message. Stream được đăng ký để thu theo scope, phiên hoặc quyền. Khi runtime đổi quyền, client hủy việc đọc và bỏ blob URL của phạm vi cũ.
 
 Ca kiểm local dùng MongoDB, Socket.IO, multipart thật và adapter byte trong RAM. Nghiệm thu kho R2 private, proxy HTTPS và luồng hai browser vẫn cần môi trường test tích hợp.
+
+## Receipt v2 và consumer CHAT-01/02
+
+Web mới gửi `receiptVersion: 2` trong history/inbox/send và khai báo
+`meetingChatReceipts: 2` trong handshake. ACK send/history v2 trả thêm
+`message.clientMessageId` từ bản ghi đã lưu; event chỉ thêm trường đó cho socket
+có capability. Client cũ tiếp tục nhận message không có trường mới. Schema client
+mới đọc được cả hai dạng. Không đổi idempotency, ACL, index hoặc trạng thái commit.
+
+Consumer gộp pending/ACK/history bằng người gửi + clientMessageId, giữ nguyên
+payload và đích gửi khi retry. Event được kiểm session/epoch/generation/audience/
+scope trước merge. Everyone cập nhật trực tiếp; Host inbox tiếp tục đối soát để
+xác định đúng cặp và quyền trả lời. Lượt history đầu giữ buffer event hữu hạn để
+không ghi đè tin đến trong lúc đọc. Polling dự phòng 4 giây vẫn được giữ khi panel
+mở; gửi có ưu tiên trước lượt poll kế tiếp và tối đa một lệnh chat/socket.
+
+Outbox cuộc họp giữ tối đa 8 tin trong RAM, không persist qua đóng panel/logout.
+Ảnh tải bằng endpoint có xác thực, gần viewport; cùng file/API dùng chung lượt
+đọc, tuần tự với ảnh khác, giới hạn giữ 20 MiB byte ảnh nén/API. Đổi scope/mất
+quyền/ẩn viewport nhả reference, hủy lượt không còn consumer và thu blob URL.
+Giới hạn này không phải phép đo tổng RAM decoded hoặc capacity server. Video,
+SVG và HTML không được render bằng đường ảnh inline. File thường giữ nút tải.
+
+Khi rollout, cập nhật server hỗ trợ receipt v2 trước rồi mới cập nhật web. Web mới
+gửi trường v2 vào request strict; server cũ chưa hỗ trợ có thể từ chối request.
+Tương thích legacy ở đây là server mới phục vụ được web cũ và schema web mới đọc
+được message cũ, không phải cam kết web mới chạy với mọi server cũ.

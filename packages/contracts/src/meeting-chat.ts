@@ -10,6 +10,7 @@ import { mainBoardContextSchema } from './main-board.js';
 
 export const meetingChatContextSchema = liveContextRequestSchema.omit({ auth: true }).extend({
   requestId: requestIdSchema,
+  receiptVersion: z.literal(2).optional(),
   expectedPolicyRevision: z.number().int().nonnegative(),
   audienceEpoch: z.number().int().nonnegative(),
   scope: sessionScopeRefSchema,
@@ -29,6 +30,7 @@ export const meetingChatImageSchema = z.strictObject({
 });
 
 export const meetingChatMessageSchema = z.strictObject({
+  clientMessageId: z.uuid().optional(),
   id: workspaceDocumentIdSchema,
   senderId: workspaceDocumentIdSchema,
   text: z.union([textMessageSendBodySchema.shape.text, z.literal('')]),
@@ -105,3 +107,16 @@ export const meetingChatHistoryAckSchema = commandAckSchema(
 );
 
 export type MeetingChatHistoryInput = z.infer<typeof meetingChatHistoryInputSchema>;
+
+// Payload already projected to the recipient by the server; clients still fence
+// it against the active call and selected audience before updating the view.
+export const meetingChatEventSchema = z.object({
+  sessionId: workspaceDocumentIdSchema,
+  epoch: z.uuid(),
+  callGeneration: z.number().int().nonnegative(),
+  audienceEpoch: z.number().int().nonnegative(),
+  scope: sessionScopeRefSchema,
+  recipientUserId: workspaceDocumentIdSchema.optional(),
+  destination: z.enum(['EVERYONE', 'HOST']),
+  message: meetingChatMessageSchema,
+});

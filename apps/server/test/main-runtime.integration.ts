@@ -100,10 +100,10 @@ async function ticket(f: Fixture, account = f.host, channelId = f.channel.id) {
     .set('X-CSRF-Token', account.data.csrfToken)
     .send({ requestId: randomUUID() });
 }
-async function enter(f: Fixture, account = f.host) {
+async function enter(f: Fixture, account = f.host, capabilities: { meetingChatReceipts?: 2 } = {}) {
   const response = await ticket(f, account);
   expect(response.status).toBe(200);
-  const socket = await f.connect(account);
+  const socket = await f.connect(account, capabilities);
   const requestId = randomUUID();
   const snapshots: unknown[] = [];
   socket.once('session.snapshot', (value: unknown) => snapshots.push(value));
@@ -1133,7 +1133,7 @@ it('sends Everyone text once and delivers Host text only to the chosen host', as
   const sender = await enter(f, account);
   const other = await f.signUp();
   await f.member(other);
-  const peer = await enter(f, other);
+  const peer = await enter(f, other, { meetingChatReceipts: 2 });
   const db = database.connection.db!;
   await db.collection('conversations').createIndex(meetingHistoryScopeIndex.key, {
     name: meetingHistoryScopeIndex.name,
@@ -1162,6 +1162,10 @@ it('sends Everyone text once and delivers Host text only to the chosen host', as
   const first = await send();
   expect(first).toMatchObject({ data: { message: { text: input.text } } });
   if (!('data' in first)) throw new Error('Expected sent message');
+  expect(first.data.message).not.toHaveProperty('clientMessageId');
+  expect(await send({ receiptVersion: 2 })).toMatchObject({
+    data: { message: { ...first.data.message, clientMessageId: input.clientMessageId } },
+  });
   await vi.waitFor(() => {
     expect(hostEvents).toHaveBeenCalledTimes(1);
     expect(peerEvents).toHaveBeenCalledTimes(1);
@@ -1196,6 +1200,20 @@ it('sends Everyone text once and delivers Host text only to the chosen host', as
     expectedPolicyRevision: peer.snapshot.policyRevision,
   });
   expect(history.data?.messages).toEqual([first.data?.message]);
+  const receiptHistory = await peer.socket.timeout(5000).emitWithAck('meeting.chat.history', {
+    ...peer.context,
+    requestId: randomUUID(),
+    scope: { type: 'MAIN' },
+    receiptVersion: 2,
+    audienceEpoch: peer.snapshot.audienceEpoch,
+    expectedPolicyRevision: peer.snapshot.policyRevision,
+  });
+  expect(receiptHistory.data.messages).toEqual([
+    { ...first.data.message, clientMessageId: input.clientMessageId },
+  ]);
+  expect(hostEvents.mock.calls[0]?.[0].message).not.toHaveProperty('clientMessageId');
+  expect(peerEvents.mock.calls[0]?.[0].message.clientMessageId).toBe(input.clientMessageId);
+
   expect(await send({ audienceEpoch: input.audienceEpoch + 1 })).toMatchObject({
     error: { code: 'CONFLICT' },
   });

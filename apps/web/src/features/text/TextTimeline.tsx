@@ -13,6 +13,7 @@ import {
   type OutgoingText,
 } from './text-intent';
 import type { createTextAttachmentApi } from './text-attachment-api';
+import { ChatImage, ChatDraftImage } from './ChatImage';
 import { TextAttachmentDownload } from './TextAttachmentDownload';
 import { useTextAttachments } from './useTextAttachments';
 import { createTextFixture, type FixtureSendMode, type TextPort } from './text-fixture';
@@ -181,6 +182,7 @@ export function TextTimeline({
               : [
                   {
                     payload: row.payload,
+                    createdAt: row.createdAt,
                     status: next,
                     ...(row.attachmentNames && { attachmentNames: row.attachmentNames }),
                     ...(error && { error }),
@@ -333,7 +335,36 @@ export function TextTimeline({
               </div>
             )}
             <ol className="text-message-list" aria-label="Lịch sử tin nhắn">
-              {displayed.map((message) => {
+              {[
+                ...displayed,
+                ...outbox
+                  .filter(
+                    (intent) =>
+                      !displayed.some(
+                        (message) =>
+                          message.senderId === senderId &&
+                          matchesTextIntent(message, intent.payload),
+                      ),
+                  )
+                  .map((intent) => ({
+                    channelId: '',
+                    conversationId: '',
+                    id: intent.payload.clientMessageId,
+                    clientMessageId: intent.payload.clientMessageId,
+                    senderId,
+                    senderDisplayName: displayName,
+                    text: intent.payload.text,
+                    createdAt: intent.createdAt ?? new Date().toISOString(),
+                    rootMessageId: rootMessageId ?? null,
+                    attachments: undefined,
+                    replyCount: 0,
+                  })),
+              ].map((message) => {
+                const intent = outbox.find(
+                  (row) =>
+                    row.payload.clientMessageId === message.clientMessageId &&
+                    message.senderId === senderId,
+                );
                 const authorName =
                   message.senderDisplayName ??
                   (message.senderId === senderId
@@ -343,7 +374,7 @@ export function TextTimeline({
                       : 'Linh · Fixture');
                 return (
                   <li
-                    key={message.id}
+                    key={`${message.senderId}:${message.clientMessageId}`}
                     className="text-message"
                     id={visible ? `workspace-message-${message.id}` : undefined}
                     tabIndex={-1}
@@ -363,6 +394,15 @@ export function TextTimeline({
                         <ul className="text-attachment-list" aria-label="Tệp đính kèm">
                           {message.attachments.map((file) => (
                             <li key={file.fileId}>
+                              {attachmentApi && file.mimeType.startsWith('image/') && (
+                                <ChatImage
+                                  api={attachmentApi}
+                                  fileId={file.fileId}
+                                  name={file.originalName}
+                                  byteSize={file.byteSize}
+                                  enabled={visible && connected && state === 'ready'}
+                                />
+                              )}
                               {file.originalName}{' '}
                               <small>
                                 · {Math.ceil(file.byteSize / 1024).toLocaleString('vi-VN')} KB
@@ -379,7 +419,71 @@ export function TextTimeline({
                           ))}
                         </ul>
                       )}
-                      {!direct &&
+                      {intent && (
+                        <>
+                          {intent.attachmentNames?.map((name) => (
+                            <span key={name}>{name}</span>
+                          ))}
+                          <div
+                            className="text-send-state"
+                            data-sending={intent.status === 'sending'}
+                            role="status"
+                          >
+                            {intent.status === 'sending' ? (
+                              <>
+                                <span className="text-sending-dot" aria-hidden="true" />
+                                <span>Đang gửi</span>
+                              </>
+                            ) : (
+                              <>
+                                <span>{intent.error ?? 'Chưa nhận được xác nhận gửi.'}</span>
+                                <button disabled={!connected} onClick={() => void send(intent)}>
+                                  Thử gửi lại
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    if (draft.length > 0 || attachments.entries.length > 0) {
+                                      setDraftNotice(
+                                        'Bạn đang có bản nháp. Hãy gửi hoặc xóa nháp trước khi soạn từ tin lỗi.',
+                                      );
+                                      input.current?.focus();
+                                      return;
+                                    }
+                                    setDraftNotice('');
+                                    setDraft(intent.payload.text);
+                                    setValidation('');
+                                    input.current?.focus();
+                                  }}
+                                >
+                                  Soạn tin mới từ nội dung này
+                                </button>
+                                {intent.attachmentNames && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      conversation.update(scope, (current) => ({
+                                        ...current,
+                                        outbox: current.outbox.filter(
+                                          (row) =>
+                                            row.payload.clientMessageId !==
+                                            intent.payload.clientMessageId,
+                                        ),
+                                      }))
+                                    }
+                                  >
+                                    Bỏ lượt gửi này
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </>
+                      )}
+                      {!intent && message.senderId === senderId && (
+                        <span className="chat-delivery-space" aria-hidden="true" />
+                      )}
+                      {!intent &&
+                        !direct &&
                         message.rootMessageId === null &&
                         onOpenThread &&
                         (message.replyCount ?? 0) > 0 && (
@@ -394,7 +498,7 @@ export function TextTimeline({
                           </button>
                         )}
                     </div>
-                    {!direct && message.rootMessageId === null && onOpenThread && (
+                    {!intent && !direct && message.rootMessageId === null && onOpenThread && (
                       <ThreadReplyAction
                         label={`Trả lời trong thread: ${message.text.slice(0, 80)}`}
                         onReply={(opener) => onOpenThread(message, opener)}
@@ -403,77 +507,6 @@ export function TextTimeline({
                   </li>
                 );
               })}
-              {outbox.map((intent) => (
-                <li key={intent.payload.clientMessageId} className="text-message">
-                  <span className="text-avatar" aria-hidden="true">
-                    {workspaceInitials(displayName)}
-                  </span>
-                  <div>
-                    <strong>{displayName}</strong>
-                    <p>{intent.payload.text}</p>
-                    {intent.attachmentNames && (
-                      <ul className="text-attachment-list" aria-label="Tệp đang gửi">
-                        {intent.attachmentNames.map((name, index) => (
-                          <li key={intent.payload.attachmentIds?.[index]}>{name}</li>
-                        ))}
-                      </ul>
-                    )}
-                    <div
-                      className="text-send-state"
-                      data-sending={intent.status === 'sending'}
-                      role="status"
-                    >
-                      {intent.status === 'sending' ? (
-                        <>
-                          <span className="text-sending-dot" aria-hidden="true" />
-                          <span>Đang gửi</span>
-                        </>
-                      ) : (
-                        <>
-                          <span>{intent.error ?? 'Chưa nhận được xác nhận gửi.'}</span>
-                          <button disabled={!connected} onClick={() => void send(intent)}>
-                            Thử gửi lại
-                          </button>
-                          <button
-                            onClick={() => {
-                              if (draft.length > 0 || attachments.entries.length > 0) {
-                                setDraftNotice(
-                                  'Bạn đang có bản nháp. Hãy gửi hoặc xóa nháp trước khi soạn từ tin lỗi.',
-                                );
-                                input.current?.focus();
-                                return;
-                              }
-                              setDraftNotice('');
-                              setDraft(intent.payload.text);
-                              setValidation('');
-                              input.current?.focus();
-                            }}
-                          >
-                            Soạn tin mới từ nội dung này
-                          </button>
-                          {intent.attachmentNames && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                conversation.update(scope, (current) => ({
-                                  ...current,
-                                  outbox: current.outbox.filter(
-                                    (row) =>
-                                      row.payload.clientMessageId !==
-                                      intent.payload.clientMessageId,
-                                  ),
-                                }))
-                              }
-                            >
-                              Bỏ lượt gửi này
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </li>
-              ))}
             </ol>
           </>
         )}
@@ -524,7 +557,10 @@ export function TextTimeline({
                 <ul className="text-attachment-list" aria-label="Tệp đã chọn">
                   {attachments.entries.map((entry) => (
                     <li key={entry.id}>
-                      <span>{entry.name}</span>{' '}
+                      <>
+                        {entry.file && <ChatDraftImage file={entry.file} />}
+                        <span>{entry.name}</span>
+                      </>{' '}
                       <small role="status">
                         {entry.state === 'staged'
                           ? 'Sẵn sàng gửi'

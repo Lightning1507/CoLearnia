@@ -618,3 +618,7 @@
   border-radius: 50%;
   opacity: 0.65;
 }
+.text-send-state[data-sending='true'] {
+  min-height: 16px;
+  line-height: 16px;
+}
