@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { authApi } from '../../auth/session';
+import { describeBoardFreezeFailure } from './boardFrameFailure';
 import { createBoardFrameApi } from './boardFrameApi';
 import type { FrameRequest } from './boardFrameApi';
 
@@ -31,6 +33,7 @@ const api = createBoardFrameApi('/api/v1', () => 'socket');
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it('recovers a busy FRAME read using the same context without retrying a write', async () => {
@@ -52,9 +55,9 @@ it('recovers a busy FRAME read using the same context without retrying a write',
 it.each([403, 409])('does not retry FRAME permission/context denial %s', async (status) => {
   const fetch = vi.fn().mockResolvedValue(new Response('', { status }));
   vi.stubGlobal('fetch', fetch);
-  await expect(api.download('a'.repeat(24), request, new AbortController().signal)).rejects.toThrow(
-    'FRAME_DOWNLOAD_FAILED',
-  );
+  await expect(
+    api.download('a'.repeat(24), request, new AbortController().signal),
+  ).rejects.toMatchObject({ code: 'HTTP_ERROR', status });
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -80,8 +83,79 @@ it('bounds repeated FRAME dependency failures', async () => {
   vi.stubGlobal('fetch', fetch);
   const rejected = expect(
     api.download('a'.repeat(24), request, new AbortController().signal),
-  ).rejects.toThrow('FRAME_DOWNLOAD_FAILED');
+  ).rejects.toMatchObject({ code: 'HTTP_ERROR', status: 503 });
   await vi.advanceTimersByTimeAsync(750);
   await rejected;
   expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it.each([
+  [{ fileId: 'invalid', limits: {} }, 'INVALID_FILE_ID'],
+  [{ fileId: 'a'.repeat(24), limits: {} }, 'INVALID_FRAME_LIMITS'],
+])('identifies invalid HTTP 200 prepare payloads', async (data, code) => {
+  vi.spyOn(authApi, 'csrf').mockResolvedValue('test-csrf');
+  const requestId = crypto.randomUUID();
+  const fetch = vi.fn().mockResolvedValue(Response.json({ data, requestId }));
+  vi.stubGlobal('fetch', fetch);
+  const now = new Date().toISOString();
+  await expect(
+    api.prepare(
+      {
+        ...request,
+        intent: {
+          context: request.payload.board,
+          owner: {
+            participantId: '2'.repeat(24),
+            callGeneration: 1,
+            audienceEpoch: 1,
+            policyRevision: 1,
+          },
+          intentId: crypto.randomUUID(),
+          operationId: crypto.randomUUID(),
+          state: 'RESERVED',
+          createdAt: now,
+          expiresAt: now,
+        },
+      },
+      new AbortController().signal,
+    ),
+  ).rejects.toMatchObject({ code, status: 200, requestId });
+});
+
+it('preserves the upload response code and safe request ID without exposing the server message', async () => {
+  vi.spyOn(authApi, 'csrf').mockResolvedValue('test-csrf');
+  const requestId = crypto.randomUUID();
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(
+      Response.json(
+        {
+          error: { code: 'CONFLICT', message: 'private server detail' },
+          requestId,
+        },
+        { status: 409 },
+      ),
+    ),
+  );
+  const result = await api
+    .upload(
+      'a'.repeat(24),
+      request,
+      new Blob(['png'], { type: 'image/png' }),
+      new AbortController().signal,
+    )
+    .catch((error) => error);
+  expect(describeBoardFreezeFailure('upload', result)).toBe(
+    `Tải ảnh lên thất bại [CONFLICT · HTTP 409 · ${requestId}].`,
+  );
+});
+
+it('recognizes a CSRF failure before issuing the upload request', async () => {
+  vi.spyOn(authApi, 'csrf').mockRejectedValue(new DOMException('private detail', 'TimeoutError'));
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  await expect(
+    api.upload('a'.repeat(24), request, new Blob(['png']), new AbortController().signal),
+  ).rejects.toMatchObject({ code: 'CSRF_TIMEOUT' });
+  expect(fetch).not.toHaveBeenCalled();
 });

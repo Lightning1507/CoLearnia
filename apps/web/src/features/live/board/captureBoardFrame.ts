@@ -14,6 +14,8 @@ type CaptureErrorCode =
   | 'VIDEO_NOT_READY'
   | 'SOURCE_CHANGED'
   | 'FRAME_TOO_LARGE'
+  | 'ENCODE_TIMEOUT'
+  | 'CAPTURE_SECURITY'
   | 'ENCODE_FAILED';
 
 export class BoardFrameCaptureError extends Error {
@@ -24,6 +26,12 @@ export class BoardFrameCaptureError extends Error {
 }
 
 const active = new WeakSet<HTMLVideoElement>();
+function encodingFailure(error: unknown): CaptureErrorCode {
+  return error instanceof DOMException && error.name === 'SecurityError'
+    ? 'CAPTURE_SECURITY'
+    : 'ENCODE_FAILED';
+}
+
 function fail(code: CaptureErrorCode): never {
   throw new BoardFrameCaptureError(code);
 }
@@ -101,7 +109,7 @@ export async function captureBoardFrame({
     async function encode(bitmap: HTMLCanvasElement): Promise<Blob> {
       check();
       const remaining = Math.ceil(deadline - performance.now());
-      if (remaining <= 0) fail('ENCODE_FAILED');
+      if (remaining <= 0) fail('ENCODE_TIMEOUT');
       const blob = await new Promise<Blob>((resolve, reject) => {
         let settled = false;
         const finish = (result: Blob | BoardFrameCaptureError) => {
@@ -114,7 +122,7 @@ export async function captureBoardFrame({
         };
         const cancel = () => finish(new BoardFrameCaptureError('CAPTURE_CANCELLED'));
         const timer = setTimeout(
-          () => finish(new BoardFrameCaptureError('ENCODE_FAILED')),
+          () => finish(new BoardFrameCaptureError('ENCODE_TIMEOUT')),
           remaining,
         );
         signal.addEventListener('abort', cancel, { once: true });
@@ -127,13 +135,13 @@ export async function captureBoardFrame({
             (result) => finish(result ?? new BoardFrameCaptureError('ENCODE_FAILED')),
             mimeType,
           );
-        } catch {
-          finish(new BoardFrameCaptureError('ENCODE_FAILED'));
+        } catch (error) {
+          finish(new BoardFrameCaptureError(encodingFailure(error)));
         }
       });
       check();
-      if (performance.now() >= deadline || blob.size === 0 || blob.type !== mimeType)
-        fail('ENCODE_FAILED');
+      if (performance.now() >= deadline) fail('ENCODE_TIMEOUT');
+      if (blob.size === 0 || blob.type !== mimeType) fail('ENCODE_FAILED');
       return blob;
     }
 
@@ -163,7 +171,7 @@ export async function captureBoardFrame({
   } catch (error) {
     if (error instanceof BoardFrameCaptureError) throw error;
     // Do not surface browser exceptions containing private media details.
-    throw new BoardFrameCaptureError('ENCODE_FAILED');
+    throw new BoardFrameCaptureError(encodingFailure(error));
   } finally {
     if (canvas) {
       canvas.width = 0;

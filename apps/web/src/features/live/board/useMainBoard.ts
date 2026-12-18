@@ -5,6 +5,7 @@ import {
   boardIntentAckSchema,
   sameSessionScope,
   boardFrameContextSchema,
+  commonErrorCodeSchema,
   mainBoardLimits,
 } from '@colearnia/contracts';
 import type {
@@ -20,6 +21,8 @@ import { boardTime, observeBoardTime } from './boardClock';
 import type { BoardClock } from './boardClock';
 import type { BoardFrameApi, FrameRequest } from './boardFrameApi';
 import type { BoardFrameCaptureLimits } from './captureBoardFrame';
+import { BoardFrameFailure, describeBoardFreezeFailure } from './boardFrameFailure';
+import type { BoardFreezeStep } from './boardFrameFailure';
 
 export type MainBoardTransport = {
   frames?: BoardFrameApi;
@@ -33,7 +36,7 @@ type Preview = Extract<MainBoardDelivery['board'], { kind: 'PREVIEW' }>;
 type Brush = Pick<MainBoardStroke, 'color' | 'width' | 'points'>;
 type State = {
   frameUrl?: string | undefined;
-  frameError?: boolean;
+  frameError?: string | undefined;
   clock?: BoardClock | undefined;
   bindingKey?: string;
   snapshot?: Snapshot | undefined;
@@ -169,7 +172,7 @@ export function useMainBoard(
       frameLoad?.abort();
       if (frameUrl) URL.revokeObjectURL(frameUrl);
       frameUrl = undefined;
-      apply({ frameUrl: undefined, frameError: false });
+      apply({ frameUrl: undefined, frameError: undefined });
       const frame = view.snapshot?.frame;
       if (!frame || !transport.frames) return;
       const loading = new AbortController();
@@ -188,8 +191,9 @@ export function useMainBoard(
           return;
         frameUrl = URL.createObjectURL(blob);
         apply({ frameUrl });
-      } catch {
-        if (!signal.aborted && !loading.signal.aborted) apply({ frameError: true });
+      } catch (error) {
+        if (!signal.aborted && !loading.signal.aborted)
+          apply({ frameError: describeBoardFreezeFailure('download', error) });
       }
     }
     function scheduleIntentExpiry() {
@@ -503,10 +507,10 @@ export function useMainBoard(
     }
     async function freeze(kind: 'BEGIN' | 'CANCEL') {
       const snapshot = view.snapshot;
-      const request = transport.requestFreeze;
+      const requestIntent = transport.requestFreeze;
       if (
         !canDraw ||
-        !request ||
+        !requestIntent ||
         (kind === 'BEGIN' && (!transport.frames || !captureFrame.current || !liveSource.current)) ||
         !snapshot ||
         scope.type !== 'GROUP' ||
@@ -526,110 +530,111 @@ export function useMainBoard(
       const originalSource = () => matchesSource(liveSource.current, expectedSource);
       const currentPolicy = () =>
         !signal.aborted && revision.current === command.expectedPolicyRevision;
+      let step: BoardFreezeStep = kind === 'BEGIN' ? 'reserve' : 'cancel';
       apply({ busy: true, status: undefined });
       try {
         await snapshotTask;
         await previewTask;
         signal.throwIfAborted();
         if (!currentPolicy() || (kind === 'BEGIN' && !originalSource())) return;
-        const ack = boardIntentAckSchema.parse(await request(command, signal));
+        const parsed = boardIntentAckSchema.safeParse(await requestIntent(command, signal));
         if (!currentPolicy() || (kind === 'BEGIN' && !originalSource())) return;
-
-        if (ack.requestId !== command.requestId || 'error' in ack) {
-          if (
-            ack.requestId === command.requestId &&
-            'error' in ack &&
-            (ack.error.code === 'FORBIDDEN' || ack.error.code === 'DEPENDENCY_UNAVAILABLE')
-          )
-            throw new Error(ack.error.code);
-          apply({
-            status:
-              kind === 'BEGIN'
-                ? 'Chưa giữ được chỗ tạm dừng hình. Đang đồng bộ lại.'
-                : 'Chưa xác nhận đã hủy giữ chỗ. Đang đồng bộ lại.',
-          });
-          return;
-        } else
-          apply({
-            status:
-              ack.data.kind === 'BEGIN'
-                ? 'Đã giữ chỗ; hình vẫn đang trực tiếp.'
-                : 'Đã hủy giữ chỗ.',
-          });
-        if (
-          'data' in ack &&
-          ack.data.kind === 'BEGIN' &&
-          transport.frames &&
-          captureFrame.current
-        ) {
-          const intent = ack.data.intent;
-          await readSnapshot();
-          if (view.snapshot?.intent?.intentId !== intent.intentId) throw new Error('CONFLICT');
-          const request = frameRequest();
-          const baseVersion = view.snapshot.version;
-          const current = () =>
-            currentPolicy() &&
-            originalSource() &&
-            view.snapshot?.context.boardId === snapshot.context.boardId &&
-            view.snapshot?.intent?.intentId === intent.intentId &&
-            view.snapshot.version === baseVersion;
-          if (!current()) throw new Error('SOURCE_CHANGED');
-          apply({ status: 'Đang chụp hình của nhóm…' });
-          const prepared = await transport.frames.prepare({ ...request, intent }, signal);
-          if (!current()) throw new Error('SOURCE_CHANGED');
-          const captured = await captureFrame.current(
-            { ...prepared.limits, mimeType: 'image/png', encodeTimeoutMs: 5000 },
-            signal,
-            current,
-          );
-          if (!current()) throw new Error('CONFLICT');
-          apply({ status: 'Đang tải frame riêng tư…' });
-          await transport.frames.upload(prepared.fileId, request, captured.blob, signal);
-          if (!current()) throw new Error('CONFLICT');
-          apply({ status: 'Đang xác nhận tạm dừng hình…' });
-          const event = await transport.frames.commit(
-            {
-              ...request,
-              requestId: crypto.randomUUID(),
-              fileId: prepared.fileId,
-              intentId: intent.intentId,
-              baseVersion,
-            },
-            signal,
-          );
-          signal.throwIfAborted();
-          if (
-            revision.current !== command.expectedPolicyRevision ||
-            event.kind !== 'FRAME' ||
-            event.frame?.fileId !== prepared.fileId ||
-            !belongs(event.context)
-          )
-            throw new Error('CONFLICT');
-          receive({
-            callGeneration,
-            audienceEpoch,
-            policyRevision: command.expectedPolicyRevision,
-            board: event,
-          });
-          if (view.snapshot?.frame?.fileId === prepared.fileId) apply({ status: undefined });
+        if (!parsed.success) throw new BoardFrameFailure('INVALID_INTENT_ACK');
+        const ack = parsed.data;
+        if (ack.requestId !== command.requestId) throw new BoardFrameFailure('INTENT_ACK_MISMATCH');
+        if ('error' in ack) {
+          const code = commonErrorCodeSchema.safeParse(ack.error.code);
+          throw new BoardFrameFailure(code.success ? code.data : 'INTENT_REJECTED');
         }
+        if (ack.data.kind !== kind) throw new BoardFrameFailure('INTENT_ACK_MISMATCH');
+        if (ack.data.kind === 'CANCEL') {
+          apply({ status: 'Đã hủy giữ chỗ.' });
+          return;
+        }
+        const frames = transport.frames;
+        if (!frames || !captureFrame.current) throw new BoardFrameFailure('DEPENDENCY_UNAVAILABLE');
+        const intent = ack.data.intent;
+        const expired = () =>
+          Boolean(view.clock && Date.parse(intent.expiresAt) <= boardTime(view.clock));
+        step = 'sync';
+        apply({ status: 'Đã giữ chỗ; hình vẫn đang trực tiếp.' });
+        if (!(await readSnapshot())) throw new BoardFrameFailure('SNAPSHOT_UNAVAILABLE');
+        if (view.snapshot?.intent?.intentId !== intent.intentId)
+          throw new BoardFrameFailure(expired() ? 'INTENT_EXPIRED' : 'INTENT_NOT_CURRENT');
+        const request = frameRequest();
+        const baseVersion = view.snapshot.version;
+        const contextFailure = () => {
+          if (!currentPolicy() || !originalSource()) return 'SOURCE_CHANGED';
+          if (expired()) return 'INTENT_EXPIRED';
+          if (view.snapshot?.intent?.intentId !== intent.intentId) return 'INTENT_NOT_CURRENT';
+          if (
+            view.snapshot.context.boardId !== snapshot.context.boardId ||
+            view.snapshot.version !== baseVersion
+          )
+            return 'BOARD_CHANGED';
+        };
+        const assertCurrent = () => {
+          signal.throwIfAborted();
+          const failure = contextFailure();
+          if (failure) throw new BoardFrameFailure(failure);
+        };
+        assertCurrent();
+        step = 'prepare';
+        apply({ status: 'Đang chuẩn bị lưu hình của nhóm…' });
+        const prepared = await frames.prepare({ ...request, intent }, signal);
+        step = 'capture';
+        assertCurrent();
+        const capture = captureFrame.current;
+        if (!capture) throw new BoardFrameFailure('CAPTURE_UNAVAILABLE');
+        apply({ status: 'Đang chụp hình của nhóm…' });
+        let captureFence: string | undefined;
+        const captured = await capture(
+          { ...prepared.limits, mimeType: 'image/png', encodeTimeoutMs: 5000 },
+          signal,
+          () => {
+            captureFence = contextFailure();
+            return !captureFence;
+          },
+        ).catch((error: unknown) => {
+          if (captureFence) throw new BoardFrameFailure(captureFence);
+          throw error;
+        });
+        step = 'preUpload';
+        assertCurrent();
+        step = 'upload';
+        apply({ status: 'Đang tải frame riêng tư…' });
+        await frames.upload(prepared.fileId, request, captured.blob, signal);
+        step = 'commit';
+        assertCurrent();
+        apply({ status: 'Đang xác nhận tạm dừng hình…' });
+        const event = await frames.commit(
+          {
+            ...request,
+            requestId: crypto.randomUUID(),
+            fileId: prepared.fileId,
+            intentId: intent.intentId,
+            baseVersion,
+          },
+          signal,
+        );
+        signal.throwIfAborted();
+        if (
+          revision.current !== command.expectedPolicyRevision ||
+          event.kind !== 'FRAME' ||
+          event.frame?.fileId !== prepared.fileId ||
+          !belongs(event.context)
+        )
+          throw new BoardFrameFailure('FRAME_COMMIT_MISMATCH');
+        receive({
+          callGeneration,
+          audienceEpoch,
+          policyRevision: command.expectedPolicyRevision,
+          board: event,
+        });
+        if (view.snapshot?.frame?.fileId === prepared.fileId) apply({ status: undefined });
       } catch (error) {
         if (currentPolicy() && (kind === 'CANCEL' || originalSource())) {
-          const code = error instanceof Error ? error.message : '';
-          apply({
-            status:
-              code === 'SOURCE_CHANGED' || code === 'VIDEO_NOT_READY'
-                ? 'Nguồn chia sẻ thay đổi hoặc chưa có hình để chụp.'
-                : code === 'FRAME_UPLOAD_FAILED'
-                  ? 'Tải hình thất bại. Có thể hủy giữ chỗ hoặc chờ yêu cầu hết hạn.'
-                  : code === 'FRAME_TOO_LARGE'
-                    ? 'Ảnh tạm dừng vượt giới hạn dung lượng. Hãy thử chia sẻ cửa sổ nhỏ hơn.'
-                    : code === 'DEPENDENCY_UNAVAILABLE'
-                      ? 'Dịch vụ lưu hình nhóm chưa sẵn sàng.'
-                      : code === 'FORBIDDEN'
-                        ? 'Bạn chưa có quyền thay đổi hình trong phạm vi này.'
-                        : 'Chưa xác định kết quả tạm dừng hình. Đang đồng bộ lại.',
-          });
+          apply({ status: describeBoardFreezeFailure(step, error) });
         }
       } finally {
         if (!signal.aborted) {
@@ -671,20 +676,20 @@ export function useMainBoard(
               !('resumed' in result) ||
               result.resumed !== true
             )
-              throw new Error('INVALID_FRAME_RESPONSE');
+              throw new BoardFrameFailure('INVALID_FRAME_RESPONSE');
             if (view.snapshot?.frame?.frameId === frame.frameId) {
               apply({ snapshot: undefined, pendingStroke: undefined, preview: undefined });
               void loadFrame();
             }
             apply({ status: undefined });
           })
-          .catch(() => {
+          .catch((error: unknown) => {
             if (
               !signal.aborted &&
               revision.current === request.expectedPolicyRevision &&
               view.snapshot?.frame?.frameId === frame.frameId
             )
-              apply({ status: 'Chưa xác định kết quả. Đang đồng bộ lại.' });
+              apply({ status: describeBoardFreezeFailure('resume', error) });
           })
           .finally(() => {
             if (!signal.aborted) {

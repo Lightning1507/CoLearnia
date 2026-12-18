@@ -7,7 +7,7 @@ const noSubscription = () => () => {};
 
 function describe(state: BoardPanelState) {
   if (state.frozen) {
-    if (state.frameError) return 'Không tải được hình của nhóm.';
+    if (state.frameError) return state.frameError;
     return state.loadingFrame
       ? 'Đang tải hình đã tạm dừng…'
       : 'Hình đã tạm dừng · Âm thanh trực tiếp.';

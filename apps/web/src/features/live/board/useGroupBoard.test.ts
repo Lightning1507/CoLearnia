@@ -2,6 +2,7 @@
 import { act, createElement, StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
+import { boardFrameContextSchema } from '@colearnia/contracts';
 import type { MainBoardAck, MainBoardContext, SessionProjection } from '@colearnia/contracts';
 import { useMainBoard } from './useMainBoard';
 import type { MainBoardTransport } from './useMainBoard';
@@ -457,6 +458,111 @@ it('keeps a repair request for a replacement board received during an older snap
     expect(container.textContent).toBe(next.boardId);
     await act(async () => vi.advanceTimersByTimeAsync(5000));
     expect(reads).toBe(3);
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([
+  ['prepare', 'Chuẩn bị lưu ảnh thất bại [INVALID_FRAME_LIMITS · HTTP 200]'],
+  ['capture', 'Chụp và mã hóa PNG thất bại [ENCODE_TIMEOUT]'],
+  ['preUpload', 'Kiểm tra trước upload thất bại [INTENT_EXPIRED]'],
+  ['upload', 'Tải ảnh lên thất bại [CONFLICT · HTTP 409]'],
+  ['commit', 'Xác nhận tạm dừng thất bại [REQUEST_TIMEOUT]'],
+] as const)('reports the failing freeze step %s on the board', async (step, expected) => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.useFakeTimers();
+  const { BoardFrameFailure } = await import('./boardFrameFailure');
+  const { BoardFrameCaptureError } = await import('./captureBoardFrame');
+  const board = boardFrameContextSchema.parse(context);
+  const intent = {
+    context: board,
+    owner: { participantId, callGeneration: 1, audienceEpoch: 1, policyRevision: 1 },
+    intentId: crypto.randomUUID(),
+    operationId: crypto.randomUUID(),
+    state: 'RESERVED' as const,
+    createdAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 5000).toISOString(),
+  };
+  const fileId = '3'.repeat(24);
+  const frame = {
+    fileId,
+    frameId: crypto.randomUUID(),
+    intentId: intent.intentId,
+    ownerParticipantId: participantId,
+    width: 1728,
+    height: 1080,
+    mimeType: 'image/png' as const,
+  };
+  let reserved = false;
+  const upload = vi.fn(async () => {
+    if (step === 'upload') throw new BoardFrameFailure('CONFLICT', 409);
+    return frame;
+  });
+  const transport: MainBoardTransport = {
+    subscribeBoard: () => () => {},
+    async requestBoard(input): Promise<MainBoardAck> {
+      return {
+        requestId: input.requestId,
+        data: {
+          kind: 'SNAPSHOT',
+          context: board,
+          sequence: 0,
+          version: 0,
+          strokes: [],
+          intent: reserved ? intent : null,
+          serverTime: new Date().toISOString(),
+        },
+      };
+    },
+    async requestFreeze(input) {
+      reserved = true;
+      return { requestId: input.requestId, data: { kind: 'BEGIN', intent } };
+    },
+    frames: {
+      async prepare() {
+        if (step === 'prepare') throw new BoardFrameFailure('INVALID_FRAME_LIMITS', 200);
+        return {
+          fileId,
+          limits: {
+            maxWidth: 1920,
+            maxHeight: 1080,
+            maxPixels: 2073600,
+            maxBytes: 4194304,
+            workspaceBytes: 20000000,
+            processInFlight: 2,
+          },
+        };
+      },
+      upload,
+      async commit() {
+        throw new BoardFrameFailure('REQUEST_TIMEOUT');
+      },
+      download: vi.fn(),
+      resume: vi.fn(),
+    },
+  };
+  async function capture() {
+    if (step === 'capture') throw new BoardFrameCaptureError('ENCODE_TIMEOUT');
+    if (step === 'preUpload') await vi.advanceTimersByTimeAsync(5001);
+    return { blob: new Blob(['png'], { type: 'image/png' }) };
+  }
+  function View() {
+    const { state, actions } = useMainBoard(transport, board.source, projection, true, capture);
+    return createElement('button', { onClick: () => actions.current?.begin() }, state.status);
+  }
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(createElement(View)));
+    await act(async () => {
+      container.querySelector('button')!.click();
+    });
+    expect(container.textContent).toContain(expected);
+    if (step === 'prepare' || step === 'capture' || step === 'preUpload')
+      expect(upload).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
     vi.useRealTimers();

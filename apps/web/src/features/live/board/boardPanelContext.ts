@@ -5,7 +5,7 @@ export type BoardPanelState = {
   connected: boolean;
   frozen: boolean;
   loadingFrame: boolean;
-  frameError: boolean;
+  frameError: string | undefined;
   pending: boolean;
   busy: boolean;
   status: string | undefined;

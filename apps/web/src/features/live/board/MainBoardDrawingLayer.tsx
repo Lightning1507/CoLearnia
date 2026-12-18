@@ -8,7 +8,7 @@ import type { MainBoardTransport } from './useMainBoard';
 import type { StageVideoContentRect } from '../room/stageVideoContentRect';
 import { boardTime } from './boardClock';
 import { containVideoRect } from '../room/stageVideoContentRect';
-import { captureBoardFrame } from './captureBoardFrame';
+import { BoardFrameCaptureError, captureBoardFrame } from './captureBoardFrame';
 import type { BoardFrameCaptureLimits } from './captureBoardFrame';
 import { BoardPanelContext } from './boardPanelContext';
 import './boardControls.css';
@@ -43,7 +43,8 @@ export function MainBoardDrawingLayer({
 }) {
   const capture = useCallback(
     (limits: BoardFrameCaptureLimits, signal: AbortSignal, isCurrent: () => boolean) => {
-      if (!video?.current || !stream) return Promise.reject(new Error('VIDEO_NOT_READY'));
+      if (!video?.current || !stream)
+        return Promise.reject(new BoardFrameCaptureError('VIDEO_NOT_READY'));
       return captureBoardFrame({ video: video.current, stream, limits, signal, isCurrent });
     },
     [video, stream],
@@ -138,7 +139,7 @@ export function MainBoardDrawingLayer({
         connected: Boolean(state.snapshot),
         frozen,
         loadingFrame: frozen && !state.frameUrl,
-        frameError: state.frameError ?? false,
+        frameError: state.frameError,
         pending: Boolean(state.snapshot?.intent),
         busy: state.busy ?? false,
         status: state.status,
@@ -283,7 +284,7 @@ export function MainBoardDrawingLayer({
         <span role="status" className="absolute left-2 top-2 text-xs text-white">
           {frozen
             ? state.frameError
-              ? 'Không tải được frame. Hãy thử lại.'
+              ? state.frameError
               : 'Đang tải hình của nhóm…'
             : 'Chưa có nguồn chia sẻ sẵn sàng.'}
         </span>

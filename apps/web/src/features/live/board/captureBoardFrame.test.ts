@@ -162,7 +162,7 @@ describe('decoded board frame capture boundary (SCRUM-136)', () => {
   it('shares one deadline across both encodes', async () => {
     vi.useFakeTimers();
     const capture = captureBoardFrame(fixture().args);
-    const rejection = expect(capture).rejects.toMatchObject({ code: 'ENCODE_FAILED' });
+    const rejection = expect(capture).rejects.toMatchObject({ code: 'ENCODE_TIMEOUT' });
     await vi.advanceTimersByTimeAsync(900);
     encoded(new Blob(['x'.repeat(limits.maxBytes + 1)], { type: 'image/png' }));
     await vi.advanceTimersByTimeAsync(100);
@@ -175,7 +175,7 @@ describe('decoded board frame capture boundary (SCRUM-136)', () => {
     const s = fixture();
     const capture = captureBoardFrame(s.args);
     const late = encoded;
-    const rejection = expect(capture).rejects.toMatchObject({ code: 'ENCODE_FAILED' });
+    const rejection = expect(capture).rejects.toMatchObject({ code: 'ENCODE_TIMEOUT' });
     await vi.advanceTimersByTimeAsync(limits.encodeTimeoutMs);
     await rejection;
     expect(canvas().width).toBe(0);
@@ -205,8 +205,8 @@ describe('decoded board frame capture boundary (SCRUM-136)', () => {
       throw new DOMException('private source details', 'SecurityError');
     });
     await expect(captureBoardFrame(s.args)).rejects.toMatchObject({
-      code: 'ENCODE_FAILED',
-      message: 'ENCODE_FAILED',
+      code: 'CAPTURE_SECURITY',
+      message: 'CAPTURE_SECURITY',
     });
     expect(canvas().width).toBe(0);
     const retry = captureBoardFrame(s.args);
