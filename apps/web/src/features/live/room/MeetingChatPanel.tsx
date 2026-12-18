@@ -786,6 +786,14 @@ export function MeetingChatPanel({
             {hostId ? 'Chọn cặp để đọc hoặc trả lời khi có quyền.' : 'Chưa có Host nhận tin.'}
           </p>
         )}
+        {notice && (
+          <p
+            className={notice === 'Đã gửi ảnh hoặc tin nhắn.' ? 'sr-only' : 'meeting-chat-notice'}
+            role="status"
+          >
+            {notice}
+          </p>
+        )}
       </div>
       {destination && (
         <form onSubmit={(event) => void send(event)} className="meeting-chat-composer">
@@ -896,6 +904,17 @@ export function MeetingChatPanel({
                 </button>
               )}
               <span className="meeting-chat-spacer" />
+              {sending && (
+                <button
+                  type="button"
+                  className="meeting-chat-icon"
+                  aria-label="Hủy thao tác gửi"
+                  title="Hủy thao tác gửi"
+                  onClick={() => sendAbort.current?.abort()}
+                >
+                  <WorkspaceIcon name="close" />
+                </button>
+              )}
               <button
                 type="submit"
                 className="auth-primary meeting-chat-send"
@@ -907,21 +926,8 @@ export function MeetingChatPanel({
               </button>
             </div>
           </div>
-          {sending && (
-            <button type="button" onClick={() => sendAbort.current?.abort()}>
-              Hủy thao tác gửi
-            </button>
-          )}
           <small className="meeting-chat-hint">Enter gửi tin · Ctrl / ⌘ + Enter xuống dòng</small>
         </form>
-      )}
-      {notice && (
-        <p
-          className={notice === 'Đã gửi ảnh hoặc tin nhắn.' ? 'sr-only' : 'meeting-chat-notice'}
-          role="status"
-        >
-          {notice}
-        </p>
       )}
     </div>
   );

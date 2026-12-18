@@ -102,6 +102,8 @@ async function start() {
   };
   const listeners = new Set<() => void>();
   const emit = () => listeners.forEach((fn) => fn());
+  const holdChatAck = new URLSearchParams(location.search).has('holdChatAck');
+  const chatAcks: { resolve(): void; reject(error: Error): void }[] = [];
   const rows: { id: string; senderId: string; text: string; createdAt: string }[] = [];
   rows.push(
     {
@@ -130,10 +132,22 @@ async function start() {
     },
     clear: () => {},
     leave: () => {},
+    subscribeBoard: () => () => {},
+    async requestBoard(input: { requestId: string }) {
+      return {
+        requestId: input.requestId,
+        error: {
+          code: 'DEPENDENCY_UNAVAILABLE',
+          message: 'Board transport is outside this fixture.',
+        },
+      };
+    },
     subscribeMeetingChat: () => () => {},
     async meetingChatCommand(_context: unknown, event: string, input: MeetingChatSendInput) {
       let data: unknown = { messages: rows, nextBefore: null };
       if (event === 'meeting.chat.send') {
+        if (holdChatAck)
+          await new Promise<void>((resolve, reject) => chatAcks.push({ resolve, reject }));
         const message = {
           id: String(rows.length + 10).padStart(24, '0'),
           senderId: cursor.participantId,
@@ -148,6 +162,12 @@ async function start() {
     },
   } as unknown as MainCall;
   Object.assign(window, {
+    settleMeetingChat(success = true) {
+      const ack = chatAcks.shift();
+      if (!ack) throw new Error('No pending fixture chat ACK');
+      if (success) ack.resolve();
+      else ack.reject(new Error('Fixture chat ACK unavailable'));
+    },
     meetingFixtureDiagnostics: () => ({
       owner: owner.getSnapshot(),
       expanded: state.expanded,
