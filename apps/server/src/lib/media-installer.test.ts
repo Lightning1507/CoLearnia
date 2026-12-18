@@ -1,6 +1,15 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink } from 'node:fs/promises';
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+} from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -21,7 +30,31 @@ it('installed mediasoup packs and downloads a real worker with the patched tar A
     // Exercise the installed patch, not a copy of the desired tar calls or a fake worker.
     await copyFile(join(packageRoot, 'npm-scripts.mjs'), join(fixture, 'npm-scripts.mjs'));
     await copyFile(join(packageRoot, 'package.json'), join(fixture, 'package.json'));
-    await symlink(dirname(packageRoot), join(fixture, 'node_modules'), 'junction');
+    // A junction to pnpm's whole node_modules directory leaves its relative
+    // dependency symlinks resolving from the temporary directory on Windows.
+    // Link each declared dependency to its real, installed package instead.
+    const installedPackage = JSON.parse(
+      await readFile(join(packageRoot, 'package.json'), 'utf8'),
+    ) as {
+      dependencies: Record<string, string>;
+    };
+    const installedRequire = createRequire(join(packageRoot, 'package.json'));
+    await mkdir(join(fixture, 'node_modules'));
+    for (const name of Object.keys(installedPackage.dependencies)) {
+      let dependencyRoot: string | undefined;
+      for (const searchPath of installedRequire.resolve.paths(name) ?? []) {
+        try {
+          dependencyRoot = await realpath(join(searchPath, name));
+          break;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
+      if (!dependencyRoot) throw new Error(`Installed mediasoup dependency not found: ${name}`);
+      const dependencyLink = join(fixture, 'node_modules', name);
+      await mkdir(dirname(dependencyLink), { recursive: true });
+      await symlink(dependencyRoot, dependencyLink, 'junction');
+    }
     await mkdir(dirname(target), { recursive: true });
     await copyFile(join(packageRoot, 'worker/out/Release', binary), target);
     const originalHash = hash(await readFile(target));

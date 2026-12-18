@@ -1,0 +1,99 @@
+{
+  "base": "41127f3",
+  "branch": "feat/group-management-ux",
+  "source": "uncommitted working tree",
+  "files": [
+    {
+      "path": "apps/web/src/features/live/room/ActivityControls.tsx",
+      "sha256": "eb11c8d012eb8b8729dfad6c7606027b94812a29bd4889c0363ace84c73048e5"
+    },
+    {
+      "path": "apps/web/src/features/live/room/DiscussionControls.tsx",
+      "sha256": "1f9524b9130b6879f01c2045a9ea81889b2e3269fb7a26593e20fe56c005eccd"
+    },
+    {
+      "path": "apps/web/src/features/live/room/RoomManagementPanel.tsx",
+      "sha256": "542892801cd524df4a2ed25ce66ad588dcecb675108c98671b0b36500c67ea4c"
+    },
+    {
+      "path": "apps/web/src/features/live/room/GroupPeopleList.tsx",
+      "sha256": "05c3b7f0b7b89b2d9e119fe626d7b8303c046cf9307dec093aaedcb611940878"
+    },
+    {
+      "path": "apps/web/src/features/live/room/ActivityControls.test.ts",
+      "sha256": "4016c5bbb93f86f8a8d7372304740b11120218144ee253231b0641e4bf94d93f"
+    },
+    {
+      "path": "apps/web/src/features/live/room/RoomManagementPanel.test.ts",
+      "sha256": "18d778626d9a1bf85b2832de91da33965c6fb5e414dd8ac1ecda32793d3ce20d"
+    },
+    {
+      "path": "apps/web/test/browser/group-management/groupManagementFixture.tsx",
+      "sha256": "87d61e4f8d0704bbb050c6bc6b540b8133a3945d858c7948a466d57d916f04ef"
+    },
+    {
+      "path": "apps/web/test/browser/group-management/index.html",
+      "sha256": "1e22b2331e1057a7b92e2b99c0553a37264fcbeb71a44be282235340abef2f69"
+    },
+    {
+      "path": "apps/web/src/features/live/room/GroupFieldError.tsx",
+      "sha256": "c934cf0d01c11b2348c2922b72985e6da2a73c554ffa951d1ceeb80aae1f1155"
+    },
+    {
+      "path": "apps/web/components.json",
+      "sha256": "4b761b5e820b88bb47c68be02ee3a5a820769934a85725041d060c8ac668d981"
+    },
+    {
+      "path": "apps/web/src/components/ui/dropdown-menu.tsx",
+      "sha256": "6b43c53ff0ed89a91dcfb62600181c50eb89f318fea208a8b5fee8f82b6b9e2b"
+    },
+    {
+      "path": "apps/web/src/features/live/room/GroupAssignmentMenu.tsx",
+      "sha256": "39c9644fc50d4b77ef21fb2f91840e5ec4901d05f3121a7ae2c5a20f710f0687"
+    },
+    {
+      "path": "apps/web/src/styles/global.css",
+      "sha256": "01dcbad88f6fde38e316a24f89e78a58d9d3021ddcd93549f9e0629d7b7d3355"
+    },
+    {
+      "path": "apps/web/package.json",
+      "sha256": "a175906b65126fafc87f9fc714c1c7f508abb1a6ec6ff4b82f9d9a0f0419e349"
+    },
+    {
+      "path": "apps/web/tsconfig.json",
+      "sha256": "669718d356001a7924e4300605ae50fdc19254ee5591bb14ea98de24ce746efd"
+    },
+    {
+      "path": "apps/web/vite.config.ts",
+      "sha256": "501450a3363817a43fb9df720e2c9df919397036c3bfd71a3e2e80b9bae070a0"
+    },
+    {
+      "path": "pnpm-lock.yaml",
+      "sha256": "8c19c4e194a41d5e86ca062a39eed399af87b51bfe0900ad3f2704be63bd98e1"
+    },
+    {
+      "path": "apps/web/src/features/live/runtime/discussionRuntime.ts",
+      "sha256": "6d8734cb14444085282c384577199f6d54101cb9187e7f43feb87f9f7fd4b478"
+    },
+    {
+      "path": "apps/web/src/features/live/runtime/discussionRuntime.test.ts",
+      "sha256": "59ee88a87eeada46936036da4e49c045231a172998985d26ecbf567593673b8b"
+    },
+    {
+      "path": "apps/web/src/features/live/room/ActivityRoundStatus.tsx",
+      "sha256": "7ef2960bc95ff95a7f17cd1948748517e857753aa9a30041508d0e932b3d7ef9"
+    },
+    {
+      "path": "apps/web/src/features/live/room/DiscussionInvitationToast.tsx",
+      "sha256": "feae0f941d6d50120b6b44d09dfaa05620951ceb623c2cfbfaf902ef3b396c04"
+    },
+    {
+      "path": "apps/web/src/features/live/room/DiscussionInvitationToast.test.ts",
+      "sha256": "2587931471c9ee8fcc7f5f771248188fa6e50d01ea9394e82c4f6cc6f04fa1fe"
+    },
+    {
+      "path": "apps/server/src/lib/media-installer.test.ts",
+      "sha256": "b0db98dd227ab7addb42c08d9ae5a969b8f1d71e553e1e3461cbf21c3c8606c2"
+    }
+  ]
+}

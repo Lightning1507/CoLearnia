@@ -89,6 +89,7 @@ export type ActivityDraftState = Readonly<{
   policyRevision?: number;
   message?: string;
 }>;
+export type DiscussionInvitation = Readonly<{ groupId: string; name: string }>;
 type State = Readonly<{
   phase: 'idle' | 'sending' | 'pending' | 'unknown' | 'error';
   message?: string;
@@ -111,6 +112,10 @@ export class DiscussionRuntime {
   #draftListeners = new Set<() => void>();
   #draftRead: object | undefined;
   #lastDraftKey: string | null = null;
+  #invitations: readonly DiscussionInvitation[] = [];
+  #invitationListeners = new Set<() => void>();
+  #dismissedInvitations = new Set<string>();
+  #invitationBinding: string | null = null;
   constructor(
     private readonly projection: Pick<
       SessionProjectionRuntime,
@@ -126,6 +131,7 @@ export class DiscussionRuntime {
   ) {
     this.#contextKey = this.#key();
     this.#closed = projection.getSnapshot().status === 'closed';
+    this.#refreshInvitations();
     if (signal.aborted || this.#closed) return;
     const unsubscribe = projection.subscribe(() => {
       // Syncing/error and closed all have a null cursor. Terminal status must
@@ -133,6 +139,7 @@ export class DiscussionRuntime {
       if (projection.getSnapshot().status === 'closed') {
         if (this.#closed) return;
         this.#closed = true;
+        this.#refreshInvitations();
         this.#contextKey = null;
         this.#intent?.media?.cancel();
         this.#intent = undefined;
@@ -141,6 +148,7 @@ export class DiscussionRuntime {
         this.#set({ phase: 'error', message: 'Kết nối cuộc gọi này đã kết thúc.' });
         return;
       }
+      this.#refreshInvitations();
       const key = this.#key();
       if (key === this.#contextKey) return;
       this.#contextKey = key;
@@ -157,6 +165,7 @@ export class DiscussionRuntime {
       () => {
         unsubscribe();
         this.#closed = true;
+        this.#refreshInvitations();
         this.#intent?.media?.cancel();
         this.#intent = undefined;
         this.#clearEligibility();
@@ -164,9 +173,77 @@ export class DiscussionRuntime {
         this.#listeners.clear();
         this.#eligibilityListeners.clear();
         this.#draftListeners.clear();
+        this.#invitationListeners.clear();
       },
       { once: true },
     );
+  }
+  getInvitations = () => this.#invitations;
+  getPendingDiscussionJoin = () => {
+    const intent = this.#intent;
+    return intent?.event === 'discussion.join' && 'groupId' in intent.input.payload
+      ? String(intent.input.payload.groupId)
+      : undefined;
+  };
+  subscribeInvitations = (listener: () => void) => {
+    this.#invitationListeners.add(listener);
+    return () => {
+      this.#invitationListeners.delete(listener);
+    };
+  };
+  dismissInvitation = (groupId: string) => {
+    this.#dismissedInvitations.add(groupId);
+    this.#refreshInvitations();
+  };
+  #refreshInvitations() {
+    const state = this.projection.getSnapshot();
+    const view =
+      !this.#closed && !this.signal.aborted && state.status === 'ready' ? state.projection : null;
+    // Some media adapters provide only their projection subset. Missing group
+    // metadata must produce no invitations, without breaking media startup.
+    const groups = Array.isArray(view?.groups) ? view.groups : [];
+    if (view) {
+      const binding = JSON.stringify([
+        view.sessionId,
+        view.epoch,
+        view.viewer.participantId,
+        view.viewer.callGeneration,
+      ]);
+      if (binding !== this.#invitationBinding) {
+        this.#invitationBinding = binding;
+        this.#dismissedInvitations.clear();
+      }
+      // Closed group IDs cannot return. Keep UI dismissal memory bounded by
+      // the currently visible group metadata, but retain it through resync.
+      const currentGroups = new Set(groups.map((group) => group.groupId));
+      for (const groupId of this.#dismissedInvitations) {
+        if (!currentGroups.has(groupId)) this.#dismissedInvitations.delete(groupId);
+      }
+    }
+    const next =
+      view?.phase === 'GUIDANCE' &&
+      view.viewer.role === 'MEMBER' &&
+      view.viewer.scope.type === 'MAIN'
+        ? groups
+            .filter(
+              (group) =>
+                group.mode === 'DISCUSSION' &&
+                group.canJoin &&
+                !this.#dismissedInvitations.has(group.groupId),
+            )
+            .map(({ groupId, name }) => ({ groupId, name }))
+        : [];
+    if (
+      next.length === this.#invitations.length &&
+      next.every(
+        (group, i) =>
+          group.groupId === this.#invitations[i]?.groupId &&
+          group.name === this.#invitations[i]?.name,
+      )
+    )
+      return;
+    this.#invitations = next;
+    for (const listener of this.#invitationListeners) listener();
   }
   #key() {
     const state = this.projection.getSnapshot();

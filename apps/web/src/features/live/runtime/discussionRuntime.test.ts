@@ -418,3 +418,46 @@ it('does not emit eligibility after loading subscribers abort the call', async (
   expect(f.command).not.toHaveBeenCalled();
   expect(f.runtime.getEligibility().result).toBeUndefined();
 });
+
+it('notifies only server-eligible DISCUSSION members and retains dismissal through resync', async () => {
+  const { roomProjection, roomCursor, memberId } =
+    await import('../../../../test/browser/room-management/fixtures');
+  const f = fixture();
+  const member = {
+    ...roomProjection,
+    viewer: { ...roomProjection.viewer, participantId: memberId, role: 'MEMBER' as const },
+    groups: roomProjection.groups.map((g) => ({ ...g, canJoin: true })),
+  };
+  const ready = (p = member) => ({
+    status: 'ready' as const,
+    projection: p,
+    cursor: roomCursor(p),
+  });
+  const changed = vi.fn();
+  f.runtime.subscribeInvitations(changed);
+  f.change(ready());
+  expect(f.runtime.getInvitations()).toEqual([
+    { groupId: member.groups[0]!.groupId, name: 'Nhóm ôn tập' },
+  ]);
+  f.change(ready());
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(f.command).not.toHaveBeenCalled();
+  f.runtime.dismissInvitation(member.groups[0]!.groupId);
+  f.change({ status: 'syncing', projection: null, cursor: null });
+  f.change(ready());
+  expect(f.runtime.getInvitations()).toHaveLength(0);
+  const next = {
+    ...member,
+    groups: [{ ...member.groups[0]!, groupId: crypto.randomUUID(), name: 'Nhóm mới' }],
+  };
+  f.change(ready(next));
+  expect(f.runtime.getInvitations()[0]?.name).toBe('Nhóm mới');
+  f.change(ready({ ...next, groups: next.groups.map((g) => ({ ...g, canJoin: false })) }));
+  expect(f.runtime.getInvitations()).toHaveLength(0);
+  f.change(ready(next));
+  f.change(ready({ ...next, phase: 'ACTIVITY' as const }));
+  expect(f.runtime.getInvitations()).toHaveLength(0);
+  f.change(ready(next));
+  f.abort.abort();
+  expect(f.runtime.getInvitations()).toHaveLength(0);
+});

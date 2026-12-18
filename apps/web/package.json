@@ -10,13 +10,17 @@
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
+    "@base-ui/react": "1.9.0",
     "@colearnia/contracts": "workspace:*",
     "@tanstack/react-query": "5.107.1",
+    "cn": "0.5.2",
+    "lucide-react": "1.94.0",
     "mediasoup-client": "3.26.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-router-dom": "7.18.5",
     "socket.io-client": "4.8.4",
+    "tw-animate-css": "1.5.0",
     "zustand": "5.0.16"
   },
   "devDependencies": {
