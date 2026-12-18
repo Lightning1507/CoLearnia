@@ -146,16 +146,19 @@ export function useMainBoard(
       view = { ...view, ...update };
       if (!signal.aborted) setState({ ...view, bindingKey });
     };
+    const matchesSource = (current: MainBoardSource | undefined, expected: MainBoardSource) =>
+      Boolean(
+        current &&
+        sameSessionScope(current.scope, expected.scope) &&
+        current.sourceId === expected.sourceId &&
+        current.sourceGeneration === expected.sourceGeneration &&
+        current.sourceRevision === expected.sourceRevision,
+      );
     const belongs = (context: Snapshot['context']) =>
       context.sessionId === sessionId &&
       context.epoch === epoch &&
       sameSessionScope(context.scope, scope) &&
-      (scope.type === 'GROUP' ||
-        (source &&
-          sameSessionScope(context.source.scope, source.scope) &&
-          context.source.sourceId === source.sourceId &&
-          context.source.sourceGeneration === source.sourceGeneration &&
-          context.source.sourceRevision === source.sourceRevision));
+      (scope.type === 'GROUP' || matchesSource(source, context.source));
     let frameUrl: string | undefined;
     let frameLoad: AbortController | undefined;
     const frameRequest = (): FrameRequest => ({
@@ -218,7 +221,12 @@ export function useMainBoard(
           const receivedAt = performance.now();
           const ack = mainBoardAckSchema.parse(raw);
           signal.throwIfAborted();
-          if (input.expectedPolicyRevision !== revision.current) continue;
+          if (
+            input.expectedPolicyRevision !== revision.current ||
+            (input.payload.source !== liveSource.current &&
+              !(input.payload.source && matchesSource(liveSource.current, input.payload.source)))
+          )
+            continue;
           if (ack.requestId !== input.requestId) return false;
           if ('error' in ack) {
             if (ack.error.code !== 'SERVER_BUSY' && ack.error.code !== 'CONFLICT') {
@@ -353,6 +361,10 @@ export function useMainBoard(
           apply({ snapshot: undefined, pendingStroke: undefined });
           void loadFrame();
         }
+        void resync();
+        return;
+      }
+      if (!current?.frame && !matchesSource(liveSource.current, event.context.source)) {
         void resync();
         return;
       }
@@ -511,16 +523,7 @@ export function useMainBoard(
           ? { ...stamp(), kind, payload: { board: board.data, baseVersion: snapshot.version } }
           : { ...stamp(), kind, payload: { board: board.data, intentId: intent!.intentId } };
       const expectedSource = snapshot.context.source;
-      const originalSource = () => {
-        const live = liveSource.current;
-        return Boolean(
-          live &&
-          sameSessionScope(live.scope, expectedSource.scope) &&
-          live.sourceId === expectedSource.sourceId &&
-          live.sourceGeneration === expectedSource.sourceGeneration &&
-          live.sourceRevision === expectedSource.sourceRevision,
-        );
-      };
+      const originalSource = () => matchesSource(liveSource.current, expectedSource);
       const currentPolicy = () =>
         !signal.aborted && revision.current === command.expectedPolicyRevision;
       apply({ busy: true, status: undefined });

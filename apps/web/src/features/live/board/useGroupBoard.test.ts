@@ -342,6 +342,54 @@ it('returns to periodic snapshots after Resume replaces a high-sequence board wh
   }
 });
 
+it('discards a live snapshot for a source that changed during the read', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const next = {
+    ...context,
+    boardId: crypto.randomUUID(),
+    source: { ...context.source, sourceRevision: 2 },
+  };
+  let finish: (() => void) | undefined;
+  const requestBoard = vi.fn<MainBoardTransport['requestBoard']>(async (input) => {
+    if (input.kind !== 'SNAPSHOT') throw new Error('Expected snapshot');
+    const previous = input.payload.source?.sourceRevision === 1;
+    if (previous)
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    return {
+      requestId: input.requestId,
+      data: {
+        kind: 'SNAPSHOT',
+        context: previous ? context : next,
+        sequence: 0,
+        version: 0,
+        strokes: [],
+      },
+    } satisfies MainBoardAck;
+  });
+  const transport: MainBoardTransport = { requestBoard, subscribeBoard: () => () => {} };
+  const displayed: Array<string | undefined> = [];
+  function View({ source }: { source: MainBoardContext['source'] }) {
+    const { state } = useMainBoard(transport, source, projection, true);
+    displayed.push(state.snapshot?.context.boardId);
+    return createElement('output', null, state.snapshot?.context.boardId);
+  }
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(createElement(View, { source: context.source })));
+    await act(async () => root.render(createElement(View, { source: next.source })));
+    await act(async () => finish?.());
+    expect(requestBoard).toHaveBeenCalledTimes(2);
+    expect(displayed).not.toContain(context.boardId);
+    expect(container.textContent).toBe(next.boardId);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 it('keeps a repair request for a replacement board received during an older snapshot read', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers();
