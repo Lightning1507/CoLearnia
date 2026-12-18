@@ -71,7 +71,7 @@ function data(ack: MainBoardAck) {
 }
 function fixture() {
   let now = 0;
-  const board = createMainBoardRuntime({ enabled: true, now: () => now });
+  const board = createMainBoardRuntime({ enabled: true, now: () => now, wallClock: () => now });
   const execute = (
     input: MainBoardCommand,
     context = host,
@@ -96,8 +96,8 @@ function fixture() {
     board,
     execute,
     snapshot,
-    tick: () => {
-      now += mainBoardLimits.previewIntervalMs;
+    tick: (ms: number = mainBoardLimits.previewIntervalMs) => {
+      now += ms;
     },
   };
 }
@@ -164,7 +164,8 @@ describe('MAIN board runtime', () => {
   it('rechecks clear after host transfer and only undoes the current host’s own stroke', () => {
     const { snapshot, execute } = fixture();
     const context = snapshot().context;
-    execute(commit(host, context));
+    const first = execute(commit(host, context)).event;
+    if (first?.kind !== 'COMMIT') throw new Error('Commit required');
     const pendingClear = {
       ...commandContext(host),
       kind: 'CLEAR',
@@ -192,22 +193,52 @@ describe('MAIN board runtime', () => {
         },
         newHost,
       );
+    const erase = (strokeId: string, baseVersion: number) =>
+      execute(
+        {
+          ...commandContext(newHost),
+          kind: 'ERASE',
+          payload: { board: context, baseVersion, strokeId },
+        },
+        newHost,
+      );
+    expect(erase(first.stroke.id, 1).ack).toMatchObject({ error: { code: 'FORBIDDEN' } });
     expect(undo(1).ack).toMatchObject({ error: { code: 'CONFLICT' } });
     const second = execute(commit(newHost, context, 1), newHost).event;
     if (second?.kind !== 'COMMIT') throw new Error('Commit required');
-    expect(undo(2).event).toMatchObject({ kind: 'UNDO', strokeId: second.stroke.id, sequence: 3 });
+    const third = execute(commit(newHost, context, 2), newHost).event;
+    if (third?.kind !== 'COMMIT') throw new Error('Commit required');
+    expect(erase(second.stroke.id, 3).event).toMatchObject({
+      kind: 'UNDO',
+      strokeId: second.stroke.id,
+      sequence: 4,
+    });
+    expect(undo(4).event).toMatchObject({ kind: 'UNDO', strokeId: third.stroke.id, sequence: 5 });
     expect(snapshot(newHost).strokes.map(({ authorId }) => authorId)).toEqual([host.participantId]);
     expect(
       execute(
         {
           ...commandContext(newHost),
           kind: 'CLEAR',
-          payload: { board: context, baseVersion: 3 },
+          payload: { board: context, baseVersion: 5 },
         },
         newHost,
       ).event,
-    ).toMatchObject({ kind: 'CLEAR', sequence: 4 });
+    ).toMatchObject({ kind: 'CLEAR', sequence: 6 });
     expect(snapshot(newHost).strokes).toEqual([]);
+  });
+
+  it('expires only temporary MAIN strokes', () => {
+    const { board, execute, snapshot, tick } = fixture();
+    const context = snapshot().context;
+    execute(commit(host, context));
+    const temporary = commit(host, context, 1);
+    execute({ ...temporary, payload: { ...temporary.payload, temporary: true } });
+    expect(snapshot().strokes).toHaveLength(2);
+    tick(mainBoardLimits.mainTemporaryStrokeMs);
+    board.sweep();
+    expect(snapshot().strokes).toEqual([expect.objectContaining({ authorId: host.participantId })]);
+    expect(snapshot().strokes[0]?.expiresAt).toBeUndefined();
   });
 
   it('retains shared strokes on participant cleanup and fences old source/end callbacks', () => {

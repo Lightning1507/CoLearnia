@@ -137,6 +137,7 @@ async function releaseDuringSnapshot({
       'button',
       {
         onClick: () => actions.current?.commit(stroke),
+        'data-pending-stroke': Boolean(state.pendingStroke),
       },
       String(state.snapshot?.sequence),
     );
@@ -154,6 +155,7 @@ async function releaseDuringSnapshot({
     });
     expect(reading).toBe(true);
     await act(async () => button.click());
+    expect(button.dataset.pendingStroke).toBe('true');
     expect(request.mock.calls.map(([command]) => command.kind)).toEqual(['SNAPSHOT', 'SNAPSHOT']);
     if (revision !== projection.policyRevision) {
       await act(async () => root.render(createElement(Board, { policyRevision: revision })));
@@ -200,6 +202,7 @@ async function releaseDuringSnapshot({
       payload: { board: context, baseVersion: snapshotVersion, stroke },
     });
     expect(button.textContent).toBe(String(snapshotVersion + 1));
+    expect(button.dataset.pendingStroke).toBe('false');
   } finally {
     act(() => root.unmount());
     vi.useRealTimers();

@@ -1,6 +1,24 @@
 import type { BoardPoint } from '@colearnia/contracts';
 
 // This budget bounds local preview only. It does not define a wire format.
+export function hitStroke(
+  point: BoardPoint,
+  stroke: { width: number; points: readonly BoardPoint[] },
+  width: number,
+  height: number,
+): boolean {
+  const cursor = toPixels(point, width, height);
+  const radius = Math.max(8, (stroke.width * Math.min(width, height)) / 2);
+  let previous: BoardPoint | undefined;
+  for (const point of stroke.points) {
+    const end = toPixels(point, width, height);
+    const start = previous ?? end;
+    if (distanceToSegment(cursor, start, end) <= radius) return true;
+    previous = end;
+  }
+  return false;
+}
+
 export const localBoardBudget = {
   pointsPerStroke: 500,
   bytesPerStroke: 16 * 1024,

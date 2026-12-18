@@ -1,6 +1,6 @@
 import { useCallback, useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
-import { mainBoardLimits } from '@colearnia/contracts';
+import { hitStroke } from './boardGeometry';
 import type { MainBoardSource, SessionProjection } from '@colearnia/contracts';
 import { attachLocalBoard } from './localBoard';
 import { useMainBoard } from './useMainBoard';
@@ -10,6 +10,8 @@ import { boardTime } from './boardClock';
 import { containVideoRect } from '../room/stageVideoContentRect';
 import { captureBoardFrame } from './captureBoardFrame';
 import type { BoardFrameCaptureLimits } from './captureBoardFrame';
+import { BoardPanelContext } from './boardPanelContext';
+import './boardControls.css';
 import { BoardCaptureContext } from './boardCaptureContext';
 import { captureBoardImage } from './captureBoardImage';
 
@@ -48,6 +50,7 @@ export function MainBoardDrawingLayer({
   );
   const { state, actions } = useMainBoard(transport, source, projection, canDraw, capture);
   const bridge = useContext(BoardCaptureContext);
+  const panel = useContext(BoardPanelContext);
   const frozenImage = useRef<HTMLImageElement>(null);
   const latestCapture = useRef({ state, source, projection, stream });
   useLayoutEffect(() => {
@@ -122,20 +125,64 @@ export function MainBoardDrawingLayer({
     onFrozenChange?.(frozen);
   }, [frozen, onFrozenChange]);
   const displayReady = frozen ? Boolean(state.frameUrl) : ready;
+  const group = projection.viewer.scope.type === 'GROUP';
+  const ownsIntent =
+    state.snapshot?.intent?.owner.participantId === projection.viewer.participantId;
+  const canFreeze = Boolean(
+    group && projection.permissions.freezeBoard && transport.requestFreeze && transport.frames,
+  );
+  useLayoutEffect(
+    () =>
+      panel?.expose({
+        hasSource: Boolean(source),
+        connected: Boolean(state.snapshot),
+        frozen,
+        loadingFrame: frozen && !state.frameUrl,
+        frameError: state.frameError ?? false,
+        pending: Boolean(state.snapshot?.intent),
+        busy: state.busy ?? false,
+        status: state.status,
+        ...(canFreeze &&
+          ready &&
+          state.snapshot &&
+          !frozen && { begin: () => actions.current?.begin() }),
+        ...(canFreeze && ownsIntent && { cancel: () => actions.current?.cancel() }),
+        ...(canFreeze && frozen && { resume: () => actions.current?.resume() }),
+        ...(frozen && { reloadFrame: () => actions.current?.reloadFrame() }),
+      }),
+    [panel, actions, source, state, frozen, ready, canFreeze, ownsIntent],
+  );
   const contentRect = frame
     ? containVideoRect(size.width, size.height, frame.width, frame.height)
     : rect;
   const canvas = useRef<HTMLCanvasElement>(null);
   const control = useRef<HTMLButtonElement>(null);
   const renderer = useRef<ReturnType<typeof attachLocalBoard>>(undefined);
-  const [drawing, setDrawing] = useState(false);
+  const [tool, setTool] = useState<'pen' | 'eraser'>();
+  const [temporary, setTemporary] = useState(false);
+  const toolbarOptions = useRef({
+    tool,
+    temporary,
+    strokes: state.snapshot?.strokes,
+    actor: projection.viewer.participantId,
+    clock: state.clock,
+  });
+  useLayoutEffect(() => {
+    toolbarOptions.current = {
+      tool,
+      temporary: !group && temporary,
+      strokes: state.snapshot?.strokes,
+      actor: projection.viewer.participantId,
+      clock: state.clock,
+    };
+  });
   const [color, setColor] = useState('#ff4655');
   const [width, setWidth] = useState(0.008);
   const [renderStatus, setRenderStatus] = useState<'ready' | 'full' | 'error'>('ready');
   const [clock, setClock] = useState(() => performance.now());
   const brush = useRef({ color, width });
   const enabled = Boolean(
-    canDraw && drawing && contentRect && state.snapshot && !state.busy && renderStatus !== 'error',
+    canDraw && tool && contentRect && state.snapshot && !state.busy && renderStatus !== 'error',
   );
   useLayoutEffect(() => {
     brush.current = { color, width };
@@ -145,18 +192,20 @@ export function MainBoardDrawingLayer({
     if (!canvas.current) return;
     const current = attachLocalBoard(canvas.current, setRenderStatus, {
       brush: () => brush.current,
-      commit: (stroke) => actions.current?.commit(stroke),
-      preview: (stroke) => {
-        const count = Math.min(stroke.points.length, mainBoardLimits.previewPoints);
-        const points =
-          count < 2
-            ? stroke.points
-            : Array.from(
-                { length: count },
-                (_, index) =>
-                  stroke.points[Math.round((index * (stroke.points.length - 1)) / (count - 1))]!,
-              );
-        actions.current?.preview({ ...stroke, points });
+      commit: (stroke) => actions.current?.commit(stroke, toolbarOptions.current.temporary),
+      preview: (stroke) => actions.current?.preview(stroke),
+      erase: (point, width, height) => {
+        const { tool, strokes, actor, clock } = toolbarOptions.current;
+        if (tool !== 'eraser') return false;
+        const hit = strokes?.findLast(
+          (stroke) =>
+            stroke.authorId === actor &&
+            (!stroke.expiresAt ||
+              (clock && Date.parse(stroke.expiresAt) > boardTime(clock, performance.now()))) &&
+            hitStroke(point, stroke, width, height),
+        );
+        if (hit) actions.current?.erase(hit.id);
+        return true;
       },
     });
     renderer.current = current;
@@ -166,33 +215,47 @@ export function MainBoardDrawingLayer({
     };
   }, [actions]);
   useLayoutEffect(() => {
-    renderer.current?.project(
+    const acknowledged =
       state.snapshot?.strokes.filter(
         (stroke) =>
           !stroke.expiresAt ||
           (state.clock && Date.parse(stroke.expiresAt) > boardTime(state.clock, performance.now())),
-      ) ?? [],
+      ) ?? [];
+    renderer.current?.project(
+      state.pendingStroke ? [...acknowledged, state.pendingStroke] : acknowledged,
       state.preview,
     );
-  }, [state.snapshot, state.preview, state.clock, clock]);
+  }, [state.snapshot, state.pendingStroke, state.preview, state.clock, clock]);
   useLayoutEffect(() => {
-    if (projection.viewer.scope.type !== 'GROUP') return;
-    const timer = setInterval(() => setClock(performance.now()), 100);
-    return () => clearInterval(timer);
-  }, [projection.viewer.scope.type]);
+    if (!state.clock) return;
+    const now = boardTime(state.clock, performance.now());
+    let next = Infinity;
+    for (const stroke of state.snapshot?.strokes ?? []) {
+      if (!stroke.expiresAt) continue;
+      const expiry = Date.parse(stroke.expiresAt);
+      if (expiry > now) next = Math.min(next, expiry);
+    }
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => setClock(performance.now()), Math.max(1, next - now + 1));
+    return () => clearTimeout(timer);
+  }, [state.clock, state.snapshot, clock]);
+  const contextKey = state.snapshot?.context.boardId;
+  useLayoutEffect(() => {
+    renderer.current?.enable(false);
+  }, [contextKey]);
   useLayoutEffect(
-    () => renderer.current?.enable(enabled && displayReady, enabled && !displayReady),
-    [enabled, displayReady],
+    () => renderer.current?.enable(enabled && displayReady),
+    [enabled, displayReady, contextKey],
   );
 
   return (
     <div
       ref={root}
-      className="pointer-events-none absolute inset-0"
+      className={`pointer-events-none absolute inset-0 ${frozen ? 'bg-slate-950' : ''}`}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && enabled) {
           event.stopPropagation();
-          setDrawing(false);
+          setTool(undefined);
           control.current?.focus();
         }
       }}
@@ -243,41 +306,63 @@ export function MainBoardDrawingLayer({
         }
       />
       {(ready || frozen) && canDraw && (
-        <div className="pointer-events-auto absolute right-2 top-2 z-20 flex flex-wrap gap-1 rounded-lg bg-slate-950/90 p-1 text-xs text-white">
+        <div className="live-board-toolbar">
           <button
             ref={control}
             type="button"
-            aria-pressed={drawing && Boolean(state.snapshot)}
+            aria-pressed={tool === 'pen'}
             disabled={!state.snapshot || renderStatus === 'error'}
             className="rounded px-2 py-1 hover:bg-white/20 disabled:opacity-50"
-            onClick={() => setDrawing((on) => !on)}
+            onClick={() => setTool((active) => (active === 'pen' ? undefined : 'pen'))}
           >
             Vẽ trên màn hình
           </button>
-          <input
-            aria-label="Màu nét vẽ"
-            type="color"
-            value={color}
-            className="size-7"
-            onChange={(event) => setColor(event.currentTarget.value)}
-          />
-          <select
-            aria-label="Độ rộng nét vẽ"
-            value={width}
-            className="rounded bg-slate-950 px-1"
-            onChange={(event) => setWidth(Number(event.currentTarget.value))}
+          <button
+            type="button"
+            aria-pressed={tool === 'eraser'}
+            disabled={!displayReady || state.busy || !state.snapshot}
+            onClick={() => setTool((active) => (active === 'eraser' ? undefined : 'eraser'))}
+            title="Tẩy nét của bạn"
           >
-            <option value={0.004}>Mảnh</option>
-            <option value={0.008}>Vừa</option>
-            <option value={0.016}>Đậm</option>
-          </select>
+            Tẩy nét
+          </button>
+          {tool === 'pen' && (
+            <div className="live-board-options">
+              <input
+                aria-label="Màu nét vẽ"
+                type="color"
+                value={color}
+                className="size-7"
+                onChange={(event) => setColor(event.currentTarget.value)}
+              />
+              <select
+                aria-label="Độ rộng nét vẽ"
+                value={width}
+                className="rounded bg-slate-950 px-1"
+                onChange={(event) => setWidth(Number(event.currentTarget.value))}
+              >
+                <option value={0.004}>Mảnh</option>
+                <option value={0.008}>Vừa</option>
+                <option value={0.016}>Đậm</option>
+              </select>
+              {!group && (
+                <button
+                  type="button"
+                  aria-pressed={temporary}
+                  onClick={() => setTemporary((value) => !value)}
+                >
+                  Nét tạm
+                </button>
+              )}
+            </div>
+          )}
           <button
             type="button"
             disabled={!state.snapshot || state.busy}
             className="rounded px-2 py-1 hover:bg-white/20 disabled:opacity-50"
             onClick={() => actions.current?.undo()}
           >
-            Hoàn tác nét của tôi
+            Hoàn tác
           </button>
           <button
             type="button"
@@ -295,40 +380,41 @@ export function MainBoardDrawingLayer({
               if (clear && window.confirm('Xóa toàn bộ nét vẽ trên màn hình này?')) clear();
             }}
           >
-            Xóa nét vẽ
+            Xóa hết
           </button>
-          {projection.viewer.scope.type === 'GROUP' &&
-            projection.permissions.freezeBoard &&
-            transport.requestFreeze && (
-              <>
+          {canFreeze && (
+            <>
+              <button
+                type="button"
+                className="rounded px-2 py-1 hover:bg-white/20 disabled:opacity-50"
+                disabled={
+                  !ready ||
+                  !state.snapshot ||
+                  state.busy ||
+                  Boolean(state.snapshot.intent) ||
+                  frozen
+                }
+                onClick={() => actions.current?.begin()}
+              >
+                Tạm dừng hình của nhóm
+              </button>
+              {state.snapshot?.intent && (
+                <span role="status" className="self-center px-2">
+                  Đang giữ chỗ; hình vẫn trực tiếp.
+                </span>
+              )}
+              {state.snapshot?.intent?.owner.participantId === projection.viewer.participantId && (
                 <button
                   type="button"
                   className="rounded px-2 py-1 hover:bg-white/20 disabled:opacity-50"
-                  disabled={
-                    !state.snapshot || state.busy || Boolean(state.snapshot.intent) || frozen
-                  }
-                  onClick={() => actions.current?.begin()}
+                  disabled={state.busy}
+                  onClick={() => actions.current?.cancel()}
                 >
-                  Tạm dừng hình của nhóm
+                  Hủy giữ chỗ
                 </button>
-                {state.snapshot?.intent && (
-                  <span role="status" className="self-center px-2">
-                    Đang giữ chỗ; hình vẫn trực tiếp.
-                  </span>
-                )}
-                {state.snapshot?.intent?.owner.participantId ===
-                  projection.viewer.participantId && (
-                  <button
-                    type="button"
-                    className="rounded px-2 py-1 hover:bg-white/20 disabled:opacity-50"
-                    disabled={state.busy}
-                    onClick={() => actions.current?.cancel()}
-                  >
-                    Hủy giữ chỗ
-                  </button>
-                )}
-              </>
-            )}
+              )}
+            </>
+          )}
           {(renderStatus === 'error' || state.status) && (
             <span role="status" className="self-center px-2">
               {renderStatus === 'error' ? 'Không thể mở vùng vẽ.' : state.status}

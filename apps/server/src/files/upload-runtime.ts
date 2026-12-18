@@ -29,6 +29,7 @@ import { createUploadService } from './upload-service.js';
 import { UploadError } from './upload-error.js';
 import type { ResolveMeetingFile } from './meeting-file-context.js';
 import type { SessionCleanupRequest } from '@colearnia/contracts';
+import { frameCleanupIndex, legacyFrameCleanupIndex } from './frame-cleanup-index.js';
 import { createMeetingArtifactSweeper } from './meeting-artifact-sweeper.js';
 
 export function createUploadRuntime(input: {
@@ -263,9 +264,20 @@ export function createUploadRuntime(input: {
         );
         framesReady = false;
         try {
-          framesReady =
-            Boolean(frames) &&
-            (await preflightIndexes(input.database.connection, boardFrameIndexes)).ready;
+          if (frames) {
+            const indexes = await preflightIndexes(input.database.connection, boardFrameIndexes);
+            framesReady = indexes.ready;
+            if (
+              !indexes.ready &&
+              indexes.issues.every(
+                ({ index, code }) => index === frameCleanupIndex.name && code === 'MISSING_INDEX',
+              )
+            ) {
+              framesReady = (
+                await preflightIndexes(input.database.connection, [legacyFrameCleanupIndex])
+              ).ready;
+            }
+          }
           if (framesReady) {
             const collection = await input.database.connection
               .db!.listCollections({ name: 'files' }, { nameOnly: false })

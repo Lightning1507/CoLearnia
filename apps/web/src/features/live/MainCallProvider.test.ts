@@ -101,7 +101,7 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
     recording,
     picker: { subscribe: () => () => {}, getSnapshot: () => pickerSnapshot },
   } as unknown as NonNullable<MainCallState['resources']>;
-  const stream = {} as MediaStream;
+  const stream = { getVideoTracks: () => [] } as unknown as MediaStream;
   const workspaceId = 'a'.repeat(24),
     channelId = 'b'.repeat(24);
   const state: MainCallState = {
@@ -125,6 +125,11 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
     canResume: () => true,
     clear: vi.fn(),
     expand: vi.fn(),
+    subscribeBoard: () => () => {},
+    requestBoard: vi.fn(async (input: { requestId: string }) => ({
+      requestId: input.requestId,
+      error: { code: 'SOURCE_CHANGED', message: 'No source' },
+    })),
     subscribeMeetingChat: () => () => {},
     meetingChatCommand: vi.fn(async () => ({
       requestId: crypto.randomUUID(),
@@ -232,7 +237,7 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
       expect.any(AbortSignal),
     );
     await click('Bảng cộng tác');
-    expect(container.textContent).toContain('Bảng cộng tác chưa khả dụng');
+    expect(container.textContent).toContain('Chưa có nguồn chia sẻ.');
     await act(async () => {
       [...container.querySelectorAll('button')]
         .find((button) => button.textContent === 'Xem bản ghi')!

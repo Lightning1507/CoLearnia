@@ -10,6 +10,8 @@ import {
 import { createMainArtifactCloser } from '../src/live/session-manager/main-artifact-guard.js';
 import { createStaleSessionArtifactReconciler } from '../src/files/stale-session-artifacts.js';
 import { testReplicaUri } from './replica-uri.js';
+import { boardFrameIndexes } from '../src/files/board-frame-service.js';
+import { frameCleanupIndex } from '../src/files/frame-cleanup-index.js';
 
 const name = 'colearnia_test_artifact_sweep_' + randomUUID().replaceAll('-', '');
 const database = createDatabase(testReplicaUri(name));
@@ -28,6 +30,18 @@ afterAll(async () => {
   } finally {
     await database.close();
   }
+});
+
+it('provisions the FRAME and meeting cleanup manifests on the same database', async () => {
+  const files = database.connection.db!.collection('files');
+  for (const { key, collection: _, ...options } of boardFrameIndexes) {
+    void _;
+    await files.createIndex(key, options);
+  }
+  const indexes = await files.listIndexes().toArray();
+  expect(
+    indexes.filter((index) => JSON.stringify(index.key) === JSON.stringify(frameCleanupIndex.key)),
+  ).toMatchObject([{ name: frameCleanupIndex.name }]);
 });
 
 async function fixture() {

@@ -1,6 +1,7 @@
 import { useCallback, useContext, useState } from 'react';
 import type { SessionProjection } from '@colearnia/contracts';
 import type { ComponentType, ReactNode } from 'react';
+import { LiveBoardPanel } from '../board/boardPanel';
 import { RoomCollaborationSlotsContext } from './roomCollaborationContext';
 import type {
   RoomSlotContext,
@@ -93,12 +94,10 @@ function CollaborationContent({
   const [target, setTarget] = useState<RoomChatTarget>();
   const props: RoomSlotProps = { context, signal };
   const { Chat, HostInbox, Board } = slots;
-  if (kind === 'board')
-    return readBoard && Board ? (
-      <Board {...props} />
-    ) : (
-      <p>Bảng cộng tác chưa khả dụng trong phạm vi này.</p>
-    );
+  if (kind === 'board') {
+    if (!readBoard) return <p>Bạn không có quyền xem bảng trong phạm vi này.</p>;
+    return Board ? <Board {...props} /> : <LiveBoardPanel />;
+  }
   return (
     <div className="room-chat-slot">
       <p>

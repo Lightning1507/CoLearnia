@@ -1,0 +1,38 @@
+.live-board-toolbar {
+  position: absolute;
+  inset-block-start: 0.5rem;
+  inset-inline-end: 0.5rem;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  max-inline-size: calc(100% - 1rem);
+  padding: 0.25rem;
+  border-radius: 0.5rem;
+  color: white;
+  background: rgb(2 6 23 / 90%);
+  font-size: 0.75rem;
+  pointer-events: auto;
+}
+.live-board-options {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.live-board-toolbar button:hover:not(:disabled) {
+  background: rgb(148 163 184 / 25%);
+}
+.live-board-toolbar button,
+.live-board-panel button {
+  min-block-size: 2rem;
+  padding-inline: 0.5rem;
+}
+.live-board-toolbar button[aria-pressed='true'] {
+  background: #dbeafe;
+  color: #172554;
+}
+.live-board-panel {
+  display: grid;
+  gap: 0.5rem;
+}

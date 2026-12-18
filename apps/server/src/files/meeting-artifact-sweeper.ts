@@ -5,18 +5,14 @@ import type { OperationCoordinator } from '../lib/operation-coordinator.js';
 import { groupArtifactIndexes } from '../live/session-manager/main-artifact-guard.js';
 import type { createR2Storage } from '../object-storage/r2-storage.js';
 
-const frameIndex = 'ix_frame_pending_cleanup';
+import { frameCleanupIndex } from './frame-cleanup-index.js';
 const meetingIndex = 'ix_meeting_purge';
 const fileConversationIndex = 'ix_file_conversation';
 const fileKeyIndex = 'ix_file_bucket_key';
 const messageAttachmentIndex = 'ix_message_attachment_reference';
 export const meetingArtifactIndexes = [
   ...groupArtifactIndexes,
-  {
-    collection: 'files',
-    name: frameIndex,
-    key: { purpose: 1, storageBucket: 1, cleanupAfter: 1, _id: 1 },
-  },
+  frameCleanupIndex,
   { collection: 'files', name: fileConversationIndex, key: { 'scope.conversationId': 1 } },
   { collection: 'files', name: fileKeyIndex, key: { storageBucket: 1, storageKey: 1 } },
   { collection: 'conversations', name: meetingIndex, key: { purgeAt: 1, _id: 1 } },
@@ -180,7 +176,7 @@ export function createMeetingArtifactSweeper(input: {
             $expr: { $eq: [{ $type: '$cleanupAfter' }, 'date'] },
             ...after('cleanupAfter', frameCursor),
           },
-          { ...query, hint: frameIndex, sort: { cleanupAfter: 1, _id: 1 }, limit: 4 },
+          { ...query, hint: frameCleanupIndex.key, sort: { cleanupAfter: 1, _id: 1 }, limit: 4 },
         )
         .toArray();
       for (const row of rows) {

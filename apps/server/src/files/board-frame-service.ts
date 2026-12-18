@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
 import { Types } from 'mongoose';
+import { frameCleanupIndex } from './frame-cleanup-index.js';
 import type { IncomingMessage } from 'node:http';
 import type {
   BoardFrameCommand,
@@ -63,11 +64,7 @@ export const boardFrameIndexes = [
       'boardFrame.allocation.intentId': { $exists: true },
     },
   },
-  {
-    collection: 'files',
-    name: 'ix_board_frame_cleanup',
-    key: { purpose: 1, storageBucket: 1, cleanupAfter: 1, _id: 1 },
-  },
+  frameCleanupIndex,
 ] as const;
 export const boardFrameFileValidator = {
   $or: [
@@ -686,7 +683,7 @@ export function createBoardFrameService(input: {
               cleanupAfter: { $lte: new Date() },
               $expr: { $eq: [{ $type: '$cleanupAfter' }, 'date'] },
             },
-            { ...query, limit: 8 },
+            { ...query, hint: frameCleanupIndex.key, limit: 8 },
           )
           .toArray();
         for (const file of rows) {
