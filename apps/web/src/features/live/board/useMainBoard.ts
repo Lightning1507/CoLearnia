@@ -622,11 +622,13 @@ export function useMainBoard(
                 ? 'Nguồn chia sẻ thay đổi hoặc chưa có hình để chụp.'
                 : code === 'FRAME_UPLOAD_FAILED'
                   ? 'Tải hình thất bại. Có thể hủy giữ chỗ hoặc chờ yêu cầu hết hạn.'
-                  : code === 'DEPENDENCY_UNAVAILABLE'
-                    ? 'Dịch vụ lưu hình nhóm chưa sẵn sàng.'
-                    : code === 'FORBIDDEN'
-                      ? 'Bạn chưa có quyền thay đổi hình trong phạm vi này.'
-                      : 'Chưa xác định kết quả tạm dừng hình. Đang đồng bộ lại.',
+                  : code === 'FRAME_TOO_LARGE'
+                    ? 'Ảnh tạm dừng vượt giới hạn dung lượng. Hãy thử chia sẻ cửa sổ nhỏ hơn.'
+                    : code === 'DEPENDENCY_UNAVAILABLE'
+                      ? 'Dịch vụ lưu hình nhóm chưa sẵn sàng.'
+                      : code === 'FORBIDDEN'
+                        ? 'Bạn chưa có quyền thay đổi hình trong phạm vi này.'
+                        : 'Chưa xác định kết quả tạm dừng hình. Đang đồng bộ lại.',
           });
         }
       } finally {

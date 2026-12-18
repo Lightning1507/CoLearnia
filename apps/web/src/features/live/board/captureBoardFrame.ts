@@ -80,51 +80,86 @@ export async function captureBoardFrame({
       if (video.videoWidth !== width || video.videoHeight !== height) fail('SOURCE_CHANGED');
     };
     check();
-    if (width > maxWidth || height > maxHeight || width > maxPixels / height)
-      fail('FRAME_TOO_LARGE');
-
+    const scale = Math.min(
+      1,
+      maxWidth / width,
+      maxHeight / height,
+      Math.sqrt(maxPixels / width / height),
+    );
+    const deadline = performance.now() + encodeTimeoutMs;
     canvas = video.ownerDocument.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
+    canvas.width = Math.min(maxPixels, Math.max(1, Math.floor(width * scale)));
+    canvas.height = Math.min(
+      Math.max(1, Math.floor(height * scale)),
+      Math.floor(maxPixels / canvas.width),
+    );
     const context = canvas.getContext('2d');
     if (!context) fail('ENCODE_FAILED');
-    // Intrinsic dimensions capture the decoded source, without CSS letterbox,
-    // overlay ink, labels or toolbar. Black source pixels are valid content.
-    context.drawImage(video, 0, 0, width, height);
-    const bitmap = canvas;
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      let settled = false;
-      const finish = (result: Blob | BoardFrameCaptureError) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        signal.removeEventListener('abort', cancel);
-        if (result instanceof BoardFrameCaptureError) reject(result);
-        else resolve(result);
-      };
-      const cancel = () => finish(new BoardFrameCaptureError('CAPTURE_CANCELLED'));
-      const timer = setTimeout(
-        () => finish(new BoardFrameCaptureError('ENCODE_FAILED')),
-        encodeTimeoutMs,
-      );
-      signal.addEventListener('abort', cancel, { once: true });
-      if (signal.aborted) {
-        cancel();
-        return;
-      }
-      try {
-        bitmap.toBlob(
-          (result) => finish(result ?? new BoardFrameCaptureError('ENCODE_FAILED')),
-          mimeType,
+    // Draw the decoded source once, without CSS letterbox or board overlays.
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    async function encode(bitmap: HTMLCanvasElement): Promise<Blob> {
+      check();
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) fail('ENCODE_FAILED');
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        let settled = false;
+        const finish = (result: Blob | BoardFrameCaptureError) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          signal.removeEventListener('abort', cancel);
+          if (result instanceof BoardFrameCaptureError) reject(result);
+          else resolve(result);
+        };
+        const cancel = () => finish(new BoardFrameCaptureError('CAPTURE_CANCELLED'));
+        const timer = setTimeout(
+          () => finish(new BoardFrameCaptureError('ENCODE_FAILED')),
+          remaining,
         );
-      } catch {
-        finish(new BoardFrameCaptureError('ENCODE_FAILED'));
+        signal.addEventListener('abort', cancel, { once: true });
+        if (signal.aborted) {
+          cancel();
+          return;
+        }
+        try {
+          bitmap.toBlob(
+            (result) => finish(result ?? new BoardFrameCaptureError('ENCODE_FAILED')),
+            mimeType,
+          );
+        } catch {
+          finish(new BoardFrameCaptureError('ENCODE_FAILED'));
+        }
+      });
+      check();
+      if (performance.now() >= deadline || blob.size === 0 || blob.type !== mimeType)
+        fail('ENCODE_FAILED');
+      return blob;
+    }
+
+    let blob = await encode(canvas);
+    if (blob.size > maxBytes) {
+      // Retry once using the same sampled image and the remaining time budget.
+      const first = canvas;
+      const ratio = Math.min(0.8, Math.sqrt(maxBytes / blob.size) * 0.9);
+      const retryWidth = Math.max(1, Math.floor(first.width * ratio));
+      const retryHeight = Math.max(1, Math.floor(first.height * ratio));
+      if (retryWidth === first.width && retryHeight === first.height) fail('FRAME_TOO_LARGE');
+      try {
+        canvas = video.ownerDocument.createElement('canvas');
+        canvas.width = retryWidth;
+        canvas.height = retryHeight;
+        const smaller = canvas.getContext('2d');
+        if (!smaller) fail('ENCODE_FAILED');
+        smaller.drawImage(first, 0, 0, retryWidth, retryHeight);
+      } finally {
+        first.width = 0;
+        first.height = 0;
       }
-    });
-    check();
-    if (blob.size === 0 || blob.type !== mimeType) fail('ENCODE_FAILED');
-    if (blob.size > maxBytes) fail('FRAME_TOO_LARGE');
-    return { blob, width, height };
+      blob = await encode(canvas);
+      if (blob.size > maxBytes) fail('FRAME_TOO_LARGE');
+    }
+    return { blob, width: canvas.width, height: canvas.height };
   } catch (error) {
     if (error instanceof BoardFrameCaptureError) throw error;
     // Do not surface browser exceptions containing private media details.

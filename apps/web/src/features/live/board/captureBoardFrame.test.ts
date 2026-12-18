@@ -104,11 +104,24 @@ describe('decoded board frame capture boundary (SCRUM-136)', () => {
     },
   );
 
-  it('rejects oversize intrinsic frames before allocating canvas memory', async () => {
+  it('scales a 2560 × 1600 share to the staging limits without cropping', async () => {
     const s = fixture();
-    s.args.limits.maxPixels = 1280 * 720 - 1;
-    await expect(captureBoardFrame(s.args)).rejects.toMatchObject({ code: 'FRAME_TOO_LARGE' });
-    expect(HTMLCanvasElement.prototype.getContext).not.toHaveBeenCalled();
+    Object.defineProperties(s.video, { videoWidth: { value: 2560 }, videoHeight: { value: 1600 } });
+    const capture = captureBoardFrame(s.args);
+    expect(drawImage).toHaveBeenLastCalledWith(s.video, 0, 0, 1728, 1080);
+    const blob = new Blob(['frame'], { type: 'image/png' });
+    encoded(blob);
+    await expect(capture).resolves.toEqual({ blob, width: 1728, height: 1080 });
+    expect(s.stop).not.toHaveBeenCalled();
+  });
+
+  it('fits a narrower pixel limit while maintaining the aspect ratio', async () => {
+    const s = fixture();
+    s.args.limits.maxPixels = 640 * 360;
+    const capture = captureBoardFrame(s.args);
+    expect(drawImage).toHaveBeenLastCalledWith(s.video, 0, 0, 640, 360);
+    encoded(new Blob(['frame'], { type: 'image/png' }));
+    await expect(capture).resolves.toMatchObject({ width: 640, height: 360 });
   });
 
   it.each([null, new Blob([]), new Blob(['fallback'], { type: 'image/jpeg' })])(
@@ -122,10 +135,39 @@ describe('decoded board frame capture boundary (SCRUM-136)', () => {
     },
   );
 
-  it('rejects an encoded blob beyond the supplied provider byte limit', async () => {
+  it('re-encodes the same sampled pixels once at a smaller size', async () => {
+    vi.useFakeTimers();
+    const s = fixture();
+    const capture = captureBoardFrame(s.args);
+    const first = canvas();
+    encoded(new Blob(['x'.repeat(400)], { type: 'image/png' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drawImage).toHaveBeenLastCalledWith(first, 0, 0, 576, 324);
+    expect([first.width, first.height]).toEqual([0, 0]);
+    const blob = new Blob(['frame'], { type: 'image/png' });
+    encoded(blob);
+    await expect(capture).resolves.toEqual({ blob, width: 576, height: 324 });
+  });
+
+  it('rejects when both encodes exceed the byte limit', async () => {
+    vi.useFakeTimers();
     const capture = captureBoardFrame(fixture().args);
-    encoded(new Blob(['x'.repeat(limits.maxBytes + 1)], { type: 'image/png' }));
+    const oversize = new Blob(['x'.repeat(limits.maxBytes + 1)], { type: 'image/png' });
+    encoded(oversize);
+    await vi.advanceTimersByTimeAsync(0);
+    encoded(oversize);
     await expect(capture).rejects.toMatchObject({ code: 'FRAME_TOO_LARGE' });
+  });
+
+  it('shares one deadline across both encodes', async () => {
+    vi.useFakeTimers();
+    const capture = captureBoardFrame(fixture().args);
+    const rejection = expect(capture).rejects.toMatchObject({ code: 'ENCODE_FAILED' });
+    await vi.advanceTimersByTimeAsync(900);
+    encoded(new Blob(['x'.repeat(limits.maxBytes + 1)], { type: 'image/png' }));
+    await vi.advanceTimersByTimeAsync(100);
+    await rejection;
+    expect(HTMLCanvasElement.prototype.toBlob).toHaveBeenCalledTimes(2);
   });
 
   it('bounds a missing encoder callback, ignores late completion and permits retry', async () => {

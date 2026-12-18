@@ -1239,7 +1239,7 @@ it.each(['DISCUSSION', 'ACTIVITY'] as const)(
   60_000,
 );
 
-it('freezes a real PNG through the mounted FRAME API, shares it after owner leave and resumes without a source', async () => {
+it('freezes a 1728×1080 PNG through the mounted FRAME API, shares it after owner leave and resumes without a source', async () => {
   const {
     f: { f, host, a, b, c, d, share, snapshot },
     objects,
@@ -1273,8 +1273,9 @@ it('freezes a real PNG through the mounted FRAME API, shares it after owner leav
     .send({ ...request, intent: intent.intent })
     .expect(200);
   const fileId = prepare.body.data.fileId as string;
+  const dimensions = { width: 1728, height: 1080 };
   const bytes = await sharp({
-    create: { width: 64, height: 36, channels: 3, background: '#234567' },
+    create: { ...dimensions, channels: 3, background: '#234567' },
   })
     .png()
     .toBuffer();
@@ -1317,7 +1318,7 @@ it('freezes a real PNG through the mounted FRAME API, shares it after owner leav
   const frozen = await post().expect(200);
   expect(frozen.body.data).toMatchObject({
     kind: 'FRAME',
-    frame: { fileId, width: 64, height: 36 },
+    frame: { fileId, ...dimensions },
   });
   expect((await post().expect(200)).body.data).toEqual(frozen.body.data);
   const shared = await snapshot(b, source);
