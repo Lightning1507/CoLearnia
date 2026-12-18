@@ -14,6 +14,7 @@ type RemoteDrawing = {
   brush(): Pick<Brush, 'color' | 'width'>;
   commit(stroke: Brush): void;
   preview(stroke: Brush): void;
+  erase?(point: BoardPoint, width: number, height: number): boolean;
 };
 type Draft = { pointerId: number; stroke: Stroke; bytes: number };
 
@@ -30,6 +31,7 @@ export function attachLocalBoard(
   const view = canvas.ownerDocument.defaultView!;
   const strokes: Stroke[] = [];
   let projected: readonly Brush[] = [];
+  let committedPaths = new WeakMap<Brush, Path2D>();
   let preview: Brush | undefined;
   let draft: Draft | undefined;
   let frame: number | undefined;
@@ -67,7 +69,26 @@ export function attachLocalBoard(
       }
       context.stroke();
     };
-    for (const stroke of remote ? projected : strokes) render(stroke);
+    for (const stroke of remote ? projected : strokes) {
+      if (!remote || stroke.points.length < 2 || !view.Path2D) {
+        render(stroke);
+        continue;
+      }
+      let path = committedPaths.get(stroke);
+      if (!path) {
+        path = new view.Path2D();
+        const first = toPixels(stroke.points[0]!, cssWidth, cssHeight);
+        path.moveTo(first.x, first.y);
+        for (const point of stroke.points.slice(1)) {
+          const next = toPixels(point, cssWidth, cssHeight);
+          path.lineTo(next.x, next.y);
+        }
+        committedPaths.set(stroke, path);
+      }
+      context.lineWidth = stroke.width * Math.min(cssWidth, cssHeight);
+      context.strokeStyle = stroke.color;
+      context.stroke(path);
+    }
     if (preview) render(preview);
     if (draft) render(draft.stroke);
   };
@@ -95,7 +116,10 @@ export function attachLocalBoard(
     schedule();
   }
   const resize = () => {
-    ({ width: cssWidth, height: cssHeight } = canvas.getBoundingClientRect());
+    const { width, height } = canvas.getBoundingClientRect();
+    if (width !== cssWidth || height !== cssHeight) committedPaths = new WeakMap();
+    cssWidth = width;
+    cssHeight = height;
     if (!cssWidth || !cssHeight) finish(false);
     const size = bitmapSize(cssWidth, cssHeight, view.devicePixelRatio);
     if (canvas.width !== size.width) canvas.width = size.width;
@@ -117,6 +141,10 @@ export function attachLocalBoard(
     if (!enabled || draft || event.button !== 0 || !event.isPrimary) return;
     const point = readPoint(event);
     if (!point) return;
+    if (remote?.erase?.(point, cssWidth, cssHeight)) {
+      event.preventDefault();
+      return;
+    }
     const stroke = {
       id: view.crypto.randomUUID(),
       color: '#ff4655',

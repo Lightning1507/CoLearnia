@@ -39,12 +39,12 @@ Runtime upload dùng cùng lịch sweep và cùng bucket private đã preflight.
 
 File giữ nguyên binding và storage key trong lúc DELETE_PENDING. Job giữ lại file nếu có document khác dùng cùng bucket/key hoặc có tin ngoài hội thoại tham chiếu tới nó. Marker ghi dưới Workspace gate, HEAD/DELETE của kho chạy ngoài gate. Khi mất ACK DELETE, lượt sau thử lại từ marker. Job bỏ metadata file sau khi xác nhận dọn byte, rồi mới xóa message và conversation theo thứ tự. File WRITING chỉ được xử lý khi kho đã xác nhận đúng ID/kích thước theo [contract upload](attachment-upload.md#giới-hạn-thu-quyền-và-dọn-byte).
 
-Provision các index dưới đây trên DB được chỉ định sau khi DBA review. Startup không tạo index. Thiếu index khiến job giữ nguyên dữ liệu và log cần cleanup. Các lượt attachment upload thường vẫn dùng preflight hiện hành.
+Provision các index dưới đây trên DB được chỉ định sau khi DBA review. Nếu `files` đã có `ix_frame_pending_cleanup` với cùng key theo đúng thứ tự và cùng options (non-unique, không sparse/partial/TTL/hidden), giữ index hiện có và bỏ qua lệnh `ix_board_frame_cleanup`. Hai tên cùng đại diện cho một index. Runtime preflight chấp nhận tên cũ khi tên chuẩn chưa có, và cả hai sweeper dùng hint theo key. Startup không tạo index. Thiếu index khiến job giữ nguyên dữ liệu và log cần cleanup. Các lượt attachment upload thường vẫn dùng preflight hiện hành.
 
 ```js
 db.files.createIndex(
   { purpose: 1, storageBucket: 1, cleanupAfter: 1, _id: 1 },
-  { name: 'ix_frame_pending_cleanup' },
+  { name: 'ix_board_frame_cleanup' },
 );
 db.files.createIndex(
   { 'scope.sessionId': 1, 'scope.epoch': 1, purpose: 1, 'scope.groupId': 1 },

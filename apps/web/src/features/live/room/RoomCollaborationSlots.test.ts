@@ -136,7 +136,7 @@ it('never mounts a board provider without readBoard and does not pretend absent 
       ),
     );
     expect(Board).not.toHaveBeenCalled();
-    expect(container.textContent).toContain('chưa khả dụng');
+    expect(container.textContent).toContain('Bạn không có quyền xem bảng trong phạm vi này.');
     await act(async () =>
       root.render(
         createElement(RoomCollaborationPanel, { kind: 'chat', projection: roomProjection }),

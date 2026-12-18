@@ -319,16 +319,21 @@ export function createMainBoardRuntime({
       let event: MainBoardEvent;
       switch (kind) {
         case 'COMMIT': {
+          if (command.payload.temporary && context.scope.type !== 'MAIN') return fail('FORBIDDEN');
+          const ttl =
+            context.scope.type === 'MAIN'
+              ? command.payload.temporary
+                ? mainBoardLimits.mainTemporaryStrokeMs
+                : undefined
+              : !board.frame
+                ? groupConfig?.liveStrokeTtlMs
+                : undefined;
           const stroke: MainBoardStroke = {
             ...command.payload.stroke,
             id: randomUUID(),
             authorId: context.participantId,
             ...(board.frame && { frameId: board.frame.frameId }),
-            ...(context.scope.type === 'GROUP' &&
-              !board.frame &&
-              groupConfig && {
-                expiresAt: new Date(wallClock() + groupConfig.liveStrokeTtlMs).toISOString(),
-              }),
+            ...(ttl !== undefined && { expiresAt: new Date(wallClock() + ttl).toISOString() }),
           };
           const bytes = Buffer.byteLength(JSON.stringify(stroke));
           if (
@@ -342,14 +347,19 @@ export function createMainBoardRuntime({
           event = { kind, ...stamp, stroke };
           break;
         }
+        case 'ERASE':
         case 'UNDO': {
-          const previous = [...board.strokes.values()]
-            .reverse()
-            .find(({ stroke }) => stroke.authorId === context.participantId);
+          const previous =
+            command.kind === 'ERASE'
+              ? board.strokes.get(command.payload.strokeId)
+              : [...board.strokes.values()]
+                  .reverse()
+                  .find(({ stroke }) => stroke.authorId === context.participantId);
           if (!previous) return fail('CONFLICT');
+          if (previous.stroke.authorId !== context.participantId) return fail('FORBIDDEN');
           board.strokes.delete(previous.stroke.id);
           board.bytes -= previous.bytes;
-          event = { kind, ...stamp, strokeId: previous.stroke.id };
+          event = { kind: 'UNDO', ...stamp, strokeId: previous.stroke.id };
           break;
         }
         case 'CLEAR':

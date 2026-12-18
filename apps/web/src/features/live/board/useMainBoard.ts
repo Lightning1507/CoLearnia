@@ -5,6 +5,7 @@ import {
   boardIntentAckSchema,
   sameSessionScope,
   boardFrameContextSchema,
+  mainBoardLimits,
 } from '@colearnia/contracts';
 import type {
   MainBoardAck,
@@ -39,9 +40,13 @@ type State = {
   preview?: Preview | undefined;
   status?: string | undefined;
   busy?: boolean;
+  pendingStroke?: Brush | undefined;
 };
+const emptyBoardState: State = {};
+
 type Operations = {
-  commit(stroke: Brush): void;
+  commit(stroke: Brush, temporary?: boolean): void;
+  erase(strokeId: string): void;
   preview(stroke: Brush): void;
   undo(): void;
   clear(): void;
@@ -66,7 +71,7 @@ export function useMainBoard(
     sessionId,
     epoch,
     policyRevision,
-    viewer: { callGeneration, audienceEpoch },
+    viewer: { callGeneration, audienceEpoch, participantId },
   } = projection;
   const { sourceId, sourceGeneration, sourceRevision } = source ?? {};
   const sourceScopeKey = JSON.stringify(source?.scope);
@@ -108,6 +113,8 @@ export function useMainBoard(
     let view: State = {};
     let snapshotTask: Promise<boolean> | undefined;
     let previewTask: Promise<unknown> | undefined;
+    let lastPreview = -Infinity;
+    let resolvePendingOnSnapshot = false;
     let previewTimer: ReturnType<typeof setTimeout> | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let expiryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -139,16 +146,19 @@ export function useMainBoard(
       view = { ...view, ...update };
       if (!signal.aborted) setState({ ...view, bindingKey });
     };
+    const matchesSource = (current: MainBoardSource | undefined, expected: MainBoardSource) =>
+      Boolean(
+        current &&
+        sameSessionScope(current.scope, expected.scope) &&
+        current.sourceId === expected.sourceId &&
+        current.sourceGeneration === expected.sourceGeneration &&
+        current.sourceRevision === expected.sourceRevision,
+      );
     const belongs = (context: Snapshot['context']) =>
       context.sessionId === sessionId &&
       context.epoch === epoch &&
       sameSessionScope(context.scope, scope) &&
-      (scope.type === 'GROUP' ||
-        (source &&
-          sameSessionScope(context.source.scope, source.scope) &&
-          context.source.sourceId === source.sourceId &&
-          context.source.sourceGeneration === source.sourceGeneration &&
-          context.source.sourceRevision === source.sourceRevision));
+      (scope.type === 'GROUP' || matchesSource(source, context.source));
     let frameUrl: string | undefined;
     let frameLoad: AbortController | undefined;
     const frameRequest = (): FrameRequest => ({
@@ -211,13 +221,26 @@ export function useMainBoard(
           const receivedAt = performance.now();
           const ack = mainBoardAckSchema.parse(raw);
           signal.throwIfAborted();
-          if (input.expectedPolicyRevision !== revision.current) continue;
+          if (
+            input.expectedPolicyRevision !== revision.current ||
+            (input.payload.source !== liveSource.current &&
+              !(input.payload.source && matchesSource(liveSource.current, input.payload.source)))
+          )
+            continue;
           if (ack.requestId !== input.requestId) return false;
           if ('error' in ack) {
             if (ack.error.code !== 'SERVER_BUSY' && ack.error.code !== 'CONFLICT') {
               wanted = undefined;
-              view = { busy: view.busy ?? false, status: 'Bảng vẽ chưa sẵn sàng.' };
-              setState({ ...view, bindingKey });
+              apply({
+                snapshot: undefined,
+                pendingStroke: undefined,
+                preview: undefined,
+                status:
+                  ack.error.code === 'SOURCE_CHANGED' && !liveSource.current
+                    ? undefined
+                    : 'Bảng vẽ chưa sẵn sàng.',
+              });
+              if (frameUrl || frameLoad) void loadFrame();
               return false;
             }
             timedOut = true;
@@ -256,8 +279,17 @@ export function useMainBoard(
             snapshot: ack.data,
             clock: observeBoardTime(view.clock, ack.data.serverTime, receivedAt),
             preview: undefined,
-            status: undefined,
+            ...((resolvePendingOnSnapshot ||
+              (current && current.context.boardId !== ack.data.context.boardId)) && {
+              pendingStroke: undefined,
+            }),
+            ...((ack.data.frame ||
+              view.status === 'Bảng vẽ chưa sẵn sàng.' ||
+              (current && current.context.boardId !== ack.data.context.boardId)) && {
+              status: undefined,
+            }),
           });
+          resolvePendingOnSnapshot = false;
           scheduleIntentExpiry();
           if (oldFrame !== view.snapshot?.frame?.frameId) void loadFrame();
           return true;
@@ -293,6 +325,13 @@ export function useMainBoard(
         return;
       const current = view.snapshot;
       if (event.kind === 'FRAME') {
+        // Only a snapshot can replace a board. A delayed FRAME/RESUME from an
+        // earlier publication must not clear ink or revoke the current image.
+        if (!current || current.context.boardId !== event.context.boardId) {
+          expectSequence(event.context.boardId, event.sequence);
+          void resync();
+          return;
+        }
         expectSequence(event.context.boardId, event.sequence);
         if (
           current &&
@@ -314,13 +353,18 @@ export function useMainBoard(
               version: event.version,
             },
             preview: undefined,
+            pendingStroke: undefined,
           });
           void loadFrame();
         }
         if (!event.frame) {
-          apply({ snapshot: undefined });
+          apply({ snapshot: undefined, pendingStroke: undefined });
           void loadFrame();
         }
+        void resync();
+        return;
+      }
+      if (!current?.frame && !matchesSource(liveSource.current, event.context.source)) {
         void resync();
         return;
       }
@@ -350,7 +394,16 @@ export function useMainBoard(
             : event.kind === 'CLEAR'
               ? []
               : current.strokes;
+      const pending = view.pendingStroke;
+      const replacesPending =
+        event.kind === 'COMMIT' &&
+        event.stroke.authorId === participantId &&
+        pending &&
+        event.stroke.color === pending.color &&
+        event.stroke.width === pending.width &&
+        JSON.stringify(event.stroke.points) === JSON.stringify(pending.points);
       apply({
+        ...(replacesPending && { pendingStroke: undefined }),
         clock: observeBoardTime(view.clock, event.serverTime, performance.now()),
         snapshot: {
           ...current,
@@ -366,12 +419,18 @@ export function useMainBoard(
       }
     };
     const unsubscribe = transport.subscribeBoard(receive);
-    async function mutate(kind: 'COMMIT' | 'UNDO' | 'CLEAR', stroke?: Brush) {
+    async function mutate(
+      operation:
+        | { kind: 'COMMIT'; stroke: Brush; temporary?: boolean }
+        | { kind: 'ERASE'; strokeId: string }
+        | { kind: 'UNDO' | 'CLEAR' },
+    ) {
       const snapshot = view.snapshot;
       if (!canDraw || !snapshot || signal.aborted || view.busy) return;
-      const operation = kind === 'COMMIT' ? stroke && { kind, stroke } : { kind };
-      if (!operation) return;
-      apply({ busy: true });
+      apply({
+        busy: true,
+        ...(operation.kind === 'COMMIT' && { pendingStroke: operation.stroke }),
+      });
       let recover = false;
       try {
         // Claim the write slot before draining the current reader or preview.
@@ -387,8 +446,10 @@ export function useMainBoard(
           !current ||
           current.context.boardId !== snapshot.context.boardId ||
           current.context.contextVersion !== snapshot.context.contextVersion
-        )
+        ) {
+          apply({ pendingStroke: undefined });
           return;
+        }
         // A new stroke can follow recovered edits. Undo and clear keep the version the user acted on.
         const payload = {
           board: current.context,
@@ -400,9 +461,19 @@ export function useMainBoard(
             ? {
                 ...envelope,
                 kind: operation.kind,
-                payload: { ...payload, stroke: operation.stroke },
+                payload: {
+                  ...payload,
+                  stroke: operation.stroke,
+                  ...(operation.temporary && { temporary: true }),
+                },
               }
-            : { ...envelope, kind: operation.kind, payload };
+            : operation.kind === 'ERASE'
+              ? {
+                  ...envelope,
+                  kind: operation.kind,
+                  payload: { ...payload, strokeId: operation.strokeId },
+                }
+              : { ...envelope, kind: operation.kind, payload };
         const ack = mainBoardAckSchema.parse(await transport.requestBoard(command, signal));
         signal.throwIfAborted();
         if (ack.requestId !== command.requestId || 'error' in ack) {
@@ -424,8 +495,9 @@ export function useMainBoard(
         recover = true;
       } finally {
         if (!signal.aborted) {
+          if (recover || needsRepair() || view.pendingStroke) resolvePendingOnSnapshot = true;
           apply({ busy: false });
-          if (recover || needsRepair()) resync();
+          if (resolvePendingOnSnapshot || recover || needsRepair()) resync();
         }
       }
     }
@@ -435,6 +507,7 @@ export function useMainBoard(
       if (
         !canDraw ||
         !request ||
+        (kind === 'BEGIN' && (!transport.frames || !captureFrame.current || !liveSource.current)) ||
         !snapshot ||
         scope.type !== 'GROUP' ||
         view.busy ||
@@ -449,16 +522,34 @@ export function useMainBoard(
         kind === 'BEGIN'
           ? { ...stamp(), kind, payload: { board: board.data, baseVersion: snapshot.version } }
           : { ...stamp(), kind, payload: { board: board.data, intentId: intent!.intentId } };
-      apply({ busy: true });
+      const expectedSource = snapshot.context.source;
+      const originalSource = () => matchesSource(liveSource.current, expectedSource);
+      const currentPolicy = () =>
+        !signal.aborted && revision.current === command.expectedPolicyRevision;
+      apply({ busy: true, status: undefined });
       try {
         await snapshotTask;
         await previewTask;
         signal.throwIfAborted();
+        if (!currentPolicy() || (kind === 'BEGIN' && !originalSource())) return;
         const ack = boardIntentAckSchema.parse(await request(command, signal));
-        signal.throwIfAborted();
-        if (ack.requestId !== command.requestId || 'error' in ack)
-          apply({ status: 'Chưa giữ được chỗ tạm dừng hình. Đang đồng bộ lại.' });
-        else
+        if (!currentPolicy() || (kind === 'BEGIN' && !originalSource())) return;
+
+        if (ack.requestId !== command.requestId || 'error' in ack) {
+          if (
+            ack.requestId === command.requestId &&
+            'error' in ack &&
+            (ack.error.code === 'FORBIDDEN' || ack.error.code === 'DEPENDENCY_UNAVAILABLE')
+          )
+            throw new Error(ack.error.code);
+          apply({
+            status:
+              kind === 'BEGIN'
+                ? 'Chưa giữ được chỗ tạm dừng hình. Đang đồng bộ lại.'
+                : 'Chưa xác nhận đã hủy giữ chỗ. Đang đồng bộ lại.',
+          });
+          return;
+        } else
           apply({
             status:
               ack.data.kind === 'BEGIN'
@@ -477,11 +568,15 @@ export function useMainBoard(
           const request = frameRequest();
           const baseVersion = view.snapshot.version;
           const current = () =>
-            !signal.aborted &&
+            currentPolicy() &&
+            originalSource() &&
+            view.snapshot?.context.boardId === snapshot.context.boardId &&
             view.snapshot?.intent?.intentId === intent.intentId &&
             view.snapshot.version === baseVersion;
+          if (!current()) throw new Error('SOURCE_CHANGED');
           apply({ status: 'Đang chụp hình của nhóm…' });
           const prepared = await transport.frames.prepare({ ...request, intent }, signal);
+          if (!current()) throw new Error('SOURCE_CHANGED');
           const captured = await captureFrame.current(
             { ...prepared.limits, mimeType: 'image/png', encodeTimeoutMs: 5000 },
             signal,
@@ -502,28 +597,56 @@ export function useMainBoard(
             },
             signal,
           );
+          signal.throwIfAborted();
+          if (
+            revision.current !== command.expectedPolicyRevision ||
+            event.kind !== 'FRAME' ||
+            event.frame?.fileId !== prepared.fileId ||
+            !belongs(event.context)
+          )
+            throw new Error('CONFLICT');
           receive({
             callGeneration,
             audienceEpoch,
-            policyRevision: revision.current,
+            policyRevision: command.expectedPolicyRevision,
             board: event,
           });
-          apply({ status: 'Đã tạm dừng hình của nhóm. Âm thanh vẫn trực tiếp.' });
+          if (view.snapshot?.frame?.fileId === prepared.fileId) apply({ status: undefined });
         }
-      } catch {
-        if (!signal.aborted)
-          apply({ status: 'Chưa xác định kết quả tạm dừng hình. Đang đồng bộ lại.' });
+      } catch (error) {
+        if (currentPolicy() && (kind === 'CANCEL' || originalSource())) {
+          const code = error instanceof Error ? error.message : '';
+          apply({
+            status:
+              code === 'SOURCE_CHANGED' || code === 'VIDEO_NOT_READY'
+                ? 'Nguồn chia sẻ thay đổi hoặc chưa có hình để chụp.'
+                : code === 'FRAME_UPLOAD_FAILED'
+                  ? 'Tải hình thất bại. Có thể hủy giữ chỗ hoặc chờ yêu cầu hết hạn.'
+                  : code === 'DEPENDENCY_UNAVAILABLE'
+                    ? 'Dịch vụ lưu hình nhóm chưa sẵn sàng.'
+                    : code === 'FORBIDDEN'
+                      ? 'Bạn chưa có quyền thay đổi hình trong phạm vi này.'
+                      : 'Chưa xác định kết quả tạm dừng hình. Đang đồng bộ lại.',
+          });
+        }
       } finally {
         if (!signal.aborted) {
-          apply({ busy: false });
+          apply({
+            busy: false,
+            ...(!currentPolicy() || (kind === 'BEGIN' && !originalSource())
+              ? { status: undefined }
+              : {}),
+          });
           resync();
         }
       }
     }
     actions.current = {
-      commit: (stroke) => void mutate('COMMIT', stroke),
-      undo: () => void mutate('UNDO'),
-      clear: () => void mutate('CLEAR'),
+      commit: (stroke, temporary) =>
+        void mutate({ kind: 'COMMIT', stroke, ...(temporary && { temporary }) }),
+      erase: (strokeId) => void mutate({ kind: 'ERASE', strokeId }),
+      undo: () => void mutate({ kind: 'UNDO' }),
+      clear: () => void mutate({ kind: 'CLEAR' }),
       begin: () => void freeze('BEGIN'),
       cancel: () => void freeze('CANCEL'),
       reloadFrame: () => void loadFrame(),
@@ -538,8 +661,28 @@ export function useMainBoard(
         apply({ busy: true, status: 'Đang trở lại hình trực tiếp…' });
         void transport.frames
           .resume(request, signal)
+          .then((result) => {
+            if (signal.aborted || revision.current !== request.expectedPolicyRevision) return;
+            if (
+              typeof result !== 'object' ||
+              !result ||
+              !('resumed' in result) ||
+              result.resumed !== true
+            )
+              throw new Error('INVALID_FRAME_RESPONSE');
+            if (view.snapshot?.frame?.frameId === frame.frameId) {
+              apply({ snapshot: undefined, pendingStroke: undefined, preview: undefined });
+              void loadFrame();
+            }
+            apply({ status: undefined });
+          })
           .catch(() => {
-            if (!signal.aborted) apply({ status: 'Chưa xác định kết quả. Đang đồng bộ lại.' });
+            if (
+              !signal.aborted &&
+              revision.current === request.expectedPolicyRevision &&
+              view.snapshot?.frame?.frameId === frame.frameId
+            )
+              apply({ status: 'Chưa xác định kết quả. Đang đồng bộ lại.' });
           })
           .finally(() => {
             if (!signal.aborted) {
@@ -549,7 +692,9 @@ export function useMainBoard(
           });
       },
       preview(stroke) {
+        const now = performance.now();
         if (
+          now - lastPreview < mainBoardLimits.previewIntervalMs ||
           !canDraw ||
           !view.snapshot ||
           signal.aborted ||
@@ -558,12 +703,22 @@ export function useMainBoard(
           snapshotTask
         )
           return;
+        lastPreview = now;
+        const count = Math.min(stroke.points.length, mainBoardLimits.previewPoints);
+        const points =
+          count < 2
+            ? stroke.points
+            : Array.from(
+                { length: count },
+                (_, index) =>
+                  stroke.points[Math.round((index * (stroke.points.length - 1)) / (count - 1))]!,
+              );
         previewTask = transport
           .requestBoard(
             {
               ...stamp(),
               kind: 'PREVIEW',
-              payload: { ...stroke, board: view.snapshot.context },
+              payload: { ...stroke, points, board: view.snapshot.context },
             },
             signal,
           )
@@ -595,11 +750,12 @@ export function useMainBoard(
     epoch,
     callGeneration,
     audienceEpoch,
+    participantId,
     boardScopeKey,
     canDraw,
     bindingKey,
   ]);
   useEffect(() => refreshSnapshot.current?.(), [policyRevision]);
   useEffect(() => refreshSnapshot.current?.(), [sourceId, sourceGeneration, sourceRevision]);
-  return { state: state.bindingKey === bindingKey ? state : {}, actions };
+  return { state: state.bindingKey === bindingKey ? state : emptyBoardState, actions };
 }

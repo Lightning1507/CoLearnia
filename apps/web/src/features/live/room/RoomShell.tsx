@@ -20,6 +20,7 @@ import type { StageVideoContentRect } from './stageVideoContentRect';
 import { StageCanvasOverlay } from '../board/StageCanvasOverlay';
 import type { MainBoardView } from '../board/MainBoardDrawingLayer';
 import type { MainBoardTransport } from '../board/useMainBoard';
+import { BoardPanelContext, createBoardPanelBridge } from '../board/boardPanelContext';
 import { BoardCaptureContext, createBoardCaptureBridge } from '../board/boardCaptureContext';
 
 const statusLabels: Record<CallSnapshot['status'], string> = {
@@ -125,6 +126,7 @@ function StageVideo({
 
 export function RoomShell(props: RoomShellProps) {
   const [captureBridge] = useState(createBoardCaptureBridge);
+  const [boardPanel] = useState(createBoardPanelBridge);
   const [pinnedId, setPinned] = useState<string>();
   // A DISCUSSION roster may omit the MAIN host whose accepted media is inherited.
   if (
@@ -136,7 +138,9 @@ export function RoomShell(props: RoomShellProps) {
   return (
     <MeetingLayoutContext value={{ pinnedId, setPinned }}>
       <BoardCaptureContext value={captureBridge}>
-        <RoomContents {...props} />
+        <BoardPanelContext value={boardPanel}>
+          <RoomContents {...props} />
+        </BoardPanelContext>
       </BoardCaptureContext>
     </MeetingLayoutContext>
   );
@@ -249,7 +253,7 @@ function RoomContents({
   const board: MainBoardView | undefined =
     boardTransport &&
     identity &&
-    (projection?.viewer.scope.type === 'GROUP' || source?.sourceKind === 'SCREEN') &&
+    (projection?.viewer.scope.type === 'GROUP' || !source || source.sourceKind === 'SCREEN') &&
     (projection?.viewer.scope.type === 'GROUP' && projection.viewer.scope.mode === 'ACTIVITY'
       ? !source || sameSessionScope(source.scope, projection.viewer.scope)
       : !source || source.scope.type === 'MAIN') &&

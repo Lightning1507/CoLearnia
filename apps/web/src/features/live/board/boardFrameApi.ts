@@ -1,6 +1,7 @@
 import {
   boardFrameConfigSchema,
   boardFrozenFrameSchema,
+  commonErrorCodeSchema,
   mainBoardEventSchema,
 } from '@colearnia/contracts';
 import type {
@@ -25,7 +26,19 @@ export function createBoardFrameApi(base: string, socketId: () => string) {
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
       body: JSON.stringify({ ...body, socketId: socketId() }),
     });
-    if (!response.ok) throw new Error('FRAME_REQUEST_FAILED');
+    if (!response.ok) {
+      const failure = (await response.json().catch(() => null)) as {
+        error?: { code?: unknown };
+      } | null;
+      const code = commonErrorCodeSchema.safeParse(failure?.error?.code);
+      throw new Error(
+        code.success
+          ? code.data
+          : path === '/prepare' && response.status === 404
+            ? 'DEPENDENCY_UNAVAILABLE'
+            : 'FRAME_REQUEST_FAILED',
+      );
+    }
     const result = (await response.json()) as { data: unknown };
     return result.data;
   }

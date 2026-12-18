@@ -23,6 +23,7 @@ export const mainBoardLimits = {
   receipts: 128,
   previewPoints: 32,
   previewIntervalMs: 50,
+  mainTemporaryStrokeMs: 3000,
 } as const;
 
 const revision = z.number().int().nonnegative();
@@ -67,12 +68,20 @@ export const mainBoardCommandSchema = z.discriminatedUnion('kind', [
     kind: z.literal('SNAPSHOT'),
     audienceEpoch: revision,
   }),
-  sessionCommandEnvelopeSchema({ ...mutationContext, stroke: strokeDraft }).extend({
+  sessionCommandEnvelopeSchema({
+    ...mutationContext,
+    stroke: strokeDraft,
+    temporary: z.literal(true).optional(),
+  }).extend({
     kind: z.literal('COMMIT'),
     audienceEpoch: revision,
   }),
   sessionCommandEnvelopeSchema(mutationContext).extend({
     kind: z.literal('UNDO'),
+    audienceEpoch: revision,
+  }),
+  sessionCommandEnvelopeSchema({ ...mutationContext, strokeId: z.uuid() }).extend({
+    kind: z.literal('ERASE'),
     audienceEpoch: revision,
   }),
   sessionCommandEnvelopeSchema(mutationContext).extend({

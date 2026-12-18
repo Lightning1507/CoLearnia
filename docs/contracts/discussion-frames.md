@@ -34,6 +34,14 @@ còn quyền hoặc host đủ quyền context; undo chỉ nét actor. Source đ
 publish từ chối commit; sau publish giữ frame/nét, resume về source hiện tại hoặc
 không nguồn. Hình và overlay dùng chung contain rectangle, không capture CSS/DOM.
 
+## Nét vẽ và tẩy
+
+MAIN giữ nét thường tới khi đổi nguồn hoặc xóa. Tùy chọn nét tạm MAIN hiện
+hết hạn sau 3 giây. TTL nét LIVE của nhóm vẫn lấy từ cấu hình nhóm. Nét
+FROZEN giữ cho tới khi resume hoặc đóng context. `ERASE` chỉ xóa nét của
+chính tác giả khi người đó vẫn có quyền vẽ trên board hiện hành và dùng
+cùng event xóa nét với `UNDO`.
+
 ## Ownership, retry và cleanup
 
 `files.boardFrame` giữ allocation đầy đủ, INTENT/BIND/retirement command,
@@ -70,7 +78,14 @@ processBytes của upload profile. Thiếu config/index/validator thì fail clos
 Provision có review trên DB riêng: ghép `boardFrameFileValidator` vào `$and` của
 validator files hiện có, giữ nguyên attachment/recording clauses, strict/error;
 tạo `boardFrameIndexes` từ `apps/server/src/files/board-frame-service.ts` cùng
-index M2 hiện có. Startup chỉ preflight, không tự collMod/createIndex DB người
+index M2 hiện có. Dùng chung `ix_board_frame_cleanup` với meeting-artifact
+sweeper. Trên DB đã có `ix_frame_pending_cleanup` tương đương, preflight chấp nhận
+tên cũ và runtime dùng hint theo key. Đối chiếu key theo thứ tự và options bằng
+`getIndexes()` trước khi provision. Nếu thiếu cả hai, tạo tên chuẩn. Nếu index
+hiện có khác định nghĩa, giữ nguyên và chuyển DBA review. Kiểm thêm các index
+`ix_frame_group_close`, `ix_meeting_group_close` và các index dọn chat trong
+[runbook cleanup](session-bootstrap-metadata.md#dọn-byte-và-tham-chiếu-sau-khi-phiên-kết-thúc).
+Startup chỉ preflight, không tự collMod/createIndex DB người
 dùng. Compose đã forward biến mới; không có secret mới hoặc deploy trong task.
 
 Xem [evidence và giới hạn](../test-evidence/2026-12-08-scrum-136-dependency-review.md).
