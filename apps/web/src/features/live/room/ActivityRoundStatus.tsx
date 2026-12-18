@@ -53,6 +53,21 @@ function RoundStatus({ runtime, projection }: Props) {
               ? `${scope.mode === 'ACTIVITY' ? 'Hoạt động' : 'Thảo luận'}: ${current?.name ?? 'Nhóm hiện tại'}`
               : 'Phòng chung'}
           </span>
+          {scope?.type === 'GROUP' && scope.mode === 'DISCUSSION' && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void runtime.run(
+                  'discussion.leave',
+                  { groupId: scope.groupId },
+                  projection.policyRevision,
+                )
+              }
+            >
+              Về phòng chung
+            </button>
+          )}
           {round && (
             <span role="timer" aria-label="Thời gian hoạt động còn lại" aria-live="off">
               {projection.phase === 'ACTIVITY_ENDING' || seconds === 0
@@ -68,7 +83,7 @@ function RoundStatus({ runtime, projection }: Props) {
             scope.mode === 'ACTIVITY' &&
             projection.phase === 'ACTIVITY' && (
               <>
-                <span>
+                <span className="activity-scope-hint">
                   {host
                     ? 'Bạn đang hỗ trợ nhóm này.'
                     : 'Mic, camera và chat chỉ trong nhóm. Về phòng chung sẽ tạm tắt mic.'}

@@ -1,3 +1,4 @@
+import { GroupEditorDialog } from './GroupEditorDialog';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type {
   ActivityDraft,
@@ -48,14 +49,17 @@ export function ActivityControls({
           {draft.phase === 'ready' &&
           eligibility.phase === 'ready' &&
           eligibility.result?.policyRevision === projection.policyRevision ? (
-            <ActivityDraftEditor
-              key={`${draft.draft?.draftId ?? 'new'}:${draft.draft?.draftRevision ?? 0}:${projection.policyRevision}`}
-              runtime={runtime}
-              projection={projection}
-              draft={draft.draft ?? null}
-              eligibility={eligibility}
-              busy={busy}
-            />
+            <GroupEditorDialog title="Tổ chức hoạt động nhóm" disabled={busy} wide>
+              {operation.message && <p role="status">{operation.message}</p>}
+              <ActivityDraftEditor
+                key={`${draft.draft?.draftId ?? 'new'}:${draft.draft?.draftRevision ?? 0}:${projection.policyRevision}`}
+                runtime={runtime}
+                projection={projection}
+                draft={draft.draft ?? null}
+                eligibility={eligibility}
+                busy={busy}
+              />
+            </GroupEditorDialog>
           ) : (
             <p>Chờ bản chuẩn bị và danh sách LIVE hiện hành trước khi sửa hoặc bắt đầu.</p>
           )}
@@ -278,20 +282,65 @@ function ActivityDraftEditor({
           </>
         ) : (
           <>
-            {names.map((name, index) => (
-              <label key={index}>
-                Tên nhóm {index + 1}
-                <input
-                  value={name}
-                  onChange={(e) => {
-                    change();
-                    setNames((values) =>
-                      values.map((value, i) => (i === index ? e.target.value : value)),
-                    );
-                  }}
-                />
-              </label>
-            ))}
+            <div className="activity-group-grid">
+              {names.map((name, index) => (
+                <section className="activity-group-card" key={index}>
+                  <label>
+                    Tên nhóm {index + 1}
+                    <input
+                      maxLength={80}
+                      value={name}
+                      onChange={(e) => {
+                        change();
+                        setNames((values) =>
+                          values.map((value, i) => (i === index ? e.target.value : value)),
+                        );
+                      }}
+                    />
+                  </label>
+                  <small>
+                    {Object.values(assignment).filter((group) => group === index).length} thành viên
+                    được phân
+                  </small>
+                  <ul>
+                    {candidates
+                      .filter((person) => assignment[person.participantId] === index)
+                      .map((person) => (
+                        <li key={person.participantId}>{person.displayName}</li>
+                      ))}
+                  </ul>
+                  {!candidates.some((person) => assignment[person.participantId] === index) && (
+                    <p className="group-empty">Chưa có thành viên</p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={names.length <= 1}
+                    aria-label={'Xóa nhóm ' + (index + 1)}
+                    onClick={() => {
+                      change();
+                      setNames((values) => values.filter((_, i) => i !== index));
+                      setAssignment((values) =>
+                        Object.fromEntries(
+                          Object.entries(values)
+                            .filter(([, group]) => group !== index)
+                            .map(([id, group]) => [id, group > index ? group - 1 : group]),
+                        ),
+                      );
+                    }}
+                  >
+                    Xóa nhóm
+                  </button>
+                </section>
+              ))}
+              <button
+                type="button"
+                className="activity-add-group"
+                disabled={names.length >= candidates.length}
+                onClick={() => updateCount(names.length + 1)}
+              >
+                + Thêm nhóm
+              </button>
+            </div>
             <p>Danh sách phân công không phải số người hiện diện trong nhóm.</p>
             {candidates.map((p) => (
               <label key={p.participantId}>
@@ -310,7 +359,7 @@ function ActivityDraftEditor({
                     });
                   }}
                 >
-                  <option value="">Không phân · ở MAIN</option>
+                  <option value="">Không phân · ở phòng chung</option>
                   {names.map((name, i) => (
                     <option key={i} value={i}>
                       {name || `Nhóm ${i + 1}`}
@@ -352,19 +401,21 @@ function ActivityDraftEditor({
         <section aria-label="Bản xem trước đã lưu">
           <h5>Bản xem trước đã lưu · {draft.durationMinutes} phút</h5>
           <p>Phân công dự kiến; chưa cấp quyền nhóm hoặc bắt đầu đồng hồ.</p>
-          {draft.groups.map((group, index) => (
-            <div key={index}>
-              <strong>{group.name}</strong>
-              <ul>
-                {group.participantIds.map((id) => (
-                  <li key={id}>
-                    {candidates.find((p) => p.participantId === id)?.displayName ??
-                      'Người không còn trong danh sách hợp lệ'}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
+          <div className="activity-group-grid">
+            {draft.groups.map((group, index) => (
+              <div className="activity-group-card" key={index}>
+                <strong>{group.name}</strong>
+                <ul>
+                  {group.participantIds.map((id) => (
+                    <li key={id}>
+                      {candidates.find((p) => p.participantId === id)?.displayName ??
+                        'Người không còn trong danh sách hợp lệ'}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
           {dirty && <p>Lưu các chỉnh sửa trước khi bắt đầu.</p>}
           {confirm ? (
             <div role="group" aria-label="Xác nhận bắt đầu hoạt động">

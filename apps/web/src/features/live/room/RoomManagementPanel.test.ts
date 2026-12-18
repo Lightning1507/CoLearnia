@@ -205,7 +205,7 @@ it('uses server canJoin and separates current membership from roster and call de
   const f = await fixture(member);
   try {
     expect(f.container.textContent).toContain('1 người trong nhóm');
-    expect(f.container.textContent).toContain('chưa cấp quyền vào nhóm');
+    expect(f.container.textContent).toContain('Những người được chọn có thể tự vào nhóm');
     expect(f.container.textContent).not.toContain('Vào hỗ trợ');
     expect(f.container.textContent).not.toContain('Kết thúc phiên');
     expect(

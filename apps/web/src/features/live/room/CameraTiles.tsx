@@ -273,7 +273,16 @@ function MeetingTile({
           <strong title={name}>{name}</strong>
           {local && <span>(Bạn)</span>}
         </div>
-        {!videoVisible && <small>{cameraStatus(camera, synchronized, playing)}</small>}
+        {!videoVisible && (
+          <span
+            className="meeting-camera-status"
+            title={cameraStatus(camera, synchronized, playing)}
+            aria-label={cameraStatus(camera, synchronized, playing)}
+          >
+            <WorkspaceIcon name={synchronized && !camera ? 'videoOff' : 'refresh'} />
+            <span className="sr-only">{cameraStatus(camera, synchronized, playing)}</span>
+          </span>
+        )}
       </div>
       {onPin && (
         <button

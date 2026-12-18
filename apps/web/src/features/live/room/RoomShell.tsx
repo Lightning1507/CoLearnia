@@ -352,6 +352,27 @@ function RoomContents({
           </div>
           <div className="live-room-position">{header?.position}</div>
         </header>
+        {participantProjection?.viewer.scope.type === 'GROUP' && (
+          <div className="meeting-group-scope" role="status">
+            <WorkspaceIcon name="people" />
+            <div>
+              <strong>
+                {participantProjection.groups?.find(
+                  (group) =>
+                    group.groupId ===
+                    (participantProjection.viewer.scope.type === 'GROUP'
+                      ? participantProjection.viewer.scope.groupId
+                      : ''),
+                )?.name ?? 'Nhóm của bạn'}
+              </strong>
+              <span>
+                {participantProjection.viewer.scope.mode === 'DISCUSSION'
+                  ? 'Trao đổi riêng trong nhóm · Vẫn theo dõi bài giảng phòng chung'
+                  : 'Hoạt động nhóm · Mic, camera và chat trong nhóm này'}
+              </span>
+            </div>
+          </div>
+        )}
         {recordingControls}
         <div className={sidePanel ? 'live-room-body live-room-has-panel' : 'live-room-body'}>
           <div

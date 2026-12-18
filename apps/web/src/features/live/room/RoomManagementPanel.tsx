@@ -53,14 +53,11 @@ export function RoomManagementPanel({
       ) : (
         <>
           <h4>{view === 'groups' ? 'Nhóm học tập' : 'Người tham gia LIVE'}</h4>
-          <CurrentHost projection={projection} />
-          <p>Quyền host được máy chủ cập nhật khi chuyển quyền hoặc kết nối lại.</p>
-          <p>
-            Danh sách chọn người gồm cả người ở nhóm. Đây không phải danh sách thành viên Workspace.
-          </p>
+          {view !== 'groups' && <CurrentHost projection={projection} />}
+          {view !== 'groups' && <p>Chọn người đang tham gia để quản lý cuộc họp.</p>}
           {eligibility.phase === 'loading' && <p role="status">Đang tải danh sách…</p>}
           {eligibility.phase === 'idle' && (
-            <p role="status">Tải lại danh sách trước khi chọn người.</p>
+            <p role="status">Cập nhật người tham gia trước khi chọn người.</p>
           )}
           {eligibility.message && <p role="status">{eligibility.message}</p>}
           <button
@@ -68,10 +65,10 @@ export function RoomManagementPanel({
             disabled={eligibility.phase === 'loading'}
             onClick={() => void runtime.refreshEligibility()}
           >
-            Tải lại danh sách
+            Cập nhật người tham gia
           </button>
           <button type="button" onClick={runtime.resync}>
-            Đồng bộ lại phòng
+            Cập nhật trạng thái phòng
           </button>
           <SelectionForms
             key={key + ':' + (eligibility.phase === 'ready' ? 'ready' : 'unavailable')}

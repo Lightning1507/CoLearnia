@@ -18,7 +18,11 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
-async function fixture(initial: SessionProjection = roomProjection, stale = false) {
+async function fixture(
+  initial: SessionProjection = roomProjection,
+  stale = false,
+  people = eligibilityParticipants,
+) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   let view = initial;
   let deadline: number | null = initial.round ? performance.now() + 60_000 : null;
@@ -79,7 +83,7 @@ async function fixture(initial: SessionProjection = roomProjection, stale = fals
   const root = createRoot(container);
   const eligibility = {
     phase: 'ready' as const,
-    result: { policyRevision: 1, participants: eligibilityParticipants },
+    result: { policyRevision: 1, participants: people },
   };
   const render = async (next = view) => {
     view = next;
@@ -290,4 +294,37 @@ it('samples the current clock immediately when a round starts after an idle room
     f.dispose();
   }
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('removes only the deleted group assignments and shifts later group indexes without issuing a command', async () => {
+  const otherId = '7'.repeat(24);
+  const f = await fixture(roomProjection, false, [
+    ...eligibilityParticipants,
+    { ...eligibilityParticipants[1]!, participantId: otherId, displayName: 'Chi' },
+  ]);
+  try {
+    await f.click('+ Thêm nhóm');
+    expect(f.container.querySelectorAll('.activity-group-card')).toHaveLength(3); // two editable cards and one saved preview
+    const choices = [
+      ...f.container.querySelectorAll<HTMLSelectElement>('.activity-draft select'),
+    ].filter((s) => s.closest('label')?.textContent?.includes('Phân nhóm cho'));
+    await act(async () => {
+      choices[1]!.value = '1';
+      choices[1]!.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const remove = f.container.querySelector<HTMLButtonElement>('[aria-label="Xóa nhóm 1"]')!;
+    await act(async () => remove.click());
+    const remaining = [
+      ...f.container.querySelectorAll<HTMLSelectElement>('.activity-draft select'),
+    ].filter((s) => s.closest('label')?.textContent?.includes('Phân nhóm cho'));
+    expect(remaining[0]!.value).toBe('');
+    expect(remaining[1]!.value).toBe('0');
+    expect(
+      f.command.mock.calls.some(
+        ([event]) => event === 'activity.draft.save' || event === 'activity.start',
+      ),
+    ).toBe(false);
+  } finally {
+    f.dispose();
+  }
 });
