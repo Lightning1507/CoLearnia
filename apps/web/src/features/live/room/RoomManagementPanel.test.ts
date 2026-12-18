@@ -18,7 +18,7 @@ import type { SessionProjectionState } from '../runtime/sessionProjectionRuntime
 afterEach(() => {
   vi.unstubAllGlobals();
 });
-async function fixture(initial = roomProjection) {
+async function fixture(initial = roomProjection, view: 'all' | 'groups' | 'participants' = 'all') {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   let current = initial;
   let syncing = false;
@@ -70,7 +70,7 @@ async function fixture(initial = roomProjection) {
           createElement(
             CallControllerContext.Provider,
             { value: source },
-            createElement(RoomManagementPanel, { runtime, projection: p }),
+            createElement(RoomManagementPanel, { runtime, projection: p, view }),
           ),
         ),
       ),
@@ -204,8 +204,8 @@ it('uses server canJoin and separates current membership from roster and call de
   };
   const f = await fixture(member);
   try {
-    expect(f.container.textContent).toContain('1 người trong nhóm');
-    expect(f.container.textContent).toContain('chưa cấp quyền vào nhóm');
+    expect(f.container.querySelector('[aria-label="1 người trong nhóm"]')).not.toBeNull();
+    expect(f.container.textContent).toContain('Được chọn tham gia');
     expect(f.container.textContent).not.toContain('Vào hỗ trợ');
     expect(f.container.textContent).not.toContain('Kết thúc phiên');
     expect(
@@ -262,7 +262,10 @@ it('shows only confirmed current host, including null during transfer and restor
 it('creates a roster from eligibility and exposes separate close-one/close-all commands to host', async () => {
   const f = await fixture();
   try {
-    const name = f.container.querySelector('input:not([type="checkbox"]):not([type="search"])')!;
+    await f.click('Tạo nhóm');
+    const name = f.container.querySelector(
+      '.discussion-controls input:not([type="checkbox"]):not([type="search"])',
+    )!;
     const purpose = f.container.querySelector('textarea')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
@@ -281,17 +284,103 @@ it('creates a roster from eligibility and exposes separate close-one/close-all c
       requestId: input.requestId,
       data: { status: 'completed', result: { groupId, policyRevision: 2, cleanupPending: false } },
     }));
-    await f.click('Tạo nhóm thảo luận');
+    await f.click('Tạo nhóm');
     expect(f.command.mock.lastCall).toEqual([
       'discussion.create',
       expect.objectContaining({
         payload: { name: 'Ôn tập', purpose: 'Giải bài tập', rosterParticipantIds: [memberId] },
       }),
     ]);
-    await f.click('Đóng nhóm Nhóm ôn tập');
+    await f.click('Đóng nhóm');
+    await f.click('Xác nhận đóng nhóm');
     expect(f.command.mock.lastCall?.[0]).toBe('discussion.close');
-    await f.click('Đóng tất cả nhóm thảo luận');
+    await f.click('Đóng tất cả');
+    await f.click('Xác nhận đóng nhóm');
     expect(f.command.mock.lastCall?.[0]).toBe('discussion.closeAll');
+  } finally {
+    f.dispose();
+  }
+});
+
+it('opens the same group tabs from participants and supports keyboard tab switching during a round', async () => {
+  const f = await fixture(roomProjection, 'participants');
+  try {
+    expect(f.container.querySelector('[role="tablist"]')).toBeNull();
+    await f.click('Mở nhóm học tập');
+    expect(f.container.querySelectorAll('.discussion-controls')).toHaveLength(1);
+    const tabs = [...f.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    await act(async () => {
+      tabs[0]!.focus();
+      tabs[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    expect(document.activeElement).toBe(tabs[1]);
+    expect(tabs[1]!.getAttribute('aria-selected')).toBe('true');
+    await f.render({ ...roomProjection, phase: 'ACTIVITY', policyRevision: 2 });
+    await f.click('Nhóm thảo luận');
+    expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');
+    expect(f.container.querySelector<HTMLDivElement>('[role="tabpanel"]')!.hidden).toBe(false);
+    await f.click('← Về danh sách thành viên');
+    expect(f.container.querySelector('[role="tablist"]')).toBeNull();
+  } finally {
+    f.dispose();
+  }
+});
+
+it('shows field validation without sending a command or asking for host approval', async () => {
+  const f = await fixture(roomProjection, 'groups');
+  try {
+    await f.click('Tạo nhóm');
+    await f.click('Tạo nhóm');
+    const form = f.container.querySelector('.discussion-controls form')!;
+    expect(form.querySelectorAll('[role="alert"]')).toHaveLength(3);
+    expect(form.querySelector('input')!.getAttribute('aria-invalid')).toBe('true');
+    expect(f.command.mock.calls.some(([event]) => event === 'discussion.create')).toBe(false);
+    expect(f.container.textContent).not.toContain('Duyệt nhóm');
+    await f.click('Hủy');
+    expect(f.container.querySelector('.discussion-controls form')).toBeNull();
+  } finally {
+    f.dispose();
+  }
+});
+
+it('locks an uncertain create and checks the same request rather than creating another group', async () => {
+  const f = await fixture(roomProjection, 'groups');
+  try {
+    await f.click('Tạo nhóm');
+    const form = f.container.querySelector('.discussion-controls form')!;
+    await act(async () => {
+      const name = form.querySelector('input')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        name,
+        'Ôn tập',
+      );
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+      const purpose = form.querySelector('textarea')!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+        purpose,
+        'Bài tập',
+      );
+      purpose.dispatchEvent(new Event('input', { bubbles: true }));
+      form.querySelector<HTMLInputElement>('[type="checkbox"]')!.click();
+    });
+    f.command.mockImplementation(async () => {
+      throw new Error('Network unavailable');
+    });
+    await f.click('Tạo nhóm');
+    expect(f.runtime.getSnapshot().phase).toBe('unknown');
+    expect(form.querySelector('fieldset')!.disabled).toBe(true);
+    const first = f.command.mock.calls.find(([event]) => event === 'discussion.create');
+    await f.click('Kiểm tra kết quả');
+    const creates = f.command.mock.calls.filter(([event]) => event === 'discussion.create');
+    expect(creates).toHaveLength(2);
+    expect(creates[1]).toEqual(first);
+    await f.render({
+      ...roomProjection,
+      hostParticipantId: memberId,
+      policyRevision: 2,
+      viewer: { ...roomProjection.viewer, role: 'MEMBER' },
+    });
+    expect(f.container.querySelector('.discussion-controls form')).toBeNull();
   } finally {
     f.dispose();
   }

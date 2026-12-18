@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { SessionProjection } from '@colearnia/contracts';
 import type { DiscussionRuntime } from '../runtime/discussionRuntime';
+import { DiscussionInvitationToast } from './DiscussionInvitationToast';
 
 // Display ticks only. The accepted projection runtime owns the one deadline;
 // neither this component nor panel mounting starts/ends a round or grants MAIN.
@@ -9,7 +10,12 @@ type Props = {
   projection: SessionProjection | null;
 };
 export function ActivityRoundStatus(props: Props) {
-  return <RoundStatus key={props.projection?.round?.roundId ?? 'idle'} {...props} />;
+  return (
+    <>
+      <DiscussionInvitationToast runtime={props.runtime} />
+      <RoundStatus key={props.projection?.round?.roundId ?? 'idle'} {...props} />
+    </>
+  );
 }
 function RoundStatus({ runtime, projection }: Props) {
   const [now, tick] = useState(() => performance.now());

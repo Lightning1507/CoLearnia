@@ -18,7 +18,12 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
-async function fixture(initial: SessionProjection = roomProjection, stale = false) {
+async function fixture(
+  initial: SessionProjection = roomProjection,
+  stale = false,
+  participants = eligibilityParticipants,
+  hasDraft = true,
+) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   let view = initial;
   let deadline: number | null = initial.round ? performance.now() + 60_000 : null;
@@ -48,7 +53,7 @@ async function fixture(initial: SessionProjection = roomProjection, stale = fals
       data: {
         status: 'completed',
         result: event.startsWith('activity.draft.')
-          ? { policyRevision: view.policyRevision, draft }
+          ? { policyRevision: view.policyRevision, draft: hasDraft ? draft : null }
           : event.startsWith('host.help.')
             ? {
                 policyRevision: view.policyRevision,
@@ -79,7 +84,7 @@ async function fixture(initial: SessionProjection = roomProjection, stale = fals
   const root = createRoot(container);
   const eligibility = {
     phase: 'ready' as const,
-    result: { policyRevision: 1, participants: eligibilityParticipants },
+    result: { policyRevision: 1, participants },
   };
   const render = async (next = view) => {
     view = next;
@@ -128,28 +133,37 @@ it('edits the server preview with participants from DISCUSSION, saves through th
   try {
     expect(f.container.textContent).toContain('Bình trong nhóm');
     expect(f.container.querySelector('[aria-label="Bản xem trước đã lưu"]')).not.toBeNull();
+    await f.click('Chỉnh sửa');
     const editor = f.container.querySelector('.activity-draft')!;
-    const group = [...editor.querySelectorAll('select')].find((s) =>
-      s.closest('label')?.textContent?.includes('Phân nhóm cho'),
-    )!;
+    const group = editor.querySelector<HTMLButtonElement>('[aria-label^="Phân nhóm cho"]')!;
     await act(async () => {
-      group.value = '';
-      group.dispatchEvent(new Event('change', { bubbles: true }));
+      group.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    });
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[role="menuitemradio"]')!.click();
     });
     const start = [...f.container.querySelectorAll('button')].find(
-      (b) => b.textContent === 'Bắt đầu hoạt động',
+      (b) => b.textContent === 'Bắt đầu',
     )!;
-    expect(start.disabled).toBe(true);
-    await f.click('Lưu bản chuẩn bị');
-    expect(f.container.textContent).toContain('ít nhất một người hợp lệ mỗi nhóm');
+    expect(start).toBeUndefined();
+    await f.click('Xem trước');
+    const error = f.container.querySelector('[role="alert"]')!;
+    expect(error.textContent).toContain('Chọn thành viên cho Nhóm bài tập');
+    expect(f.container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(group.closest('fieldset')!.getAttribute('aria-describedby')).toBe(error.id);
+    expect(f.container.querySelector('input[id*="-name-"]')!.getAttribute('aria-invalid')).toBe(
+      'false',
+    );
     expect(f.command.mock.calls.filter(([event]) => event === 'activity.draft.save')).toHaveLength(
       0,
     );
     await act(async () => {
-      group.value = '0';
-      group.dispatchEvent(new Event('change', { bubbles: true }));
+      group.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     });
-    await f.click('Lưu bản chuẩn bị');
+    await act(async () => {
+      document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')[1]!.click();
+    });
+    await f.click('Xem trước');
     expect(f.command.mock.calls.find(([event]) => event === 'activity.draft.save')).toEqual([
       'activity.draft.save',
       expect.objectContaining({
@@ -172,9 +186,8 @@ it('keeps stale drafts unstartable and removes editor when host rights change', 
   try {
     expect(f.container.textContent).toContain('Bản chuẩn bị đã cũ');
     expect(
-      [...f.container.querySelectorAll('button')].find(
-        (b) => b.textContent === 'Bắt đầu hoạt động',
-      )!.disabled,
+      [...f.container.querySelectorAll('button')].find((b) => b.textContent === 'Bắt đầu')!
+        .disabled,
     ).toBe(true);
     await f.render({
       ...roomProjection,
@@ -192,9 +205,13 @@ it('keeps stale drafts unstartable and removes editor when host rights change', 
 it('confirms start explicitly and never exposes manual end or host move controls', async () => {
   const f = await fixture();
   try {
-    await f.click('Bắt đầu hoạt động');
+    await f.click('Bắt đầu');
     expect(f.command.mock.calls.some(([event]) => event === 'activity.start')).toBe(false);
-    await f.click('Xác nhận bắt đầu hoạt động');
+    expect(
+      f.container.querySelector('[aria-label="Xác nhận bắt đầu hoạt động"] .group-form-actions')
+        ?.children,
+    ).toHaveLength(2);
+    await f.click('Bắt đầu');
     expect(f.command.mock.calls.find(([event]) => event === 'activity.start')?.[1]).toMatchObject({
       payload: { draftId: f.draft.draftId, draftRevision: 1 },
       expectedPolicyRevision: 1,
@@ -290,4 +307,222 @@ it('samples the current clock immediately when a round starts after an idle room
     f.dispose();
   }
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('requires valid duration before preview and discards edits only on explicit cancel', async () => {
+  const f = await fixture();
+  try {
+    await f.click('Chỉnh sửa');
+    const duration = f.container.querySelector<HTMLInputElement>('input[type="number"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        duration,
+        '0',
+      );
+      duration.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await f.click('Xem trước');
+    expect(duration.getAttribute('aria-invalid')).toBe('true');
+    expect(f.command.mock.calls.some(([event]) => event === 'activity.draft.save')).toBe(false);
+    await f.click('Hủy');
+    expect(f.container.querySelector('[aria-label="Bản xem trước đã lưu"]')?.textContent).toContain(
+      '5 phút',
+    );
+    await f.click('Bắt đầu');
+    await f.render({
+      ...roomProjection,
+      policyRevision: 2,
+      hostParticipantId: memberId,
+      viewer: { ...roomProjection.viewer, role: 'MEMBER' },
+    });
+    expect(f.container.querySelector('[aria-label="Xác nhận bắt đầu hoạt động"]')).toBeNull();
+    expect(f.command.mock.calls.some(([event]) => event === 'activity.start')).toBe(false);
+  } finally {
+    f.dispose();
+  }
+});
+
+it('requests a server random preview with the selected roster, without starting the round', async () => {
+  const f = await fixture();
+  try {
+    await f.click('Chỉnh sửa');
+    const mode = f.container.querySelector<HTMLInputElement>(
+      'input[type="radio"][value="RANDOM"]',
+    )!;
+    await act(async () => {
+      mode.click();
+    });
+    expect(mode.checked).toBe(true);
+    await f.click('Xem trước');
+    expect(
+      f.command.mock.calls.find(([event]) => event === 'activity.draft.save')?.[1],
+    ).toMatchObject({
+      payload: { assignment: { mode: 'RANDOM', participantIds: [memberId], groupCount: 1 } },
+    });
+    expect(f.command.mock.calls.some(([event]) => event === 'activity.start')).toBe(false);
+    expect(f.container.querySelector('[aria-label="Bản xem trước đã lưu"]')).not.toBeNull();
+  } finally {
+    f.dispose();
+  }
+});
+
+it('keeps empty participant state neutral and disables preview instead of blaming a valid group name', async () => {
+  const f = await fixture(
+    roomProjection,
+    false,
+    eligibilityParticipants.filter((p) => p.role === 'HOST'),
+    false,
+  );
+  try {
+    const preview = [...f.container.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Xem trước',
+    )!;
+    expect(preview.disabled).toBe(true);
+    expect(f.container.querySelectorAll('[role="alert"]')).toHaveLength(0);
+    expect(f.container.textContent).toContain('Chưa có thành viên.');
+    expect(f.command.mock.calls.some(([event]) => event === 'activity.draft.save')).toBe(false);
+  } finally {
+    f.dispose();
+  }
+});
+
+it('links a name error only to the name field, focuses it, and clears the error when corrected', async () => {
+  const f = await fixture();
+  try {
+    await f.click('Chỉnh sửa');
+    const name = f.container.querySelector<HTMLInputElement>('input[id*="-name-"]')!;
+    const fillName = async (value: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+          name,
+          value,
+        );
+        name.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    await fillName('');
+    await f.click('Xem trước');
+    const error = f.container.querySelector('[role="alert"]')!;
+    expect(error.textContent).toBe('Tên nhóm cần từ 1 đến 80 ký tự.');
+    expect(name.getAttribute('aria-describedby')).toBe(error.id);
+    expect(document.activeElement).toBe(name);
+    expect(f.container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(f.command.mock.calls.some(([event]) => event === 'activity.draft.save')).toBe(false);
+    await fillName('Nhóm mới');
+    expect(f.container.querySelectorAll('[role="alert"]')).toHaveLength(0);
+    expect(name.hasAttribute('aria-describedby')).toBe(false);
+  } finally {
+    f.dispose();
+  }
+});
+
+it('cancels a new activity form without a command and opens a fresh form on request', async () => {
+  const f = await fixture(roomProjection, false, eligibilityParticipants, false);
+  try {
+    const duration = f.container.querySelector<HTMLInputElement>('input[type="number"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        duration,
+        '30',
+      );
+      duration.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await f.click('Hủy');
+    expect(f.container.querySelector('form')).toBeNull();
+    expect(
+      f.command.mock.calls.some(
+        ([event]) => event === 'activity.draft.save' || event === 'activity.start',
+      ),
+    ).toBe(false);
+    await f.click('Chuẩn bị hoạt động');
+    expect(f.container.querySelector<HTMLInputElement>('input[type="number"]')!.value).toBe('15');
+  } finally {
+    f.dispose();
+  }
+});
+
+it('blocks a saved preview with ineligible participants even before the server marks the draft stale', async () => {
+  const f = await fixture(
+    roomProjection,
+    false,
+    eligibilityParticipants.filter((p) => p.role === 'HOST'),
+  );
+  try {
+    expect(f.container.querySelector('[aria-label="Bản xem trước đã lưu"]')).not.toBeNull();
+    const start = [...f.container.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Bắt đầu',
+    )!;
+    expect(start.disabled).toBe(true);
+    expect(f.container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Có thành viên không còn hợp lệ',
+    );
+    expect(f.command.mock.calls.some(([event]) => event === 'activity.start')).toBe(false);
+  } finally {
+    f.dispose();
+  }
+});
+
+it('shows a concise group-count limit beside the count field and never saves an invalid count', async () => {
+  const f = await fixture();
+  try {
+    await f.click('Chỉnh sửa');
+    const count = f.container.querySelectorAll<HTMLInputElement>('input[type="number"]')[1]!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(count, '2');
+      count.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await f.click('Xem trước');
+    const message = document.getElementById(count.getAttribute('aria-describedby')!)!;
+    expect(message.textContent).toBe('Tối đa 1 nhóm.');
+    expect(count.closest('.group-field')!.contains(message)).toBe(true);
+    expect(document.activeElement).toBe(count);
+    expect(f.command.mock.calls.some(([event]) => event === 'activity.draft.save')).toBe(false);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(count, '1');
+      count.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(count.getAttribute('aria-invalid')).toBe('false');
+    expect(count.hasAttribute('aria-describedby')).toBe(false);
+  } finally {
+    f.dispose();
+  }
+});
+
+it('validates count on blur without submitting or showing errors for untouched fields', async () => {
+  const f = await fixture();
+  try {
+    await f.click('Chỉnh sửa');
+    const count = f.container.querySelectorAll<HTMLInputElement>('input[type="number"]')[1]!;
+    const name = f.container.querySelector<HTMLInputElement>('input[id*="-name-"]')!;
+    const enter = async (value: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+          count,
+          value,
+        );
+        count.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    await enter('5');
+    expect(count.getAttribute('aria-invalid')).toBe('false');
+    expect(f.container.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => {
+      count.focus();
+      name.focus();
+    });
+    const error = document.getElementById(count.getAttribute('aria-describedby')!)!;
+    expect(error.textContent).toBe('Tối đa 1 nhóm.');
+    expect(document.activeElement).toBe(name);
+    expect(f.container.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(f.command.mock.calls.some(([event]) => event === 'activity.draft.save')).toBe(false);
+    await enter('1');
+    expect(count.getAttribute('aria-invalid')).toBe('false');
+    expect(count.hasAttribute('aria-describedby')).toBe(false);
+    expect(f.container.querySelector('[role="alert"]')).toBeNull();
+    await enter('2');
+    expect(count.getAttribute('aria-invalid')).toBe('true');
+    await f.click('Hủy');
+    await f.click('Chỉnh sửa');
+    expect(f.container.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    f.dispose();
+  }
 });

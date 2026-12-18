@@ -1,5 +1,16 @@
 @import 'tailwindcss';
 @import './tokens.css';
+@import 'tw-animate-css';
+@theme inline {
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+}
 
 /* Lobby surfaces and controls follow docs/figma-ui/src/index.css. */
 :root {
