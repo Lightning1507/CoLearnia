@@ -3,6 +3,7 @@ import type { RefObject } from 'react';
 import { observeStageVideoContentRect } from '../room/stageVideoContentRect';
 import type { StageVideoContentRect } from '../room/stageVideoContentRect';
 import { attachLocalBoard } from './localBoard';
+import { BoardClearButton } from './BoardClearButton';
 import { MainBoardDrawingLayer } from './MainBoardDrawingLayer';
 import type { MainBoardView } from './MainBoardDrawingLayer';
 
@@ -134,16 +135,12 @@ function LocalDrawingLayer({ rect }: { rect: StageVideoContentRect | null }) {
         >
           Vẽ trên máy này
         </button>
-        <button
-          type="button"
-          className="rounded px-2 py-1 hover:bg-white/20 disabled:opacity-50"
+        <BoardClearButton
+          context="local"
           disabled={!usable || status === 'error'}
-          onClick={() => {
-            if (window.confirm('Xóa toàn bộ nét vẽ trên máy này?')) board.current?.clear();
-          }}
-        >
-          Xóa nét vẽ
-        </button>
+          local
+          onClear={() => board.current?.clear()}
+        />
         {status !== 'ready' && (
           <span role="status" className="self-center px-2">
             {status === 'full' ? 'Đã đạt giới hạn nét vẽ.' : 'Không thể mở vùng vẽ.'}

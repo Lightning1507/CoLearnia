@@ -12,6 +12,7 @@ import { BoardFrameCaptureError, captureBoardFrame } from './captureBoardFrame';
 import type { BoardFrameCaptureLimits } from './captureBoardFrame';
 import { BoardPanelContext } from './boardPanelContext';
 import './boardControls.css';
+import { BoardClearButton } from './BoardClearButton';
 import { BoardCaptureContext } from './boardCaptureContext';
 import { captureBoardImage } from './captureBoardImage';
 
@@ -365,24 +366,24 @@ export function MainBoardDrawingLayer({
           >
             Hoàn tác
           </button>
-          <button
-            type="button"
+          <BoardClearButton
+            context={JSON.stringify([
+              contextKey,
+              state.snapshot?.context.contextVersion,
+              state.snapshot?.version,
+              frame?.frameId,
+              projection.policyRevision,
+            ])}
             disabled={
               !(frozen
                 ? frame?.ownerParticipantId === projection.viewer.participantId ||
                   projection.viewer.role === 'HOST'
                 : canClear) ||
               !state.snapshot?.strokes.length ||
-              state.busy
+              Boolean(state.busy)
             }
-            className="rounded px-2 py-1 hover:bg-white/20 disabled:opacity-50"
-            onClick={() => {
-              const clear = actions.current?.clear;
-              if (clear && window.confirm('Xóa toàn bộ nét vẽ trên màn hình này?')) clear();
-            }}
-          >
-            Xóa hết
-          </button>
+            onClear={() => actions.current?.clear()}
+          />
           {canFreeze && (
             <>
               <button

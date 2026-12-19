@@ -230,12 +230,20 @@ try {
   await touch('touchMove', centerY + 30);
   await touch('touchEnd');
   await until(() => alpha(0.5, 0.52), 'Touch did not draw after cancellation');
-  await evaluate(`(() => {
-    window.confirm = () => true;
-    [...document.querySelectorAll('.live-stage-video-frame button')].find(
-      (button) => button.textContent.trim() === 'Xóa nét vẽ',
-    ).click();
-  })()`);
+  const openClear = () =>
+    evaluate(`[...document.querySelectorAll('.live-stage-video-frame button')].find(
+    (button) => button.textContent.trim() === 'Xóa nét vẽ',
+  ).click()`);
+  await openClear();
+  const clearDialog = '.live-stage-video-frame dialog[open]';
+  assert.equal(
+    await evaluate(`document.querySelector('${clearDialog} h2').textContent`),
+    'Xóa toàn bộ nét vẽ?',
+  );
+  await click(`${clearDialog} button:first-child`);
+  assert(await alpha(0.5, 0.52), 'Cancel removed the touch stroke');
+  await openClear();
+  await click(`${clearDialog} button:last-child`);
   await until(async () => (await alpha(0.5, 0.52)) === 0, 'Clear retained the touch stroke');
   await evaluate(`(() => {
     const canvas = ${board};
