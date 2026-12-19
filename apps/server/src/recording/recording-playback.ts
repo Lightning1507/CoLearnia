@@ -44,6 +44,48 @@ export function createRecordingPlayback(input: {
   const router = Router();
   const query = { timeoutMS: input.queryMs };
   let pending = 0;
+  const waiting = new Set<{ grant: () => void }>();
+  const acquireAdmission = async (signal: AbortSignal) => {
+    signal.throwIfAborted();
+    if (pending < input.processLimit) pending++;
+    else {
+      if (waiting.size >= input.processLimit * 2) throw new UploadError('SERVER_BUSY');
+      await new Promise<void>((resolve, reject) => {
+        const cleanup = () => {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', abort);
+        };
+        const cancel = (error: unknown) => {
+          if (!waiting.delete(waiter)) return;
+          cleanup();
+          reject(error);
+        };
+        const abort = () => cancel(signal.reason);
+        const waiter = {
+          grant() {
+            cleanup();
+            resolve();
+          },
+        };
+        const timer = setTimeout(
+          () => cancel(new UploadError('SERVER_BUSY')),
+          Math.min(1000, input.queryMs),
+        );
+        waiting.add(waiter);
+        signal.addEventListener('abort', abort, { once: true });
+      });
+    }
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      const next = waiting.values().next().value;
+      if (next) {
+        waiting.delete(next);
+        next.grant();
+      } else pending--;
+    };
+  };
 
   const open = (list: boolean) => async (req: import('express').Request, res: AuthResponse) => {
     const actor = requireVerifiedSession(res)?.context;
@@ -52,14 +94,11 @@ export function createRecordingPlayback(input: {
       authFailure(res, 'DEPENDENCY_UNAVAILABLE', 'Chưa thể mở bản ghi.');
       return;
     }
-    if (pending >= input.processLimit) {
-      authFailure(res, 'SERVER_BUSY', 'Vui lòng thử lại.');
-      return;
-    }
-    pending++;
+    let releaseAdmission: (() => void) | undefined;
     const disconnect = new AbortController();
     const onClose = () => disconnect.abort();
     res.once('close', onClose);
+    if (res.destroyed) onClose();
     const deadline = AbortSignal.any([
       disconnect.signal,
       AbortSignal.timeout(Math.max(0, Math.min(120_000, Date.parse(actor.expiresAt) - Date.now()))),
@@ -68,6 +107,9 @@ export function createRecordingPlayback(input: {
     const objectId = (value: unknown) =>
       Types.ObjectId.createFromHexString(workspaceDocumentIdSchema.parse(value).toLowerCase());
     try {
+      releaseAdmission = await acquireAdmission(deadline);
+      deadline.throwIfAborted();
+      if (!input.ready()) throw new UploadError('DEPENDENCY_UNAVAILABLE');
       const workspace = objectId(req.params.workspaceId);
       const channel = objectId(req.params.channelId);
       const workspaceId = workspace.toHexString();
@@ -175,6 +217,9 @@ export function createRecordingPlayback(input: {
         },
         { signal: deadline },
       );
+      // Metadata admission ends before streaming. Active byte transfers remain
+      // bounded by the shared download registry and its Workspace quota.
+      releaseAdmission();
       if (!result) return;
       const { file, range } = result;
       const headers = {
@@ -247,7 +292,7 @@ export function createRecordingPlayback(input: {
     } finally {
       slot?.release();
       res.off('close', onClose);
-      pending--;
+      releaseAdmission?.();
     }
   };
 

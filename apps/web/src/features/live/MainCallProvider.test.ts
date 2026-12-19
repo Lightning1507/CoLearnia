@@ -245,7 +245,10 @@ it('mounts DISCUSSION/host and collaboration panels in the call entry without re
       await new Promise((resolve) => setTimeout(resolve, 30));
     });
     expect(fetchList).toHaveBeenCalled();
-    expect(container.textContent).toContain('Chỉ hiển thị video đã lưu hoàn tất');
+    expect(container.textContent).toContain('Mở kênh bản ghi');
+    expect(container.querySelector('a[href$="/recordings"]')?.getAttribute('href')).toContain(
+      '/recordings',
+    );
     await click('Đóng panel');
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Tùy chọn cuộc họp');
     expect(container.querySelector('video')).toBe(video);

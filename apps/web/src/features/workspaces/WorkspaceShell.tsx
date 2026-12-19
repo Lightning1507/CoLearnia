@@ -20,6 +20,7 @@ import './workspace-shell.css';
 import './workspace-interior.css';
 import { CallDockRegistration, MeetingNavigation } from './meeting-navigation';
 import { DirectNavigationContext } from '../direct/direct-navigation';
+import { Film } from 'lucide-react';
 
 const roleNames = { OWNER: 'Chủ Workspace', ADMIN: 'Quản trị viên', MEMBER: 'Thành viên' };
 
@@ -49,11 +50,21 @@ function closeOnBackdrop(event: MouseEvent<HTMLDialogElement>) {
     event.currentTarget.close();
 }
 
-function ChannelIcon({ channel }: { channel: ChannelSummary }) {
+function ChannelIcon({
+  channel,
+  recordings = false,
+}: {
+  channel: ChannelSummary;
+  recordings?: boolean;
+}) {
   return (
     <span className="ws-channel-icon" aria-hidden="true">
       {channel.accessMode === 'PRIVATE' && <WorkspaceIcon name="lock" />}
-      <WorkspaceIcon name={channel.type === 'LIVE' ? 'video' : 'hash'} />
+      {recordings ? (
+        <Film size={20} />
+      ) : (
+        <WorkspaceIcon name={channel.type === 'LIVE' ? 'video' : 'hash'} />
+      )}
     </span>
   );
 }
@@ -65,6 +76,7 @@ function ChannelGroup({
   onSelect,
   actions,
   live,
+  recordings = false,
 }: {
   label: string;
   channels: readonly ChannelSummary[];
@@ -72,6 +84,7 @@ function ChannelGroup({
   onSelect: (channel: ChannelSummary) => void;
   actions?: ReactNode;
   live?: boolean;
+  recordings?: boolean;
 }) {
   const headingId = useId();
   const listId = useId();
@@ -103,14 +116,16 @@ function ChannelGroup({
               aria-label={
                 channel.name +
                 ' · ' +
-                (live ? 'Phòng trực tiếp' : 'Kênh trò chuyện') +
+                (recordings ? 'Kênh bản ghi' : live ? 'Phòng trực tiếp' : 'Kênh trò chuyện') +
                 (channel.accessMode === 'PRIVATE' ? ' · Riêng tư' : '')
               }
               aria-current={channel.id === selectedId ? 'page' : undefined}
               onClick={() => onSelect(channel)}
             >
-              <ChannelIcon channel={channel} />
-              <span className="ws-truncate">{channel.name}</span>
+              <ChannelIcon channel={channel} recordings={recordings} />
+              <span className="ws-truncate">
+                {recordings ? `Bản ghi · ${channel.name}` : channel.name}
+              </span>
             </button>
           </li>
         ))}
@@ -124,6 +139,7 @@ export function WorkspaceShell({
   channels,
   panel,
   onSelectChannel,
+  onSelectRecordings,
   onOpenWorkspaceList,
   workspaceChoices,
   onPickerOpen,
@@ -297,10 +313,24 @@ export function WorkspaceShell({
         <ChannelGroup
           label="Họp trực tiếp"
           channels={accessible.filter(({ type }) => type === 'LIVE')}
-          selectedId={selected?.id}
+          selectedId={panel.kind === 'recordings' ? undefined : selected?.id}
           live
           onSelect={select}
         />
+        {onSelectRecordings && accessible.some(({ type }) => type === 'LIVE') && (
+          <ChannelGroup
+            label="Bản ghi"
+            channels={accessible.filter(({ type }) => type === 'LIVE')}
+            recordings
+            selectedId={panel.kind === 'recordings' ? selected?.id : undefined}
+            onSelect={(channel) => {
+              focusChannelAfterDrawer.current = useDrawer && drawer.current?.open === true;
+              closeDrawer();
+              setContext(undefined);
+              onSelectRecordings(channel);
+            }}
+          />
+        )}
         {directSidebar ? (
           <DirectNavigationContext.Provider value={closeDrawer}>
             {directSidebar}
@@ -417,7 +447,7 @@ export function WorkspaceShell({
           )}
           {selected && (
             <span className="ws-channel-mark">
-              <ChannelIcon channel={selected} />
+              <ChannelIcon channel={selected} recordings={panel.kind === 'recordings'} />
             </span>
           )}
           <div className="ws-header-copy">
@@ -431,7 +461,9 @@ export function WorkspaceShell({
                   aria-controls={context ? contextId : undefined}
                   onClick={() => showContext('channel')}
                 >
-                  <span className="ws-truncate">{selected.name}</span>
+                  <span className="ws-truncate">
+                    {panel.kind === 'recordings' ? `Bản ghi · ${selected.name}` : selected.name}
+                  </span>
                   <WorkspaceIcon name="chevron" />
                 </button>
               ) : (

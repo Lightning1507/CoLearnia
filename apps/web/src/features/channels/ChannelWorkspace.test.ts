@@ -8,7 +8,12 @@ import { sidebarFixture, workspaceFixture } from '../workspaces/workspace-fixtur
 import { MainCallProvider } from '../live/MainCallProvider';
 import { CallControllerOwner } from '../live/runtime/callController';
 
-function renderEmptyPage(nextCursor: string | null, channelId?: string, includeLive = false) {
+function renderEmptyPage(
+  nextCursor: string | null,
+  channelId?: string,
+  includeLive = false,
+  recordings = false,
+) {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const userId = workspaceFixture.ownerId;
   const expiresAt = '2099-01-01T00:00:00.000Z';
@@ -35,7 +40,7 @@ function renderEmptyPage(nextCursor: string | null, channelId?: string, includeL
           {
             initialEntries: [
               channelId
-                ? `/workspaces/${workspaceFixture.id}/channels/${channelId}/live`
+                ? `/workspaces/${workspaceFixture.id}/channels/${channelId}/${recordings ? 'recordings' : 'live'}`
                 : `/workspaces/${workspaceFixture.id}`,
             ],
           },
@@ -45,7 +50,7 @@ function renderEmptyPage(nextCursor: string | null, channelId?: string, includeL
               Routes,
               null,
               createElement(Route, {
-                path: '/workspaces/:workspaceId/channels/:channelId/live',
+                path: `/workspaces/:workspaceId/channels/:channelId/${recordings ? 'recordings' : 'live'}`,
                 element: createElement(ChannelWorkspace, {
                   workspace: { ...workspaceFixture, role: 'MEMBER' },
                   userId,
@@ -96,4 +101,17 @@ it('reports no accessible channels only once all pages are exhausted', () => {
   const markup = renderEmptyPage(null);
   expect(markup).toContain('Bạn chưa có kênh nào có thể truy cập.');
   expect(markup).not.toContain('Xem thêm kênh');
+});
+it('opens a recording channel inside the workspace frame without joining the LIVE room', () => {
+  const channel = sidebarFixture.find(({ channel }) => channel.type === 'LIVE')!.channel;
+  const markup = renderEmptyPage(null, channel.id, true, true);
+  expect(markup).toContain('data-testid="workspace-shell"');
+  expect(markup).toContain('Bản ghi · ' + channel.name);
+  expect(markup).toContain('aria-label="Kênh bản ghi"');
+  expect(markup).not.toContain('Vào phòng trực tiếp');
+});
+it('does not mount a recording channel for a room absent from the authorized list', () => {
+  const markup = renderEmptyPage(null, 'f'.repeat(24), false, true);
+  expect(markup).toContain('Kênh không còn khả dụng');
+  expect(markup).not.toContain('aria-label="Kênh bản ghi"');
 });

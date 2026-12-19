@@ -1,0 +1,58 @@
+{
+  "branch": "codex/recording-controls-library",
+  "sourceState": "uncommitted working tree",
+  "files": [
+    {
+      "path": "scripts/recording_stage.py",
+      "sha256": "11037fe00f690fe1ae9bde1191511c92f42f72d22b2550a74010699de3ec4bce"
+    },
+    {
+      "path": "scripts/recording_capture.py",
+      "sha256": "a022b7d48c245acf3a00f40f69790cb253141a630137a7020dc7e073ede2376d"
+    },
+    {
+      "path": "scripts/recording-helper.py",
+      "sha256": "797ca5c7ac8c6a33d5fb23c8e126d75eb9a9d5ca4eedaaf63ba51f48c7ea9430"
+    },
+    {
+      "path": "scripts/test_recording_stage.py",
+      "sha256": "54a1e1b323b4c65b0e45ae8a418b2ded631e020ed638f02f8422878d2c920147"
+    },
+    {
+      "path": "scripts/test-recording-grid.native.mjs",
+      "sha256": "7619747856b3381c4aa38f65b4686e08af606613a759a8817e86ee3e3f6fccc8"
+    },
+    {
+      "path": "apps/server/Dockerfile",
+      "sha256": "3dab62c149c32379a9098a16ff9f63cd7b7a4b8cef227e54a7af2d0acfccbd22"
+    },
+    {
+      "path": "infra/recording-runtime/Dockerfile.test",
+      "sha256": "7a42d38c9a284423026bebd104018d30d909eb21b7e43841a5bceddb2aebcb99"
+    },
+    {
+      "path": "infra/recording-poc/Dockerfile",
+      "sha256": "aa0c57f29b13ec0bac61a1f4d13c894525d77298eebe291bd2afc108999287fa"
+    },
+    {
+      "path": "docs/runbooks/main-recording.md",
+      "sha256": "e31aef3f58eb347c6cd41777e2ebf415674f198eb6e0af7de5dfe5414c671afd"
+    },
+    {
+      "path": "docs/product/recording.md",
+      "sha256": "062f4f9010f5ae8831928738a8599be9577b45325b7a4f4f715995ff0726b577"
+    },
+    {
+      "path": "docs/test-evidence/2026-12-19-recording-stage-off.png",
+      "sha256": "18d2c214ed2af7b3856580ee0f96ed589ffcc0a9efc25129225007623c5994ac"
+    },
+    {
+      "path": "docs/test-evidence/2026-12-19-recording-stage-on.png",
+      "sha256": "7494615579f593a19ff5eb05af601285d882f7b2344675b1bfb4390c9a6fcda5"
+    },
+    {
+      "path": "docs/test-evidence/2026-12-19-recording-stage-share.png",
+      "sha256": "4fe63c27efa14221fb7c17781dba3690586bc5a668cd4d750ed2b835dc27ce10"
+    }
+  ]
+}

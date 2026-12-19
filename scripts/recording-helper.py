@@ -15,7 +15,7 @@ from recording_capture import Capture, Gst, SECOND
 MAX_LINE = 64 * 1024
 REQUIRED = ("rtpbin", "udpsrc", "rtpvp8depay", "rtpopusdepay", "vp8dec", "opusdec",
             "compositor", "audiomixer", "x264enc", "h264parse", "avenc_aac", "aacparse",
-            "mp4mux", "fdsink", "videotestsrc", "audiotestsrc", "textoverlay")
+            "mp4mux", "fdsink", "videotestsrc", "audiotestsrc", "textoverlay", "cairooverlay", "aspectratiocrop")
 
 
 def emit(**value):

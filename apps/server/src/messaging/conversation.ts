@@ -26,6 +26,7 @@ export const directConversationListIndex = {
   name: 'ix_conv_direct_member',
   key: { workspaceId: 1, 'scope.participantUserIds': 1, _id: -1 },
   partialFilterExpression: { kind: 'DIRECT' },
+  objectIdArrayField: 'scope.participantUserIds',
 } satisfies IndexRequirement;
 
 const objectId = z.instanceof(Types.ObjectId);
