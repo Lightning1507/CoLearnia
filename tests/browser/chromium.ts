@@ -201,6 +201,14 @@ export async function chromium() {
       await rpc('Page.navigate', { url }, session);
       return {
         protocolDiagnostics: () => wire.get(session) ?? [],
+        async pressEscape() {
+          for (const type of ['keyDown', 'keyUp'])
+            await rpc(
+              'Input.dispatchKeyEvent',
+              { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 },
+              session,
+            );
+        },
         async pressTab(shift = false) {
           await rpc(
             'Input.dispatchKeyEvent',

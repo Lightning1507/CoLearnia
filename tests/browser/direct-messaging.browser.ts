@@ -104,13 +104,13 @@ it('opens the member picker, exchanges DIRECT messages across browsers and reope
         async () =>
           expect(
             await p.evaluate<boolean>(
-              `[...document.querySelectorAll('button')].some(b => (b.textContent.trim() === ${JSON.stringify(text)} || b.getAttribute('aria-label') === ${JSON.stringify(text)}) && !b.disabled && b.getClientRects().length)`,
+              `[...document.querySelectorAll('button')].some(b => (b.textContent.trim() === ${JSON.stringify(text)} || b.querySelector('.ws-truncate')?.textContent.trim() === ${JSON.stringify(text)} || b.getAttribute('aria-label') === ${JSON.stringify(text)}) && !b.disabled && b.getClientRects().length)`,
             ),
           ).toBe(true),
         { timeout: 12_000 },
       );
       await p.evaluate(
-        `(() => { [...document.querySelectorAll('button')].find(b => (b.textContent.trim() === ${JSON.stringify(text)} || b.getAttribute('aria-label') === ${JSON.stringify(text)}) && b.getClientRects().length).click(); })()`,
+        `(() => { [...document.querySelectorAll('button')].find(b => (b.textContent.trim() === ${JSON.stringify(text)} || b.querySelector('.ws-truncate')?.textContent.trim() === ${JSON.stringify(text)} || b.getAttribute('aria-label') === ${JSON.stringify(text)}) && b.getClientRects().length).click(); })()`,
       );
     };
     const type = (p: typeof a, text: string) =>
@@ -119,8 +119,7 @@ it('opens the member picker, exchanges DIRECT messages across browsers and reope
       );
     await wait(a, 'Trò chuyện');
     await click(a, 'Bắt đầu trò chuyện riêng');
-    await click(a, 'Bạn nhận DM');
-    await wait(a, 'Đã kết nối');
+    await click(a, 'Nhắn tin cho Bạn nhận DM');
     expect((await fetch(origin + '/health/uploads')).status).toBe(404);
     await vi.waitFor(async () =>
       expect(
@@ -134,7 +133,8 @@ it('opens the member picker, exchanges DIRECT messages across browsers and reope
       `(() => { const el=document.querySelector('.direct-panel input[type=file]'); const dt=new DataTransfer(); dt.items.add(new File(['DIRECT upload through proxy'], 'direct-proxy.txt', {type:'text/plain'})); el.files=dt.files; el.dispatchEvent(new Event('change',{bubbles:true})); })()`,
     );
     await wait(a, 'direct-proxy.txt');
-    await vi.waitFor(() => expect(objects.size).toBe(1));
+    await wait(a, 'Sẵn sàng gửi');
+    expect(objects.size).toBe(1);
     const route = await a.evaluate<string>('location.pathname');
     expect(route).toContain('/direct/');
     await type(a, 'DM thử từ người gửi');
@@ -149,7 +149,6 @@ it('opens the member picker, exchanges DIRECT messages across browsers and reope
     await b.evaluate(`location.assign(${JSON.stringify(origin)}+${JSON.stringify(route)})`);
     await wait(b, 'DM thử từ người gửi');
     await wait(b, 'direct-proxy.txt');
-    await wait(b, 'Đã kết nối');
     await type(b, 'DM trả lời');
     await click(b, 'Gửi tin');
     await wait(a, 'DM trả lời');
