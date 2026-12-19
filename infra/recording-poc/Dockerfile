@@ -1,5 +1,5 @@
 # SCRUM-122 only: reproducible helper profile, not the production application image.
-FROM node:26.13.1-bookworm-slim
+FROM node:26.15.1-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates python3 python3-gi gir1.2-gstreamer-1.0 \
     gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \

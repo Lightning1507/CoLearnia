@@ -1,4 +1,4 @@
-FROM node:26.13.1-bookworm-slim AS build
+FROM node:26.15.1-bookworm-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip build-essential ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN npm install --global pnpm@11.5.2
 WORKDIR /repo
@@ -14,7 +14,7 @@ COPY . .
 RUN pnpm --filter @colearnia/contracts build && pnpm --filter @colearnia/server build
 RUN pnpm --filter @colearnia/server deploy --legacy --prod /out/server
 
-FROM node:26.13.1-bookworm-slim AS runtime
+FROM node:26.15.1-bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates python3 python3-gi gir1.2-gstreamer-1.0 \
     gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
