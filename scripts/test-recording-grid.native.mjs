@@ -121,18 +121,29 @@ try {
     });
   };
   const pixel = (image, x, y) => [...image.subarray((y * 1280 + x) * 3, (y * 1280 + x) * 3 + 3)];
-  const tile = (rgb) => rgb.every((value, index) => Math.abs(value - [40, 56, 73][index]) < 22);
+  const near = (rgb, expected) =>
+    rgb.every((value, index) => Math.abs(value - expected[index]) < 14);
+  const tile = (rgb) => near(rgb, [228, 236, 249]);
   const off = frame(phases.off, 'all-camera-off');
   assert.equal(off.length, 1280 * 720 * 3);
   assert.ok(tile(pixel(off, 100, 100)), 'camera-off person A has a colored tile');
-  assert.ok(tile(pixel(off, 500, 30)), 'camera-off person B has a separate tile');
+  assert.ok(near(pixel(off, 700, 50), [229, 241, 238]), 'second tile uses app mint background');
   assert.ok(
-    pixel(off, 1100, 550).every((v) => v < 15),
-    'unused sixth cell stays empty',
+    near(pixel(off, 1100, 550), [242, 229, 238]),
+    'five people use the same 2+3 arrangement as the app',
+  );
+  assert.ok(near(pixel(off, 15, 25), [246, 248, 252]), 'rounded tile corner reveals stage canvas');
+  assert.ok(
+    near(pixel(off, 300, 177), [195, 214, 245]),
+    'camera-off avatar has the app blue circle',
   );
   const on = frame(phases.on, 'camera-on');
   assert.ok(!tile(pixel(on, 100, 100)), 'real decoded camera replaces only its tile');
-  assert.ok(tile(pixel(on, 500, 30)), 'other camera-off person stays visible');
+  assert.ok(
+    pixel(on, 30, 100).some((value) => value > 80),
+    'camera covers the tile edge without an added letterbox',
+  );
+  assert.ok(near(pixel(on, 700, 50), [229, 241, 238]), 'other camera-off person stays visible');
   const generation = frame(phases.newGeneration, 'old-generation-hidden');
   assert.ok(
     tile(pixel(generation, 100, 100)),
@@ -148,7 +159,7 @@ try {
     sharePixel[0] > 100 && sharePixel[0] > sharePixel[2] * 2,
     'share occupies the large area',
   );
-  assert.ok(tile(pixel(shareFrame, 1000, 30)), 'camera-off participant remains beside share');
+  assert.ok(tile(pixel(shareFrame, 1080, 40)), 'camera-off participant remains beside share');
   assert.ok(
     tile(pixel(frame(phases.backToGrid, 'share-stopped-grid'), 100, 100)),
     'stopping share restores grid layout',
@@ -158,7 +169,7 @@ try {
     'remaining participant uses the full grid',
   );
   assert.ok(
-    pixel(frame(phases.empty, 'empty-main'), 100, 100).every((v) => v < 15),
+    near(pixel(frame(phases.empty, 'empty-main'), 100, 100), [246, 248, 252]),
     'leaving MAIN removes participant tiles',
   );
   execFileSync('ffmpeg', ['-v', 'error', '-i', path, '-f', 'null', '-'], { stdio: 'pipe' });

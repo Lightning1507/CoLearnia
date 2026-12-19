@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { RecordingRuntime } from '../runtime/recordingRuntime';
+import { useTransientNotice } from '../../../app/useTransientNotice';
 
 const labels = {
   STARTING: 'Đang chuẩn bị ghi',
@@ -9,6 +10,14 @@ const labels = {
   READY: 'Bản ghi đã sẵn sàng',
   FAILED: 'Bản ghi không hoàn tất',
 };
+const compactLabels = {
+  STARTING: 'Chuẩn bị ghi',
+  RECORDING: 'Đang ghi',
+  STOPPING: 'Đang dừng',
+  PROCESSING: 'Đang xử lý',
+  READY: 'Đã lưu bản ghi',
+  FAILED: 'Ghi thất bại',
+};
 export function RecordingIndicator({
   runtime,
   compact = false,
@@ -17,17 +26,72 @@ export function RecordingIndicator({
   compact?: boolean;
 }) {
   const state = useSyncExternalStore(runtime.subscribe, runtime.getSnapshot);
+  const readyKey =
+    state.recording?.state === 'READY'
+      ? [state.recording.recordingId, state.recording.attemptId, state.recording.generation].join(
+          ':',
+        )
+      : undefined;
+  const savedNotice = useTransientNotice(readyKey);
   if (compact && state.synchronized && !state.pending && !state.recording) return null;
+  if (
+    compact &&
+    state.synchronized &&
+    !state.pending &&
+    state.phase === 'ready' &&
+    readyKey &&
+    !savedNotice
+  )
+    return null;
+  const active = ['STARTING', 'RECORDING', 'STOPPING', 'PROCESSING'].includes(
+    state.recording?.state ?? '',
+  );
+  const stoppable = state.recording?.state === 'RECORDING' || state.recording?.state === 'STARTING';
   return (
-    <small role="status">
-      {!state.synchronized
-        ? 'Trạng thái ghi chưa đồng bộ'
-        : state.pending
-          ? 'Đang đối soát ghi hình'
-          : state.recording
-            ? labels[state.recording.state]
-            : 'Chưa ghi hình'}
-    </small>
+    <div
+      className={`flex! min-w-0! flex-wrap! items-center! gap-2! rounded-xl! px-2! py-2! text-xs! ${active ? 'bg-red-50! text-red-700! dark:bg-red-950! dark:text-red-200!' : 'text-[var(--meeting-muted)]!'}`}
+    >
+      {active && (
+        <span aria-hidden="true" className="size-2! shrink-0! rounded-full! bg-current!" />
+      )}
+      <small
+        role="status"
+        className="min-w-0! max-w-[140px]! truncate! text-inherit! max-sm:max-w-16!"
+      >
+        {!state.synchronized
+          ? 'Trạng thái ghi chưa đồng bộ'
+          : state.pending
+            ? 'Đang đối soát ghi hình'
+            : state.recording
+              ? (compact ? compactLabels : labels)[state.recording.state]
+              : 'Chưa ghi hình'}
+      </small>
+      {state.canControl && stoppable && (
+        <button
+          type="button"
+          className="min-h-8! rounded-lg! border! border-current! bg-transparent! px-2! py-1! text-xs! font-semibold! text-inherit! disabled:opacity-50! focus-visible:outline-2! focus-visible:outline-offset-2!"
+          disabled={!state.synchronized || state.phase === 'sending' || state.phase === 'unknown'}
+          onClick={() =>
+            void runtime.run(state.recording?.state === 'STARTING' ? 'CANCEL' : 'STOP')
+          }
+        >
+          {state.phase === 'sending'
+            ? 'Đang gửi…'
+            : state.recording?.state === 'STARTING'
+              ? 'Hủy ghi'
+              : 'Dừng ghi'}
+        </button>
+      )}
+      {state.canControl && state.phase === 'unknown' && state.action && (
+        <button
+          type="button"
+          className="min-h-8! rounded-lg! border! border-current! bg-transparent! px-2! text-xs! text-inherit!"
+          onClick={() => void runtime.retry()}
+        >
+          Kiểm tra yêu cầu
+        </button>
+      )}
+    </div>
   );
 }
 function clock(seconds: number) {
@@ -65,7 +129,10 @@ export function RecordingControls({
     !state.pending &&
     (!recording || (['READY', 'FAILED'].includes(recording.state) && !recording.cleanupPending));
   return (
-    <section className="recording-controls" aria-label="Ghi hình phòng chung">
+    <section
+      className="recording-controls flex! max-h-none! flex-col! items-stretch! gap-4! overflow-visible! border-0! p-5! text-sm!"
+      aria-label="Ghi hình phòng chung"
+    >
       <div role="status">
         {!state.synchronized && <span>Chưa đồng bộ trạng thái ghi. </span>}
         {state.pending
@@ -105,14 +172,24 @@ export function RecordingControls({
         <small>Chỉ ghi hình và âm thanh phòng chung; không ghi nội dung nhóm riêng.</small>
       )}
       {state.message && <p role="status">{state.message}</p>}
-      <div className="recording-actions">
+      <div className="recording-actions grid! grid-cols-1! gap-2! [&_button]:min-h-10! [&_button]:rounded-xl! [&_button]:px-4! [&_button]:py-2! [&_button]:text-sm! [&_button]:font-medium!">
         {state.canControl && start && (
-          <button type="button" disabled={!writable} onClick={() => void runtime.run('START')}>
+          <button
+            type="button"
+            className="border-blue-600! bg-blue-600! text-white! hover:bg-blue-700!"
+            disabled={!writable}
+            onClick={() => void runtime.run('START')}
+          >
             Bắt đầu ghi
           </button>
         )}
         {state.canControl && recording?.state === 'RECORDING' && (
-          <button type="button" disabled={!writable} onClick={() => void runtime.run('STOP')}>
+          <button
+            type="button"
+            className="border-[var(--meeting-danger,#a92d40)]! bg-[var(--meeting-danger,#a92d40)]! text-white! hover:brightness-90!"
+            disabled={!writable}
+            onClick={() => void runtime.run('STOP')}
+          >
             Dừng và lưu bản ghi
           </button>
         )}
@@ -127,13 +204,15 @@ export function RecordingControls({
             {state.action === 'START' ? 'Đối soát yêu cầu ghi trước' : 'Gửi lại cùng yêu cầu'}
           </button>
         )}
-        <button
-          type="button"
-          disabled={state.phase === 'sending' || state.phase === 'closed'}
-          onClick={() => void runtime.refresh()}
-        >
-          Kiểm tra trạng thái ghi
-        </button>
+        {(!state.synchronized || state.phase === 'error' || state.phase === 'unknown') && (
+          <button
+            type="button"
+            disabled={state.phase === 'sending' || state.phase === 'closed'}
+            onClick={() => void runtime.refresh()}
+          >
+            Kiểm tra trạng thái ghi
+          </button>
+        )}
         <button type="button" data-meeting-panel="recordings" onClick={onOpenPlayback}>
           Xem bản ghi
         </button>

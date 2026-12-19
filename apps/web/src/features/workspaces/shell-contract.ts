@@ -14,13 +14,17 @@ export type SidebarChannel = {
 };
 
 export type WorkspacePanel =
-  { kind: 'empty' } | { kind: 'text'; channelId: string } | { kind: 'live'; channelId: string };
+  | { kind: 'empty' }
+  | { kind: 'text'; channelId: string }
+  | { kind: 'live'; channelId: string }
+  | { kind: 'recordings'; channelId: string };
 
 export type WorkspaceShellProps = {
   workspace: WorkspaceSummary;
   channels: readonly SidebarChannel[];
   panel: WorkspacePanel;
   onSelectChannel: (channel: ChannelSummary) => void;
+  onSelectRecordings?: (channel: ChannelSummary) => void;
   onOpenWorkspaceList: () => void;
   workspaceChoices?: {
     items: readonly WorkspaceSummary[];

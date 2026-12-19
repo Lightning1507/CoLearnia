@@ -27,6 +27,23 @@ Pipeline cần **textoverlay/Pango và font DejaVu**: image server/test/PoC đã
 `gstreamer1.0-x` và `fonts-dejavu-core`. Phải build image mới; chỉ copy file Python
 vào image cũ thiếu plugin sẽ không đủ. Preflight từ chối khi thiếu textoverlay.
 
+Sân khấu recorder theo giao diện sáng `meeting-v3.css`: nền `#f6f8fc`, các ô pastel,
+avatar tròn với chữ cái hai từ cuối, nhãn tên nhỏ ở góc dưới, viền/bo góc và khoảng
+cách giữa ô. Không share dùng lưới (5 người xếp 2+3); share giữ tỉ lệ nội dung cùng
+cột camera bên phải. Camera center-crop phủ ô, tên được vẽ sau composition nên vẫn
+hiện trên video. `recording_stage.py` dùng Cairo/Pango; image cần `python3-cairo`,
+`python3-gi-cairo`, `gir1.2-pango-1.0`, plugin `cairooverlay` và `aspectratiocrop`.
+Preflight từ chối nếu thiếu dependency. Không dựng DOM, không ghi toolbar/chat,
+không thêm nguồn nhóm riêng. Đây là sân khấu chung trên server: không có `(Bạn)`,
+không theo theme/pin/viewport cá nhân; không vẽ badge host/mic nếu chưa có metadata
+được server kiểm quyền. Video cũ không được render lại.
+
+Test palette/Unicode/geometry và capture lifecycle trên Linux:
+
+```sh
+python3 -m unittest discover -s scripts -p 'test_recording*.py'
+```
+
 Kiểm native opt-in sau build server, trong image test Linux có dependency trên:
 
 ```sh

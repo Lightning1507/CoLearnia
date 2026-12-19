@@ -9,6 +9,7 @@
 - Host vào hỗ trợ ACTIVITY không làm recorder chuyển theo host: tiếng/camera hỗ trợ không vào bản ghi MAIN. Người chuyển khỏi MAIN phải được loại khỏi đầu vào ghi theo scope hiện hành; không dùng ẩn UI hoặc volume=0 thay ACL.
 - Camera/mic tắt hoặc không có share là trạng thái hợp lệ; không tự bật thiết bị để ghi. Bộ nguồn được cập nhật khi người bật/tắt, rời hoặc chuyển phòng.
 - Bổ sung hiển thị 13/12/2026: khi không share, bản ghi giữ lưới người đang ở MAIN kể cả khi tất cả tắt camera. Ô camera tắt hiện tên/chữ cái đại diện; bật camera thay bằng video trong cùng ô. Không ghi nguyên DOM giao diện, không mở thiết bị để tạo ô và không đưa người/nguồn nhóm riêng vào lưới. Khi MAIN không còn người hợp lệ thì hiện nền thông báo.
+- Bổ sung theo yêu cầu 19/12/2026: giữ recorder server, đồng bộ sân khấu ghi với giao diện sáng app về màu nền, avatar tròn, tên, viền/bo góc ô camera; chỉ camera/chia sẻ MAIN. Sân khấu server có bố cục chung, độc lập theme/ghim/viewport cá nhân, không ghi thanh nút hoặc panel chat. Không thay chính sách nguồn/quyền recording.
 - Video gắn phiên LIVE và kênh gốc. Thành viên chỉ xem khi còn membership Workspace và quyền kênh LIVE hiện hành, kể cả PRIVATE. Biết ID/URL hoặc từng tham gia không đủ quyền; thu quyền phải chặn tiếp truy cập. Không công khai link video không kiểm quyền.
 
 ## Luồng và kết quả

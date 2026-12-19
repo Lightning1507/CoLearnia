@@ -10,6 +10,8 @@ import { WorkspaceOpen, WorkspacePicker } from '../workspaces/WorkspacePages';
 import './auth.css';
 import { useMainCall } from '../live/runtime/mainCallContext';
 
+const recordingPagePattern = /^\/workspaces\/[^/]+\/channels\/[^/]+\/recordings(?:\/[^/]+)?$/;
+
 // Composition point for SCRUM-34. No fixture identity is used after authentication.
 export function AuthBoundary() {
   const mainCall = useMainCall();
@@ -17,6 +19,8 @@ export function AuthBoundary() {
   const client = useQueryClient();
   const location = useLocation();
   const pathname = location.pathname.replace(/\/+$/, '') || '/';
+  const recordingReturnTo = (location.state as { recordingReturnTo?: unknown } | null)
+    ?.recordingReturnTo;
   const [submitting, setSubmitting] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<'active' | 'denied' | 'unknown' | null>(null);
@@ -152,6 +156,12 @@ export function AuthBoundary() {
       );
     if (invitation.value && (pathname === '/login' || pathname === '/register' || pathname === '/'))
       return <Navigate to="/invite" replace />;
+    if (
+      (pathname === '/login' || pathname === '/register') &&
+      typeof recordingReturnTo === 'string' &&
+      recordingPagePattern.test(recordingReturnTo)
+    )
+      return <Navigate to={recordingReturnTo} replace />;
     if (pathname === '/workspaces')
       return <WorkspacePicker key={data.user.id} session={data} account={account} />;
     if (pathname.startsWith('/workspaces/'))
@@ -167,7 +177,14 @@ export function AuthBoundary() {
   }
   if (pathname === '/invite')
     return <InvitationPage key={invitation.value?.token} session={null} />;
-  if (pathname !== '/login' && pathname !== '/register') return <Navigate to="/login" replace />;
+  if (pathname !== '/login' && pathname !== '/register')
+    return (
+      <Navigate
+        to="/login"
+        replace
+        state={recordingPagePattern.test(pathname) ? { recordingReturnTo: pathname } : undefined}
+      />
+    );
   return (
     <>
       {expired && (

@@ -1,0 +1,111 @@
+{
+  "baseline": "60919db877de9446fb131e2c28d06a697d8bbb15",
+  "branch": "codex/recording-controls-library",
+  "sourceState": "uncommitted working tree",
+  "files": [
+    {
+      "path": "apps/server/src/lib/database-preflight.ts",
+      "sha256": "3bf9184dc1e8f8c14cf711ba9d39da8ebda246bb7d77f33efbfad1ed8336fcd6"
+    },
+    {
+      "path": "apps/server/src/messaging/conversation.ts",
+      "sha256": "5d5c41beb163cac6a3a80037bc84a0b20ecde6a1bc2589559e34d3ce382e531d"
+    },
+    {
+      "path": "apps/server/src/recording/recording-playback.test.ts",
+      "sha256": "50177ce7f51039e539622990060927b31effe320f2539d86ec548c25dc86f112"
+    },
+    {
+      "path": "apps/server/src/recording/recording-playback.ts",
+      "sha256": "10c8bfd6e89af8351e65f87d76652675d5da7944ba64dc12f0e080ac638a4b40"
+    },
+    {
+      "path": "apps/server/test/direct-index-preflight.integration.ts",
+      "sha256": "eba08ef63223c62d451881a66189adf82a9241b057badf48e67fc432dc80be8b"
+    },
+    {
+      "path": "apps/web/src/app/App.routes.test.ts",
+      "sha256": "8d9daf6640a3eb7e988573b1142248110f339099e98034fdc0412ae2a69622e4"
+    },
+    {
+      "path": "apps/web/src/app/App.tsx",
+      "sha256": "e6aa77c52b0cfd34231816f1bf42dab4097597bef05e5fc76fab299d01f3a201"
+    },
+    {
+      "path": "apps/web/src/features/auth/AuthBoundary.recording.test.ts",
+      "sha256": "46e8b24ba031541c4150b5f8be1b32640bc89fbd95bf83c36801e7a7adcba28d"
+    },
+    {
+      "path": "apps/web/src/features/auth/AuthBoundary.tsx",
+      "sha256": "fe733c12aba1e2b2e2057c01696453432ef6b450776ff4b7069f63d322430c33"
+    },
+    {
+      "path": "apps/web/src/features/channels/ChannelWorkspace.test.ts",
+      "sha256": "cbd9f086c9226c116a9a85aec9856678a40e4f8d957804bdbfc8b2286be30c50"
+    },
+    {
+      "path": "apps/web/src/features/channels/ChannelWorkspace.tsx",
+      "sha256": "fa9a2884c37487c4ed3d6374ecc37e3866dad159e0313e99a669c35a31c831e4"
+    },
+    {
+      "path": "apps/web/src/features/live/MainCallProvider.test.ts",
+      "sha256": "88fe3c6d2b914ded076ef75c1be3f00f3540e80bcce7f6cce8fc81265e89089c"
+    },
+    {
+      "path": "apps/web/src/features/live/room/RecordingControls.tsx",
+      "sha256": "773c289f4c2df6eac1181a4f5e195b15d28d642ef2fe501a2af2e3c66704e6b1"
+    },
+    {
+      "path": "apps/web/src/features/live/room/RecordingIndicator.test.ts",
+      "sha256": "614b6e96f07479ba6f7b826f2e43316b16d90d7a70b0bc122a1d2c4aa1ab828f"
+    },
+    {
+      "path": "apps/web/src/features/workspaces/recording-links.ts",
+      "sha256": "5ef54152001ce139d24c98b653d3ca362710bfe513a497a47de6adfb263f2193"
+    },
+    {
+      "path": "apps/web/src/features/workspaces/RecordingPage.test.ts",
+      "sha256": "58047b297c3afdd5998d81c74750e79309aeb1750154dc3ddbee2b78fd71ada7"
+    },
+    {
+      "path": "apps/web/src/features/workspaces/RecordingPage.tsx",
+      "sha256": "40d0c25df6bf7934dfa2cd699e1bf6af777553b88315f1b2705904f0a45f505a"
+    },
+    {
+      "path": "apps/web/src/features/workspaces/RecordingPlayback.test.ts",
+      "sha256": "5be9f052888cda3e8ce788955a69df7a57eb3fdd8900611d68d2216adc206338"
+    },
+    {
+      "path": "apps/web/src/features/workspaces/RecordingPlayback.tsx",
+      "sha256": "2ef3cee852bc1313382cca08350bc52eb63c469d582fc562ef4ad3981f63e014"
+    },
+    {
+      "path": "apps/web/src/features/workspaces/shell-contract.ts",
+      "sha256": "48417f3f12b175e2f0e685d1759e53e1c892af8df3be2cca1f275e963605d9e5"
+    },
+    {
+      "path": "apps/web/src/features/workspaces/WorkspaceShell.recordings.test.ts",
+      "sha256": "9ffc71c5132c663dfe86c2f3015728a88d47974142c9df477751d79e023ea57c"
+    },
+    {
+      "path": "apps/web/src/features/workspaces/WorkspaceShell.tsx",
+      "sha256": "a1f5ecf1c1f028fbb626667acac218559a52f9911a31a00171ca7fe25fe257f9"
+    },
+    {
+      "path": "apps/web/test/browser/recording-library/index.html",
+      "sha256": "7fcbd6dd85a4ad20d895edc9e3e56312cae11f26e0b15e42297f2bdfbaf00ef9"
+    },
+    {
+      "path": "apps/web/test/browser/recording-library/recordingLibraryFixture.tsx",
+      "sha256": "2a25649cea7e138996ba3c6d952c9216c4d91eff7ba1e9c3aaa1ebe85bb057df"
+    },
+    {
+      "path": "docs/runbooks/recording-ui.md",
+      "sha256": "bfaa9c47f5d92c4bc9cc4289c3f467796a68fc917d069c512d9e326151f0e401"
+    },
+    {
+      "path": "tests/browser/recording-library.browser.ts",
+      "sha256": "111081718abec42911af387eb0c48f98f0f38209d17edba6997e65b20d31f1e6"
+    }
+  ]
+}

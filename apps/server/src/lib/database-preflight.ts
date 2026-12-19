@@ -4,7 +4,8 @@ import type { Connection } from 'mongoose';
 const maxTimeMS = 5000;
 
 // Reviewed, server-owned manifests only. Domain tasks supply their own indexes.
-// Scalar indexes (including dotted paths), simple collation, no sparse/multikey.
+// Scalar indexes by default. One declared ObjectId-array leaf is supported only
+// for non-unique, non-TTL indexes; all other multikey paths remain unsupported.
 export type IndexRequirement = {
   collection: string;
   name: string;
@@ -12,6 +13,7 @@ export type IndexRequirement = {
   unique?: boolean;
   partialFilterExpression?: Record<string, unknown>;
   expireAfterSeconds?: number;
+  objectIdArrayField?: string;
 };
 
 export type IndexPreflightIssue = {
@@ -35,9 +37,15 @@ export async function preflightIndexes(
     const issue = (code: IndexPreflightIssue['code']) =>
       issues.push({ collection: expected.collection, index: expected.name, code });
     const fields = Object.keys(expected.key);
+    const arrayField = expected.objectIdArrayField;
     if (
       !fields.length ||
       fields.some((field) => field.split('.').some((part) => !part || part.startsWith('$'))) ||
+      (arrayField !== undefined &&
+        (!fields.includes(arrayField) ||
+          expected.unique ||
+          expected.expireAfterSeconds !== undefined ||
+          fields.some((field) => field.startsWith(arrayField + '.')))) ||
       (expected.expireAfterSeconds !== undefined &&
         (!Number.isSafeInteger(expected.expireAfterSeconds) ||
           expected.expireAfterSeconds < 0 ||
@@ -92,8 +100,44 @@ export async function preflightIndexes(
           filter,
           {
             $or: [
-              ...ancestors.map((field) => ({ [field]: { $type: 'array' } })),
-              ...fields.map((field) => ({ [field]: { $type: 'object' } })),
+              ...ancestors
+                .filter((field) => field !== arrayField)
+                .map((field) => ({ [field]: { $type: 'array' } })),
+              ...fields
+                .filter((field) => field !== arrayField)
+                .map((field) => ({ [field]: { $type: 'object' } })),
+              ...(arrayField
+                ? [
+                    {
+                      $expr: {
+                        $not: [
+                          {
+                            $and: [
+                              { $isArray: `$${arrayField}` },
+                              {
+                                $allElementsTrue: [
+                                  {
+                                    $map: {
+                                      input: {
+                                        $cond: [
+                                          { $isArray: `$${arrayField}` },
+                                          `$${arrayField}`,
+                                          [],
+                                        ],
+                                      },
+                                      as: 'item',
+                                      in: { $eq: [{ $type: '$$item' }, 'objectId'] },
+                                    },
+                                  },
+                                ],
+                              },
+                            ],
+                          },
+                        ],
+                      },
+                    },
+                  ]
+                : []),
             ],
           },
         ],

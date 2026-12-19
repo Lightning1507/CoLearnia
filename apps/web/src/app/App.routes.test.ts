@@ -59,3 +59,10 @@ it('keeps the fixture on an explicit development route', async () => {
   const element = await mount('/dev/workspace', true);
   expect(element.textContent).toBe('Development fixture');
 });
+it.each([
+  '/workspaces/333333333333333333333333/channels/222222222222222222222222/recordings',
+  '/workspaces/333333333333333333333333/channels/222222222222222222222222/recordings/aaaaaaaaaaaaaaaaaaaaaaaa',
+])('mounts recording pages through the auth boundary: %s', async (path) => {
+  const element = await mount(path, false);
+  expect(element.textContent).toBe('Authenticated route: ' + path);
+});

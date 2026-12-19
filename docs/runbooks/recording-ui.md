@@ -21,11 +21,21 @@ Host được cảnh báo khi còn tối đa 5 phút. Tick chỉ cập nhật hi
 
 ## Xem lại và thu quyền
 
-Nút **Xem bản ghi** mở component M2 trong panel thật, lọc session hiện hành. Sau khi rời/end, **Thông tin kênh → Bản ghi cuộc họp** trong Workspace tiếp tục liệt kê READY của kênh. Chỉ list READY; người dùng chọn clip, bấm Play bằng controls native để nghe/xem/tua. Khi còn PROCESSING, chủ động làm mới danh sách; không giả READY hoặc dùng file local thay R2.
+Nút **Xem bản ghi** mở danh sách M2 trong panel thật, lọc session hiện hành. Sidebar Workspace có nhóm **Bản ghi**, một kênh **Bản ghi · [tên phòng]** cho mỗi phòng LIVE còn quyền đọc. Bấm kênh đó hoặc **Mở kênh bản ghi** mở `/workspaces/:workspaceId/channels/:channelId/recordings` trong khung Workspace, giữ sidebar và điều hướng app. Kênh lưu trữ dùng cùng định danh/quyền và metadata của phòng LIVE gốc; không có quyền độc lập, phòng gọi, collection hoặc job cạnh tranh. Có thể mở kênh khi chưa có video và xem trạng thái rỗng. Danh sách đọc lại mỗi 10 giây khi đang mở và tab hiển thị; video tự xuất hiện sau khi M2 xác nhận READY. Rời/end không làm mất kênh bản ghi khi còn quyền truy cập.
+
+**Mở xem** dẫn tới `/workspaces/:workspaceId/channels/:channelId/recordings/:recordingId` ngay trong tab hiện tại với player lớn, giữ khung Workspace/sidebar; panel nhỏ không mount video. Hai route đi qua AuthBoundary → WorkspaceOpen → ChannelWorkspace và chỉ mount khi phòng LIVE gốc nằm trong danh sách được cấp quyền. List/content vẫn kiểm quyền ở server; biết URL không cấp quyền và video chỉ phát qua content/Range được bảo vệ. Trang xem không phụ thuộc việc video có nằm trong trang đầu của danh sách. Người dùng bấm Play bằng controls native để nghe/xem/tua; không autoplay và không mở tab mới khi mở video hoặc finalize.
+
+Chỉ báo ghi trong header/dock dùng cùng `RecordingRuntime`: host hiện hành có **Dừng ghi** tại RECORDING hoặc **Hủy ghi** tại STARTING. Pending/sending/unknown không gửi mutation mới; unknown có nút đối soát cùng intent. STOPPING/PROCESSING chỉ báo trạng thái. Không thay controller, quyền hoặc đồng hồ của server. Nút kiểm tra trạng thái trong dialog chỉ hiện khi chưa đồng bộ/lỗi/unknown; không gửi STOP khi unmount. Giao diện dùng Tailwind trong TSX, không thêm CSS riêng và không sửa bố cục MainCallProvider/RoomShell.
 
 URL `/workspaces/:workspaceId/channels/:channelId/recordings/:recordingId/content` giữ credentials và ACL/Range M2; không trả URL bucket. Khi close panel, đổi context, load lỗi hoặc list bị thu quyền, player pause, bỏ src và load để hủy buffer/request. Callback của player cũ không đổi trạng thái player mới. Revoke giữa stream còn phải được kiểm qua hot closer/Range thật của M2.
 
+Thông báo **Đã lưu bản ghi** ở header/dock tự ẩn sau 3 giây theo đúng recordingId/attemptId/generation; poll cùng bản ghi không làm hiện lại. Chỉ ẩn thông báo READY đã đồng bộ, không xóa video và không ẩn lỗi/unknown hoặc recording mới.
+
 ## Lệnh kiểm
+
+Playback trả lượt tra cứu metadata sau khi kiểm quyền/đọc DB, trước khi stream byte. Luồng byte vẫn giữ slot download registry dùng chung và quota Workspace tới khi hoàn tất/abort. Vì vậy stream chậm không giữ toàn bộ lượt tra cứu danh sách; không tăng quota hoặc bỏ kiểm quyền. Regression: `apps/server/src/recording/recording-playback.test.ts` kiểm metadata khi stream giữ slot, từ chối stream vượt quota, từ chối mất quyền và giải phóng admission sau lỗi.
+
+Đợt request metadata ngắn được xếp FIFO với tối đa `2 × processLimit` request chờ; thời gian chờ tối đa `min(1000 ms, queryMs)`. Số request thực thi vẫn bằng giới hạn cũ. Hủy kết nối/đến hạn gỡ request khỏi hàng chờ; khi được lượt vẫn kiểm deadline/readiness/ACL. Hàng chờ đầy hoặc hết thời gian vẫn trả SERVER_BUSY. Không suy capacity nhiều người từ smoke đợt request này.
 
 ```powershell
 pnpm --filter @colearnia/contracts build

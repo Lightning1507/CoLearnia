@@ -26,6 +26,8 @@ import { WorkspaceApiError, workspaceListOptions } from '../workspaces/workspace
 import { useTextMemory } from '../text/text-memory';
 import { useTransientNotice } from '../../app/useTransientNotice';
 import { useDirectWorkspace } from '../direct/DirectWorkspace';
+import { RecordingPage } from '../workspaces/RecordingPage';
+import { recordingPageUrl } from '../workspaces/recording-links';
 
 function accessRejected(error: unknown): error is ChannelApiError {
   return error instanceof ChannelApiError && [401, 403, 404].includes(error.status);
@@ -137,6 +139,7 @@ export function ChannelWorkspace({
         ).values(),
       ];
   const selected = channels.find((row) => row.id === channelId);
+  const recordingRoute = /\/recordings(?:\/[^/]+)?\/?$/.test(location.pathname);
   const { data: session } = useQuery({ ...sessionOptions, enabled: false });
   const hasSession = session?.user.id === userId && session.expiresAt === expiresAt;
   const direct = useDirectWorkspace(
@@ -173,7 +176,7 @@ export function ChannelWorkspace({
     workspace.id,
     textMemory,
   ]);
-  const selectedTextId = selected?.type === 'TEXT' ? selected.id : undefined;
+  const selectedTextId = !recordingRoute && selected?.type === 'TEXT' ? selected.id : undefined;
   // Keep only the current and most recently visited authorized TEXT channels mounted.
   const retainedText = hasSession
     ? [
@@ -196,7 +199,10 @@ export function ChannelWorkspace({
     return true;
   }
   const panel: WorkspacePanel = selected
-    ? { kind: selected.type === 'TEXT' ? 'text' : 'live', channelId: selected.id }
+    ? {
+        kind: recordingRoute ? 'recordings' : selected.type === 'TEXT' ? 'text' : 'live',
+        channelId: selected.id,
+      }
     : { kind: 'empty' };
   const liveRoute = location.pathname.endsWith('/live');
   const handledLiveRoute = useRef<string | undefined>(undefined);
@@ -317,6 +323,11 @@ export function ChannelWorkspace({
       }))}
       panel={manage && canManage ? { kind: 'empty' } : panel}
       onSelectChannel={select}
+      onSelectRecordings={(channel) => {
+        setManage(false);
+        mainCall.expand(false);
+        navigate(recordingPageUrl(workspace.id, channel.id));
+      }}
       onOpenWorkspaceList={() => navigate('/workspaces')}
       onPickerOpen={() => setPickerOpened(true)}
       workspaceChoices={{
@@ -527,6 +538,12 @@ export function ChannelWorkspace({
               </button>
             )}
           </section>
+        ) : recordingRoute && selected ? (
+          selected.type === 'LIVE' ? (
+            <RecordingPage key={`${userId}:${expiresAt}:${selected.id}`} embedded />
+          ) : (
+            <p role="alert">Bản ghi chỉ có trong phòng họp trực tiếp.</p>
+          )
         ) : conversationId ? (
           direct.panel
         ) : channelId && !selected ? (

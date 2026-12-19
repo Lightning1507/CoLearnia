@@ -41,6 +41,14 @@ export function App() {
                 element={<AuthBoundary />}
               />
               <Route path="/workspace" element={<Navigate to="/workspaces" replace />} />
+              <Route
+                path="/workspaces/:workspaceId/channels/:channelId/recordings"
+                element={<AuthBoundary />}
+              />
+              <Route
+                path="/workspaces/:workspaceId/channels/:channelId/recordings/:recordingId"
+                element={<AuthBoundary />}
+              />
               {import.meta.env.DEV && (
                 <Route path="/dev/workspace" element={<WorkspaceFixturePage />} />
               )}
