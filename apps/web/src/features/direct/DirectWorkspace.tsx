@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import type { AuthenticatedData } from '@colearnia/contracts';
 import { createDirectApi } from './direct-api';
@@ -6,7 +6,6 @@ import { memberApi } from '../workspaces/member-api';
 import { DirectConversation } from './DirectConversation';
 import { workspaceInitials } from '../workspaces/workspace-appearance';
 import { WorkspaceIcon } from '../workspaces/WorkspaceIcon';
-import { useTransientNotice } from '../../app/useTransientNotice';
 import './direct.css';
 import { NavigateDirect, OpenDirect } from './DirectNavigation';
 export function useDirectWorkspace(
@@ -20,9 +19,10 @@ export function useDirectWorkspace(
     [search, setSearch] = useState('');
   const [opening, setOpening] = useState<string>(),
     [error, setError] = useState('');
-  const notice = useTransientNotice(error);
+  const pickerId = useId();
   const dialog = useRef<HTMLDialogElement>(null),
     trigger = useRef<HTMLButtonElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const lifetime = useRef<AbortController | null>(null),
     openingRef = useRef(false);
   const navigation = useRef<() => void>(() => {});
@@ -65,8 +65,10 @@ export function useDirectWorkspace(
     };
   }, [workspaceId, session?.user.id, session?.expiresAt, client]);
   useEffect(() => {
-    if (picker) dialog.current?.showModal();
-    else if (dialog.current?.open) dialog.current.close();
+    if (picker) {
+      dialog.current?.showModal();
+      searchInput.current?.focus({ preventScroll: true });
+    } else if (dialog.current?.open) dialog.current.close();
   }, [picker]);
   const denied =
     list.error &&
@@ -94,6 +96,16 @@ export function useDirectWorkspace(
     fetchNextPage: loadMembers,
   } = members;
   const memberPages = members.data?.pages.length ?? 0;
+  const memberRows = [
+    ...new Map(
+      members.data?.pages.flatMap((p) => p.items).map((m) => [m.userId, m]) ?? [],
+    ).values(),
+  ].filter((m) => m.userId !== session?.user.id);
+  const normalizeName = (value: string) =>
+    value.trim().toLocaleLowerCase('vi').normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd');
+  const query = normalizeName(search);
+  const matches = memberRows.filter((m) => normalizeName(m.displayName).includes(query));
+  const existingRecipients = new Set(rows.map((c) => c.recipientId));
   useEffect(() => {
     if (missingNames && moreMembers && !fetchingMembers && memberPages < 64) void loadMembers();
   }, [missingNames, moreMembers, fetchingMembers, memberPages, loadMembers]);
@@ -161,6 +173,7 @@ export function useDirectWorkspace(
           trigger={trigger}
           action={(close) => {
             navigation.current = close;
+            setError('');
             setPicker(true);
             setSearch('');
           }}
@@ -207,15 +220,19 @@ export function useDirectWorkspace(
       <dialog
         ref={dialog}
         className="direct-picker"
-        aria-label="Chọn người nhận tin nhắn riêng"
+        aria-labelledby={`${pickerId}-title`}
+        aria-describedby={`${pickerId}-description`}
         onCancel={closePicker}
         onClose={() => {
           closePicker();
           trigger.current?.focus();
         }}
       >
-        <div className="ws-dialog-heading">
-          <h2>Trò chuyện riêng</h2>
+        <header className="direct-picker-heading">
+          <div>
+            <h2 id={`${pickerId}-title`}>Tin nhắn mới</h2>
+            <p id={`${pickerId}-description`}>Chọn một thành viên để bắt đầu trò chuyện.</p>
+          </div>
           <button
             type="button"
             className="ws-icon-button"
@@ -224,52 +241,99 @@ export function useDirectWorkspace(
           >
             <WorkspaceIcon name="close" />
           </button>
-        </div>
-        <label>
-          Tìm trong các thành viên đã tải
-          <input autoFocus value={search} onChange={(e) => setSearch(e.target.value)} />
+        </header>
+        <label className="direct-picker-search">
+          <WorkspaceIcon name="search" />
+          <input
+            ref={searchInput}
+            autoFocus
+            type="search"
+            aria-label="Tìm thành viên theo tên"
+            placeholder="Tìm theo tên…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
         </label>
-        {notice && <p role="alert">{notice}</p>}
-        {members.isPending && <p role="status">Đang tải thành viên…</p>}
-        {members.isError && (
-          <div role="alert">
-            <p>Chưa tải được thành viên.</p>
-            <button type="button" onClick={() => void members.refetch()}>
-              Thử lại
-            </button>
-          </div>
+        {error && (
+          <p className="direct-picker-notice" role="alert">
+            {error}
+          </p>
         )}
-        <ul className="direct-list">
-          {members.data?.pages
-            .flatMap((p) => p.items)
-            .filter(
-              (m) =>
-                m.userId !== session?.user.id &&
-                m.displayName.toLocaleLowerCase().includes(search.toLocaleLowerCase()),
-            )
-            .map((m) => (
+        <div className="direct-picker-results" aria-busy={members.isFetching}>
+          {members.isPending && (
+            <p className="direct-picker-state" role="status">
+              Đang tải thành viên…
+            </p>
+          )}
+          {!members.isPending && !members.isError && !matches.length && (
+            <p className="direct-picker-state" role="status">
+              {members.hasNextPage
+                ? 'Chưa thấy người phù hợp trong danh sách đã tải. Tải thêm để tìm tiếp.'
+                : query
+                  ? 'Không tìm thấy thành viên phù hợp. Thử tên khác.'
+                  : 'Chưa có thành viên khác để trò chuyện.'}
+            </p>
+          )}
+          <ul className="direct-picker-list" aria-label="Thành viên có thể trò chuyện">
+            {matches.map((m) => (
               <li key={m.userId}>
                 <button
                   type="button"
                   disabled={Boolean(opening)}
-                  className="channel-list-button"
+                  className="direct-picker-member"
+                  aria-label={`Nhắn tin cho ${m.displayName}`}
                   onClick={() => void open(m.userId)}
                 >
-                  {m.displayName}
-                  {opening === m.userId ? ' · Đang mở…' : ''}
+                  <span className="direct-picker-avatar" aria-hidden="true">
+                    {workspaceInitials(m.displayName)}
+                  </span>
+                  <span className="direct-picker-identity">
+                    <span className="direct-picker-name">{m.displayName}</span>
+                    {(opening === m.userId || existingRecipients.has(m.userId)) && (
+                      <span className="direct-picker-detail">
+                        {opening === m.userId ? 'Đang mở…' : 'Tiếp tục trò chuyện'}
+                      </span>
+                    )}
+                  </span>
+                  <WorkspaceIcon name="arrow" />
                 </button>
               </li>
             ))}
-        </ul>
-        {members.hasNextPage && (
-          <button
-            type="button"
-            disabled={members.isFetching}
-            onClick={() => void members.fetchNextPage()}
-          >
-            Xem thêm thành viên
-          </button>
-        )}
+          </ul>
+          {members.isError && (
+            <div className="direct-picker-state" role="alert">
+              <p>Chưa tải được {members.isFetchNextPageError ? 'thêm ' : ''}thành viên.</p>
+              <button
+                type="button"
+                className="direct-picker-more"
+                disabled={members.isFetching}
+                onClick={() =>
+                  void (members.isFetchNextPageError ? members.fetchNextPage() : members.refetch())
+                }
+              >
+                Thử lại
+              </button>
+            </div>
+          )}
+          {members.hasNextPage && !members.isError && (
+            <div className="direct-picker-pagination">
+              {query && <p>Tìm trong danh sách đã tải. Có thể còn thành viên ở trang tiếp theo.</p>}
+              <button
+                type="button"
+                className="direct-picker-more"
+                disabled={members.isFetching}
+                onClick={() => void members.fetchNextPage()}
+              >
+                {members.isFetching ? 'Đang tải thêm…' : 'Xem thêm thành viên'}
+              </button>
+            </div>
+          )}
+          {opening && (
+            <p className="direct-picker-progress" role="status">
+              Đang mở hội thoại…
+            </p>
+          )}
+        </div>
       </dialog>
     </section>
   );
