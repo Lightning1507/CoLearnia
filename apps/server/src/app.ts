@@ -7,6 +7,8 @@ import { commonErrorHttpStatus, systemStatusSchema } from '@colearnia/contracts'
 import type { SystemStatus } from '@colearnia/contracts';
 import type { AppConfig } from './config/env.js';
 import { logger } from './lib/logger.js';
+import { createHttpAdmission } from './security/admission.js';
+import { createSecurityAudit } from './security/audit.js';
 
 export function createApp(
   config: AppConfig,
@@ -20,15 +22,23 @@ export function createApp(
   invitationJoinRouter?: Router,
 ) {
   const app = express();
+  const securityAudit = createSecurityAudit();
   app.disable('x-powered-by');
   if (config.AUTH_TRUST_PROXY) app.set('trust proxy', 1);
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.locals.requestId = randomUUID();
     res.setHeader('X-Request-Id', res.locals.requestId as string);
+    // Mounted routers temporarily strip their prefix from req.url. Capture the
+    // original path before dispatch, without retaining the request in log data.
+    const requestPath = req.path;
+    res.once('finish', () =>
+      securityAudit(requestPath, req.method, res.statusCode, res.locals.requestId as string),
+    );
     next();
   });
   app.use(helmet());
   app.use(cors({ origin: config.APP_ORIGIN, credentials: true }));
+  app.use(createHttpAdmission(config.SECURITY_LIMITS_JSON?.http));
   app.use('/api/v1/auth', (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     next();

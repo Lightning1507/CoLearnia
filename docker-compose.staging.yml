@@ -12,7 +12,8 @@ services:
       PORT: '3001'
       APP_ORIGIN: ${APP_ORIGIN:?Set the public HTTPS origin}
       MONGO_URI: ${MONGO_URI:?Provide the authenticated staging database URI}
-      SESSION_SECRET: ${SESSION_SECRET:-}
+      SESSION_SECRET: ${SESSION_SECRET:?Provide a random session secret}
+      SECURITY_LIMITS_JSON: ${SECURITY_LIMITS_JSON:-}
       INVITATION_ACTIVE_KEY_ID: ${INVITATION_ACTIVE_KEY_ID:-}
       INVITATION_KEYS_JSON: ${INVITATION_KEYS_JSON:-}
       TEXT_SYNC_LIMITS_JSON: ${TEXT_SYNC_LIMITS_JSON:-}

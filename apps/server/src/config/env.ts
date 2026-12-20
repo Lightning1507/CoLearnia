@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { messagingBudgetSchema } from '../messaging/budget.js';
 import { textSyncLimitsSchema } from '../messaging/text-sync.js';
 import { boardIntentConfigSchema, groupBoardConfigSchema } from '@colearnia/contracts';
+import { securityLimitsSchema } from '../security/admission.js';
 
 const envSchema = z
   .object({
@@ -71,6 +72,18 @@ const envSchema = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
+    SECURITY_LIMITS_JSON: z
+      .string()
+      .optional()
+      .transform((value, ctx) => {
+        if (!value) return undefined;
+        try {
+          return securityLimitsSchema.parse(JSON.parse(value));
+        } catch {
+          ctx.addIssue({ code: 'custom', message: 'Invalid security limits JSON' });
+          return z.NEVER;
+        }
+      }),
     MEDIA_ENABLED: z
       .enum(['true', 'false'])
       .default('false')
@@ -114,6 +127,48 @@ const envSchema = z
     TURN_KEY_API_TOKEN: z.string().trim().optional(),
   })
   .superRefine((config, context) => {
+    let origin: URL;
+    try {
+      origin = new URL(config.APP_ORIGIN);
+    } catch {
+      return;
+    } // z.url already reports this field, without echoing its value.
+    if (origin.origin !== config.APP_ORIGIN || !['http:', 'https:'].includes(origin.protocol))
+      context.addIssue({
+        code: 'custom',
+        path: ['APP_ORIGIN'],
+        message: 'An exact HTTP(S) origin without credentials, path, query or fragment is required',
+      });
+    if (config.NODE_ENV === 'production') {
+      if (origin.protocol !== 'https:')
+        context.addIssue({
+          code: 'custom',
+          path: ['APP_ORIGIN'],
+          message: 'Production requires HTTPS',
+        });
+      if (!config.SESSION_SECRET)
+        context.addIssue({
+          code: 'custom',
+          path: ['SESSION_SECRET'],
+          message: 'Production requires a session secret',
+        });
+      if (!config.AUTH_TRUST_PROXY)
+        context.addIssue({
+          code: 'custom',
+          path: ['AUTH_TRUST_PROXY'],
+          message: 'Production requires the single private reverse proxy',
+        });
+      // The Mongo driver validates the complete URI (including replica host lists).
+      const authenticatedMongo = /^mongodb(?:\+srv)?:\/\/[^/?#@]+:[^/?#@]+@[^/?#]+\//.test(
+        config.MONGO_URI,
+      );
+      if (!authenticatedMongo)
+        context.addIssue({
+          code: 'custom',
+          path: ['MONGO_URI'],
+          message: 'Production requires an authenticated MongoDB URI',
+        });
+    }
     if (config.TEXT_SEND_RECOVERY_JSON) {
       const handlers = config.MESSAGING_BUDGET_JSON?.handlers;
       if (
@@ -150,7 +205,15 @@ const envSchema = z
   });
 
 export function loadConfig(input: Record<string, string | undefined> = process.env) {
-  return envSchema.parse(input);
+  const result = envSchema.safeParse(input);
+  if (!result.success) {
+    // Zod/driver objects must never dump environment input into startup logs.
+    throw new Error(
+      'Invalid server configuration: ' +
+        result.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; '),
+    );
+  }
+  return result.data;
 }
 
 export type AppConfig = ReturnType<typeof loadConfig>;

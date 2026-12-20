@@ -140,3 +140,11 @@ Quy ước lựa chọn cho CoLearnia dựa trên baseline hiện hành và các
 - [HTTP Semantics — RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html): method/status và hành vi HTTP.
 - [Express 5 — Error handling](https://expressjs.com/en/guide/error-handling/): async handler và middleware lỗi.
 - [Socket.IO — Delivery guarantees](https://socket.io/docs/v4/delivery-guarantees/): ordering và giới hạn delivery/retry; ứng dụng phải bổ sung đồng bộ/chống trùng khi cần.
+
+## Admission bảo mật HTTP/Socket
+
+Outer guard SEC-03 chạy trước handler; hạn mức theo nhóm tải, proxy/IP và contract
+429/Retry-After hoặc socket error ACK được mô tả trong
+[runbook security](../runbooks/security-hardening.md#admission-và-timeout).
+Đây là lớp bảo vệ bổ sung; không thay auth/CSRF/ACL, domain budget hay receipt.
+Client không tự replay mutation hoặc suy cleanup hoàn tất từ một lần retry được nhận.

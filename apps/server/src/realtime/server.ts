@@ -14,6 +14,7 @@ import type { createSessionReader } from '../auth/read-session.js';
 import { authCookie } from '../auth/session-credentials.js';
 import type { AppConfig } from '../config/env.js';
 import { logger } from '../lib/logger.js';
+import { createSocketAdmission, socketClientIp } from '../security/admission.js';
 import { textMessageForClient } from '../messaging/text-transport.js';
 
 import type {
@@ -25,7 +26,8 @@ import type { createDirectSocket } from '../messaging/direct-chat.js';
 import type { createSessionConnections } from './session-connections.js';
 
 type SocketData = { auth: AuthenticatedContext };
-type ConnectErrorCode = 'AUTH_REQUIRED' | 'CSRF_INVALID' | 'DEPENDENCY_UNAVAILABLE';
+type ConnectErrorCode =
+  'AUTH_REQUIRED' | 'CSRF_INVALID' | 'DEPENDENCY_UNAVAILABLE' | 'RATE_LIMITED';
 
 function connectError(code: ConnectErrorCode) {
   return Object.assign(new Error(code), { data: { code } });
@@ -60,11 +62,20 @@ export function createRealtime(
       payload: ReturnType<typeof textConversationInvalidatedEventSchema.parse>,
     ) => void;
   };
+  const admission = createSocketAdmission(config.SECURITY_LIMITS_JSON?.socket);
   const io = new Server<Incoming, Outgoing, never, SocketData>(httpServer, {
     transports: ['websocket'],
     cors: { origin: config.APP_ORIGIN, credentials: true },
-    allowRequest: (request, callback) =>
-      callback(null, request.headers.origin === config.APP_ORIGIN),
+    allowRequest: (request, callback) => {
+      const ip = socketClientIp(request, config.AUTH_TRUST_PROXY);
+      callback(
+        null,
+        request.headers.origin === config.APP_ORIGIN &&
+          ip !== undefined &&
+          admission.handshake(ip) === undefined,
+      );
+    },
+    connectTimeout: 10_000,
     maxHttpBufferSize: 32 * 1024,
     // connectionStateRecovery deliberately not enabled for private session data.
   });
@@ -73,6 +84,13 @@ export function createRealtime(
   io.use(async (socket, next) => {
     if (!csrf) return next(connectError('AUTH_REQUIRED'));
 
+    const ip = socketClientIp(socket.request, config.AUTH_TRUST_PROXY);
+    const releaseAuth = ip === undefined ? undefined : admission.beginAuth(ip, socket.conn);
+    if (!releaseAuth) {
+      next(connectError('RATE_LIMITED'));
+      socket.conn.close();
+      return;
+    }
     const cookies = socket.request.headers.cookie;
     const authToken = readCookie(cookies, authCookie);
     let session;
@@ -83,6 +101,10 @@ export function createRealtime(
         logger.error('Unexpected error while checking a Socket.IO session');
       }
       return next(connectError('DEPENDENCY_UNAVAILABLE'));
+    } finally {
+      // Closing/timing out a transport does not cancel an in-flight DB lookup.
+      // Keep its permit until the lookup settles, preventing close/retry churn.
+      releaseAuth();
     }
     if (!session || Date.parse(session.context.expiresAt) <= Date.now()) {
       return next(connectError('AUTH_REQUIRED'));
@@ -96,6 +118,16 @@ export function createRealtime(
       return next(connectError('CSRF_INVALID'));
     }
 
+    // Recheck after the asynchronous session lookup; a closed handshake must not
+    // retain a slot. Slots cover authenticated sockets in every namespace state.
+    if (socket.conn.readyState !== 'open') return next(connectError('AUTH_REQUIRED'));
+    const release = admission.reserve(session.context.userId);
+    if (!release) return next(connectError('RATE_LIMITED'));
+    socket.conn.once('close', release);
+    socket.once('disconnect', release);
+    socket.use((packet, accept) => {
+      if (admission.packet(session.context.userId, packet, socket)) accept();
+    });
     socket.data.auth = session.context;
     next();
   });
