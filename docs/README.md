@@ -12,6 +12,8 @@
 
 ## Chọn nguồn theo việc
 
+**Security SEC-01–04:** [dependency, CSP/Nginx, HTTP/Socket admission, cấu hình/log và rollout](runbooks/security-hardening.md). Scanner/quarantine SEC-05 chưa triển khai.
+
 **Recorder MAIN ứng dụng (SCRUM-123):** [admission Linux, control/status, writer/finalizer và cấu hình triển khai](runbooks/main-recording.md). Phân biệt kiểm native/fixture với nghiệm thu browser/R2/staging; UI ghi/xem tiếp tục SCRUM-124.
 
 **UI recording/playback (SCRUM-124):** [control/status/deadline trong RoomShell, danh sách/player M2 và giới hạn nghiệm thu](runbooks/recording-ui.md).

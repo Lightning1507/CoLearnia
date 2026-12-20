@@ -14,6 +14,7 @@ export function affectsDeployment(path) {
     path.startsWith('patches/') ||
     path === 'scripts/prepare.mjs' ||
     path === 'scripts/docker-smoke-required.mjs' ||
+    path === 'scripts/security-nginx-smoke.mjs' ||
     path === '.github/workflows/ci.yml'
   );
 }

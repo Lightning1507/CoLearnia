@@ -16,6 +16,7 @@ import {
 
 test('dependency patches trigger Docker smoke and are copied before frozen installs', async () => {
   assert.equal(affectsDeployment('patches/mediasoup@3.32.2.patch'), true);
+  assert.equal(affectsDeployment('scripts/security-nginx-smoke.mjs'), true);
   for (const file of ['apps/server/Dockerfile', 'apps/web/Dockerfile']) {
     const dockerfile = await readFile(resolve(root, file), 'utf8');
     const copy = dockerfile.indexOf('COPY patches/ patches/');

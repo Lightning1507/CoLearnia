@@ -4,6 +4,7 @@ import { createInvitationJoinRouter } from './workspaces/invitation-join-routes.
 import { createInvitationService } from './workspaces/invitation-service.js';
 import { invitationKeys } from './workspaces/invitation-crypto.js';
 import { createServer } from 'node:http';
+import { secureHttpServer } from './security/http-server.js';
 import { Router } from 'express';
 import { createApp } from './app.js';
 import { createAuthRouter } from './auth/auth-routes.js';
@@ -341,17 +342,19 @@ if (workspaceRouter && httpAuth && messagingBudget?.handlers.text) {
     ),
   );
 }
-const httpServer = createServer(
-  createApp(
-    config,
-    status,
-    authRouter,
-    workspaceRouter,
-    mediaRouter,
-    textRouter,
-    liveChannelRouter,
-    attachmentUpload,
-    httpAuth ? createInvitationJoinRouter(httpAuth, invitationJoins) : undefined,
+const httpServer = secureHttpServer(
+  createServer(
+    createApp(
+      config,
+      status,
+      authRouter,
+      workspaceRouter,
+      mediaRouter,
+      textRouter,
+      liveChannelRouter,
+      attachmentUpload,
+      httpAuth ? createInvitationJoinRouter(httpAuth, invitationJoins) : undefined,
+    ),
   ),
 );
 const io = createRealtime(
