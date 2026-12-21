@@ -12,7 +12,7 @@
   "dependencies": {
     "@base-ui/react": "1.9.0",
     "@colearnia/contracts": "workspace:*",
-    "@tanstack/react-query": "5.107.1",
+    "@tanstack/react-query": "5.108.7",
     "cn": "0.5.2",
     "lucide-react": "1.94.0",
     "mediasoup-client": "3.26.0",
