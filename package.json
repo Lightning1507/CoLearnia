@@ -39,7 +39,8 @@
     "prepare": "node scripts/prepare.mjs",
     "lint:staged": "lint-staged",
     "commitlint": "commitlint",
-    "audit": "pnpm audit --audit-level=high"
+    "audit": "pnpm audit --audit-level=high",
+    "capacity:local": "pnpm --filter @colearnia/contracts build && pnpm --filter @colearnia/server build && pnpm --filter @colearnia/server exec tsx scripts/capacity/run.ts"
   },
   "devDependencies": {
     "@commitlint/cli": "21.2.4",
