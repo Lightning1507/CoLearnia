@@ -86,6 +86,16 @@ export async function createMediaRuntime(
       }
       return router;
     },
+    // Private local/test diagnostics; never a public HTTP or Socket.IO handler.
+    async capacityUsage() {
+      const usage = await worker.getResourceUsage();
+      return {
+        routers: routers.size,
+        userCpuMs: usage.ru_utime,
+        systemCpuMs: usage.ru_stime,
+        maxRssNativeUnits: usage.ru_maxrss,
+      };
+    },
     createTransport: (router: MediaTypes.Router) =>
       router.createWebRtcTransport({ webRtcServer, enableSctp: false }),
     close() {

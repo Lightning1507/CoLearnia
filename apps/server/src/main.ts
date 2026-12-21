@@ -5,6 +5,7 @@ import { createInvitationService } from './workspaces/invitation-service.js';
 import { invitationKeys } from './workspaces/invitation-crypto.js';
 import { createServer } from 'node:http';
 import { secureHttpServer } from './security/http-server.js';
+import { capacityTelemetryEnabled, startCapacityTelemetry } from './lib/capacity-telemetry.js';
 import { Router } from 'express';
 import { createApp } from './app.js';
 import { createAuthRouter } from './auth/auth-routes.js';
@@ -60,7 +61,10 @@ import { sessionIndexRequirements } from './live/session-manager/session-models.
 import type { SystemStatus } from '@colearnia/contracts';
 
 const config = loadConfig();
+const capacityMode = capacityTelemetryEnabled(process.env, Boolean(process.send));
+let capacityTelemetry: ReturnType<typeof startCapacityTelemetry> | undefined;
 const database = createDatabase(config.MONGO_URI, {
+  ...(capacityMode && { monitorCommands: true }),
   maxPoolSize: config.MONGO_MAX_POOL_SIZE,
   serverSelectionTimeoutMS: config.MONGO_SERVER_SELECTION_TIMEOUT_MS,
   waitQueueTimeoutMS: config.MONGO_WAIT_QUEUE_TIMEOUT_MS,
@@ -373,9 +377,28 @@ async function start() {
   // Health endpoints respond during cold bootstrap; LIVE stays gated by readiness.
   httpServer.listen(config.PORT, config.HOST, () => {
     logger.info({ host: config.HOST, port: config.PORT }, 'CoLearnia server listening');
+    if (capacityMode && process.connected && process.send)
+      process.send(
+        {
+          kind: 'colearnia.capacity.bound.v1',
+          runId: process.env.COLEARNIA_CAPACITY_RUN_ID,
+          port: config.PORT,
+        },
+        () => {},
+      );
   });
   try {
     await database.connect();
+    if (capacityMode)
+      capacityTelemetry = startCapacityTelemetry({
+        client: database.connection.getClient(),
+        media: async () => (media?.isReady() ? media.capacityUsage() : null),
+        coordination: () => operationCoordinator.stats(),
+        sockets: () => ({
+          engines: io.engine.clientsCount,
+          authenticated: io.sockets.sockets.size,
+        }),
+      });
   } catch {
     logger.warn('MongoDB unavailable; readiness remains 503. Start the replica set and restart.');
   }
@@ -592,6 +615,7 @@ async function shutdown() {
   media?.close();
   await attachmentUpload?.stop();
   await new Promise<void>((resolve) => io.close(() => resolve()));
+  await capacityTelemetry?.stop();
   await database.close();
   logger.info(
     { coordination: operationCoordinator.stats() },
